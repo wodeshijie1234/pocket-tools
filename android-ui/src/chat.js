@@ -33,7 +33,8 @@ function isDirectPhoneCommand(raw) {
   if (/^(?:帮我|请)?(?:打开|点开)\s*[^\s]{1,40}\.(?:xlsx|docx|md|csv|pdf)$/i.test(s)) return true;
   if (/^(?:帮我|请)?(?:去?微信|去?qq)?\s*给.{1,16}(?:发个?|发送)(?:一条|个)?(?:微信|qq)?消息/i.test(s)) return true;
   if (/^(?:帮我|请)?(?:打开|启动)\s*(?:微信|抖音|淘宝|美团|支付宝|小红书|哔哩哔哩|b站|高德地图|百度地图|网易云音乐|qq音乐|qq|京东|拼多多|微博|知乎|饿了么|滴滴|计算器|相机|相册|日历|闹钟|时钟|浏览器|短信|电话|快手|钉钉|飞书|wps|设置)/i.test(s)) return true;
-  if (/(?:整理|汇总|导出|生成|做成?)\s*(?:成|为|一份)?\s*(?:excel|xlsx|表格|word|docx|文档|md|简报)/i.test(s) && /(?:发我|给我|交付|保存|打开)/.test(s)) return true;
+  if (/(?:excel|xlsx|表格|word|docx|文档|md|markdown|简报)\s*(?:交付|发我|给我|保存|打开)/i.test(s)) return true;
+  if (/(?:整理|汇总|导出|生成|输出|做成?|写一份?)\s*(?:成|为|一份)?\s*(?:excel|xlsx|表格|word|docx|文档|md|markdown|简报)/i.test(s)) return true;
   return false;
 }
 
@@ -973,6 +974,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           logEntry.ok = Boolean(execRes?.ok);
           logEntry.summary = execRes?.summary || (execRes?.ok ? '已完成' : '失败');
           if (execRes?.card) reply.toolCards.push(execRes.card);
+          if (Array.isArray(execRes?.result?.process) && execRes.result.process.length) {
+            reply.process = [...(reply.process || []), ...execRes.result.process];
+          }
           if (visible(st, t)) updateReply(getRoot(), reply);
 
           const serialized = JSON.stringify(execRes?.result ?? { ok: logEntry.ok, summary: logEntry.summary }).slice(0, 6000);

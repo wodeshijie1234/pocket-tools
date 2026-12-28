@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.7.2';
+export const APP_VERSION = '5.7.3';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.7.3',
+    date: '2026-12-28',
+    title: '底部导航「监控」改为「智能体」+ 完善文档交付直连与过程日志',
+    items: ['底部导航栏第二个标签由「监控」改为「智能体」（一键直达 AI 对话，监控入口保留在首页）；补全「md交付 / excel交付 / 简报」直连原生控机并同步透传「过程」折叠步骤日志。']
+  },
   {
     version: '5.7.2',
     date: '2026-12-28',
