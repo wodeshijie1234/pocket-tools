@@ -521,6 +521,8 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     public static volatile boolean quietOverlay = false;
 
     private View miniDotView = null;
+    private android.os.Handler schedPollHandler = null;
+    private Runnable schedPollRunnable = null;
 
     /** Tiny floating dot shown while the pill is hidden (background mode).
      *  Immune to DND/notification rules because it rides the accessibility overlay.
@@ -669,6 +671,19 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         super.onServiceConnected();
         INSTANCE = this;
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        // 无障碍服务常驻绑定：轮询兜底挂这里（覆盖所有触发来源；App 被清后台后系统会自动重启本服务）。
+        try {
+            if (schedPollHandler == null) schedPollHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+            if (schedPollRunnable == null) {
+                schedPollRunnable = new Runnable() {
+                    @Override public void run() {
+                        try { ScheduledTaskExecutor.pollDue(getApplicationContext()); } catch (Throwable ignored) {}
+                        if (schedPollRunnable != null) schedPollHandler.postDelayed(this, 8000L);
+                    }
+                };
+                schedPollHandler.postDelayed(schedPollRunnable, 5000L);
+            }
+        } catch (Throwable ignored) {}
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             try {
                 AccessibilityServiceInfo info = getServiceInfo();
