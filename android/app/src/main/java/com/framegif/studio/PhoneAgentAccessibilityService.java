@@ -83,6 +83,9 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     private TextView overlayStopBtn;
     private TextView overlayYesBtn;
     private TextView overlayNoBtn;
+    private TextView overlayResumeBtn;
+    private TextView overlayBackAppBtn;
+    private TextView overlayHideBtn;
     private boolean pillPrefsLoaded = false;
     private int savedOverlayX = 0;
     private int savedOverlayY = -1;
@@ -447,6 +450,16 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         onConfirmCallback = cb;
     }
 
+    /** Callback interface for the pill's 「继续」 button on the done card (resume listening). */
+    public interface ResumeListenCallback {
+        void onResumeListen();
+    }
+    private static volatile ResumeListenCallback onResumeListenCallback = null;
+
+    public static void setOnResumeListenCallback(ResumeListenCallback cb) {
+        onResumeListenCallback = cb;
+    }
+
     /** Callback interface for the pill's hide button (switch to background chip mode). */
     public interface QuietCallback {
         void onQuiet(boolean quiet);
@@ -519,6 +532,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
 
     private static int miniDotColor(String state) {
         if ("confirm".equals(state)) return 0xFFF59E0B;
+        if ("done".equals(state)) return 0xFF10B981;
         if ("running".equals(state)) return 0xFF38BDF8;
         if ("speaking".equals(state)) return 0xFF10B981;
         return 0xFF22D3EE; // listening
@@ -648,6 +662,8 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     overlayStopBtn = null;
                     overlayYesBtn = null;
                     overlayNoBtn = null;
+                    overlayResumeBtn = null;
+                    overlayBackAppBtn = null;
                     overlayScreenRect = new Rect();
                 }
                 if (overlayView == null) {
@@ -821,6 +837,51 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     });
                     pill.addView(hideBtn, hideLp);
 
+                    // Done-card buttons: task ended (ok or failed) — pill stays until user acts.
+                    TextView resumeBtn = new TextView(this);
+                    resumeBtn.setText("继续");
+                    resumeBtn.setSingleLine(true);
+                    resumeBtn.setTextColor(Color.WHITE);
+                    resumeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+                    resumeBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+                    GradientDrawable resumeBg = new GradientDrawable();
+                    resumeBg.setColor(0xFF10B981);
+                    resumeBg.setCornerRadius(dp(999));
+                    resumeBtn.setBackground(resumeBg);
+                    LinearLayout.LayoutParams resumeLp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    resumeLp.setMarginStart(dp(6));
+                    resumeBtn.setOnClickListener(v -> {
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        ResumeListenCallback cb = onResumeListenCallback;
+                        if (cb != null) cb.onResumeListen();
+                    });
+                    pill.addView(resumeBtn, resumeLp);
+
+                    TextView backAppBtn = new TextView(this);
+                    backAppBtn.setText("返回APP");
+                    backAppBtn.setSingleLine(true);
+                    backAppBtn.setTextColor(Color.WHITE);
+                    backAppBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+                    backAppBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+                    GradientDrawable appBg = new GradientDrawable();
+                    appBg.setColor(0xFF6366F1);
+                    appBg.setCornerRadius(dp(999));
+                    backAppBtn.setBackground(appBg);
+                    LinearLayout.LayoutParams appLp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    appLp.setMarginStart(dp(5));
+                    backAppBtn.setOnClickListener(v -> {
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        try {
+                            Intent i = new Intent(this, MainActivity.class);
+                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                            i.putExtra("pocket_navigate", "chat");
+                            startActivity(i);
+                        } catch (Throwable ignored) {}
+                    });
+                    pill.addView(backAppBtn, appLp);
+
                     int[] initSz = getRealScreenSize();
                     int pillWidth = Math.min(dp(392), Math.max(dp(280), initSz[0] - dp(24)));
                     WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
@@ -913,6 +974,9 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     overlayStopBtn = stopBtn;
                     overlayYesBtn = yesBtn;
                     overlayNoBtn = noBtn;
+                    overlayResumeBtn = resumeBtn;
+                    overlayBackAppBtn = backAppBtn;
+                    overlayHideBtn = hideBtn;
                     applyPillStyle();
                     pill.post(this::refreshOverlayBounds);
                 }
@@ -933,11 +997,15 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 boolean isConfirm = "confirm".equals(safeMode);
                 boolean isRunningMode = "running".equals(safeMode);
                 boolean isSpeakingMode = "speaking".equals(safeMode);
+                boolean isDoneMode = "done".equals(safeMode);
                 if (overlayYesBtn != null) overlayYesBtn.setVisibility(isConfirm ? View.VISIBLE : View.GONE);
                 if (overlayNoBtn != null) overlayNoBtn.setVisibility(isConfirm ? View.VISIBLE : View.GONE);
                 if (overlaySendBtn != null) overlaySendBtn.setVisibility(isSpeakingMode ? View.VISIBLE : View.GONE);
                 if (overlayInterruptBtn != null) overlayInterruptBtn.setVisibility(isRunningMode ? View.VISIBLE : View.GONE);
                 if (overlayStopBtn != null) overlayStopBtn.setVisibility(isConfirm ? View.GONE : View.VISIBLE);
+                if (overlayResumeBtn != null) overlayResumeBtn.setVisibility(isDoneMode ? View.VISIBLE : View.GONE);
+                if (overlayBackAppBtn != null) overlayBackAppBtn.setVisibility(isDoneMode ? View.VISIBLE : View.GONE);
+                if (overlayHideBtn != null) overlayHideBtn.setVisibility(isDoneMode ? View.GONE : View.VISIBLE);
                 if (overlayDot != null) {
                     int dotColor = 0xFF38BDF8;
                     if (isSpeakingMode) dotColor = 0xFF10B981;

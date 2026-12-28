@@ -105,6 +105,7 @@ public final class SimpleDocWriter {
         String workbookRels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
                 + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
                 + "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>"
+                + "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings\" Target=\"sharedStrings.xml\"/>"
                 + "</Relationships>";
         String contentTypes = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
                 + "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
@@ -186,6 +187,7 @@ public final class SimpleDocWriter {
         String ext = name.substring(name.lastIndexOf('.') + 1).toLowerCase();
         if (ext.equals("xlsx")) return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
         if (ext.equals("docx")) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        if (ext.equals("md") || ext.equals("markdown")) return "text/markdown";
         if (ext.equals("csv")) return "text/csv";
         return "text/plain";
     }

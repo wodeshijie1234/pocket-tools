@@ -1,7 +1,12 @@
 package com.framegif.studio;
 
 import android.content.Context;
+import android.content.Intent;
 import android.media.AudioManager;
+import android.net.Uri;
+import android.os.Environment;
+import android.provider.MediaStore;
+import androidx.core.content.FileProvider;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -186,11 +191,38 @@ public class NativePhoneAgentRunner {
         }
         if (oneShot) {
             oneShot = false;
-            VoiceAgentForegroundService.updateStatus(appCtx,
-                    (ok ? "✓ 已完成：" : "⚠ ") + (summary == null || summary.trim().isEmpty() ? "已完成" : summary.trim()));
-            if (quietMode) sleepQuiet(2500); // leave the result visible on the chip briefly
-            stopSession("one_shot_done");
+            // 终止后保留悬浮条进入 done 模式（继续/返回APP），用户有完整感知；不再自动收场。
+            quietMode = false;
+            PhoneAgentAccessibilityService.quietOverlay = false;
+            String s = summary == null || summary.trim().isEmpty() ? "已完成" : summary.trim();
+            String doneText = (ok ? "✓ " : "⚠ ") + s;
+            VoiceAgentForegroundService.updateStatus(appCtx, doneText);
+            PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+            if (svc != null) {
+                svc.hideMiniDot();
+                // 即使处于后台圆点模式也直接恢复悬浮条，用户对终止原因有感知
+                svc.showOverlay(doneText, "「继续」恢复语音 · 「返回APP」查看详情", "done");
+            }
+            notifyStatus(doneText, "done");
+            return;
         }
+    }
+
+    /** 「继续」按钮：从 done 卡片恢复语音聆听会话（或重新进入）。 */
+    public void continueSession() {
+        oneShot = false;
+        quietMode = false;
+        PhoneAgentAccessibilityService.quietOverlay = false;
+        PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+        if (svc != null) svc.hideMiniDot();
+        if (!sessionActive.get()) {
+            startSession();
+            return;
+        }
+        trace("▶ 用户点击「继续」，恢复语音聆听");
+        showOverlay("持续聆听中…", "请直接说指令", "listening");
+        notifyStatus("持续聆听中，请直接说话…", "listening");
+        listener.onRequestListen();
     }
 
     public NativePhoneAgentRunner(Context ctx, Listener listener) {
@@ -542,6 +574,21 @@ public class NativePhoneAgentRunner {
 
         for (int turn = 1; turn <= 10; turn++) {
             if (myGen != runGen.get() || !sessionActive.get()) return;
+
+            // 屏障：锁屏（密码解锁期间）不消耗回合，等待解锁后自动继续。
+            android.app.KeyguardManager km = (android.app.KeyguardManager) appCtx.getSystemService(Context.KEYGUARD_SERVICE);
+            if (km != null && km.isKeyguardLocked()) {
+                showOverlay("屏幕已锁定，等待解锁后继续…", "解锁后任务自动继续，无需重新发起", "running");
+                notifyStatus("屏幕已锁定，等待解锁后继续任务…", "running");
+                long lockedWait = 0L;
+                while (km.isKeyguardLocked() && lockedWait < 180000L
+                        && myGen == runGen.get() && sessionActive.get()) {
+                    sleepQuiet(2000L);
+                    lockedWait += 2000L;
+                }
+                if (myGen != runGen.get() || !sessionActive.get()) return;
+            }
+
             showOverlay("第 " + turn + " 步 · 思考中…", lastThought, "running");
             notifyStatus("第 " + turn + " 步 · 思考中…", "running");
 
@@ -754,6 +801,24 @@ public class NativePhoneAgentRunner {
 
                 if ("wait".equals(action)) {
                     svc.waitForUiSettle("", 340, 650);
+                } else if ("wait_user".equals(action)) {
+                    // 需要用户本人操作（解锁/登录/验证码）：挂起等待，页面变化后自动继续，不终止任务。
+                    showOverlay("⏸ 等待您完成解锁/登录/授权", "完成后任务将自动继续", "running");
+                    notifyStatus("等待您完成解锁/登录/授权，完成后自动继续…", "running");
+                    String prevFp = computeNodesFingerprint(svc.captureScreenState(false).optJSONArray("nodes"));
+                    long waited = 0L;
+                    boolean changed = false;
+                    while (waited < 150000L && myGen == runGen.get() && sessionActive.get()) {
+                        sleepQuiet(3000L);
+                        waited += 3000L;
+                        if (myGen != runGen.get() || !sessionActive.get()) return;
+                        JSONArray curNodes = svc.captureScreenState(false).optJSONArray("nodes");
+                        String fp = computeNodesFingerprint(curNodes);
+                        if (!fp.equals(prevFp)) { changed = true; break; }
+                    }
+                    history.add("#" + turn + (changed
+                            ? " 用户已完成解锁/登录/授权，页面已更新，请继续任务"
+                            : " 等待用户操作超时，请基于当前屏幕判断或提示用户"));
                 } else if ("web_search".equals(action)) {
                     // 联网搜索：结果注入 history，下一轮模型基于结果行动；屏幕不动。
                     String query = act.optString("text", act.optString("app", "")).trim();
@@ -1037,7 +1102,8 @@ public class NativePhoneAgentRunner {
         return html.replaceAll("<[^>]+>", "").replaceAll("\\s+", " ").trim();
     }
 
-    /** Agent-driven deliverable: build a real xlsx/docx/txt/csv file, save a public copy and pop the share sheet. */    private boolean performMakeDoc(JSONObject act) {
+    /** Agent-driven deliverable: build a real xlsx/docx/txt/csv file, save a public copy and pop the share sheet. */
+    private boolean performMakeDoc(JSONObject act) {
         try {
             String docType = act.optString("docType", "xlsx").trim().toLowerCase(Locale.ROOT);
             String title = act.optString("title", "").trim();
@@ -1054,6 +1120,8 @@ public class NativePhoneAgentRunner {
                 file = SimpleDocWriter.buildXlsx(appCtx, title.isEmpty() ? stem : title, content, displayName);
             } else if ("docx".equals(docType)) {
                 file = DocStudioPlugin.buildDocxFromText(appCtx, title, content, displayName);
+            } else if ("md".equals(docType)) {
+                file = SimpleDocWriter.buildText(appCtx, content, displayName + ".md");
             } else if ("csv".equals(docType)) {
                 file = SimpleDocWriter.buildText(appCtx, content, displayName + ".csv");
             } else if ("txt".equals(docType)) {
@@ -1073,11 +1141,101 @@ public class NativePhoneAgentRunner {
         }
     }
 
+    /** Open a generated/downloaded file with a viewer app (WPS etc.). Matches by name fragment. */
+    private boolean performOpenFile(JSONObject act) {
+        try {
+            String name = act.optString("text", act.optString("app", "")).trim();
+            if (name.isEmpty()) return false;
+            // 去掉路径前缀，取文件名做模糊匹配
+            String fragment = name.replace('\\', '/');
+            int slash = fragment.lastIndexOf('/');
+            if (slash >= 0) fragment = fragment.substring(slash + 1);
+            File hit = null;
+            File dir = new File(appCtx.getCacheDir(), "agent-docs");
+            File[] files = dir.isDirectory() ? dir.listFiles() : null;
+            if (files != null) {
+                for (File f : files) {
+                    if (f.getName().contains(fragment)) {
+                        if (hit == null || f.lastModified() > hit.lastModified()) hit = f;
+                    }
+                }
+            }
+            if (hit == null) {
+                // 缓存没有 → 查公共 Downloads/口袋妖怪
+                android.database.Cursor c = appCtx.getContentResolver().query(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        new String[]{MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME},
+                        MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ?",
+                        new String[]{"%" + fragment + "%"},
+                        MediaStore.MediaColumns.DATE_MODIFIED + " DESC");
+                if (c == null || !c.moveToFirst()) {
+                    if (c != null) c.close();
+                    trace("⚠ 未找到文件：" + fragment);
+                    return false;
+                }
+                String dn = c.getString(1);
+                c.close();
+                File dl = new File(android.os.Environment.getExternalStorageDirectory(),
+                        Environment.DIRECTORY_DOWNLOADS + "/口袋妖怪/" + dn);
+                if (dl.isFile()) {
+                    return launchFileViewer(dl, dn);
+                }
+                trace("⚠ 未找到文件：" + fragment);
+                return false;
+            }
+            // 缓存命中（make_doc 生成的原件）→ 直接打开（launchFileViewer 内部会注册 MediaStore）
+            return launchFileViewer(hit, hit.getName());
+        } catch (Throwable t) {
+            trace("⚠ 打开文件失败: " + (t.getMessage() == null ? "未知异常" : t.getMessage()));
+            return false;
+        }
+    }
+
+    private boolean launchFileViewer(File file, String displayName) {
+        String mime = SimpleDocWriter.mimeFor(displayName);
+        // 确保 MediaStore Downloads 注册（物理文件 + 记录），WPS 读 MediaStore URI 无需 SAF onboarding。
+        Uri msUri = SimpleDocWriter.saveToDownloads(appCtx, file, mime);
+        // ① WPS（用户指定）：grant 读权限直开
+        try {
+            if (msUri != null) {
+                Intent wps = new Intent(Intent.ACTION_VIEW);
+                wps.setDataAndType(msUri, mime);
+                wps.setPackage("cn.wps.moffice_eng");
+                wps.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                appCtx.startActivity(wps);
+                trace("📂 已用 WPS 打开：" + displayName);
+                return true;
+            }
+            trace("ℹ MediaStore 注册失败，改用系统选择器");
+        } catch (Throwable wpsFail) {
+            trace("ℹ WPS 打开失败，改用系统选择器");
+        }
+        // ② 系统选择器（FileProvider URI）
+        try {
+            Uri uri = androidx.core.content.FileProvider.getUriForFile(appCtx,
+                    appCtx.getPackageName() + ".fileprovider", file);
+            Intent view = new Intent(Intent.ACTION_VIEW);
+            view.setDataAndType(uri, mime);
+            view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            Intent chooser = Intent.createChooser(view, "选择应用打开文件");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            appCtx.startActivity(chooser);
+            return true;
+        } catch (Throwable t) {
+            trace("⚠ 打开失败：" + (t.getMessage() == null ? "" : t.getMessage()));
+            return false;
+        }
+    }
+
+
     private boolean performNativeAction(
             PhoneAgentAccessibilityService svc, String action, JSONObject act,
             float x, float y, int sw, int sh) {
         if ("make_doc".equals(action)) {
             return performMakeDoc(act);
+        }
+        if ("open_file".equals(action)) {
+            return performOpenFile(act);
         }
         switch (action) {
             case "tap":
@@ -1164,13 +1322,15 @@ public class NativePhoneAgentRunner {
         boolean useReasoningStream = !stuckHint.isEmpty();
 
         String sysPrompt = "你是极速精准的安卓手机控机智能体，所有坐标采用0~1000归一化网格(左上0,0 右下1000,1000)。仅输出单行JSON:\n"
-                + "单步:{\"thought\":\"8字内\",\"action\":\"launch|tap|double_tap|type|scroll_down|scroll_up|swipe_left|swipe_right|back|home|wait|web_search|make_doc|ask_confirm|reply|finish\",\"id\":0,\"x\":0,\"y\":0,\"text\":\"\",\"submit\":false,\"app\":\"\",\"reason\":\"\",\"summary\":\"\"}\n"
+                + "单步:{\"thought\":\"8字内\",\"action\":\"launch|tap|double_tap|type|scroll_down|scroll_up|swipe_left|swipe_right|back|home|wait|web_search|make_doc|open_file|wait_user|ask_confirm|reply|finish\",\"id\":0,\"x\":0,\"y\":0,\"text\":\"\",\"submit\":false,\"app\":\"\",\"reason\":\"\",\"summary\":\"\"}\n"
                 + "多步连招(当本页多个连续控件都已明确可见时用,最多2~3步):{\"thought\":\"8字内\",\"steps\":[{...},{...}]}\n"
                 + "联网搜索:{\"thought\":\"8字内\",\"action\":\"web_search\",\"text\":\"搜索关键词\",\"summary\":\"\"}——结果自动注入下一轮上下文\n"
-                + "文档产出:{\"thought\":\"8字内\",\"action\":\"make_doc\",\"docType\":\"xlsx|docx|txt|csv\",\"title\":\"文档标题\",\"content\":\"文件内容\",\"summary\":\"一句话结果说明\"}\n"
-                + "  make_doc规则:用户要求「汇总成表格/整理成文档/导出文件/发我一份」时使用。docType=xlsx时content必须为标准CSV(第一行为表头,逗号分隔,字段含逗号用双引号包裹);docType=docx时content为纯文本(可用#标题/##小节/**加粗**);生成后系统自动弹出分享面板并保存到下载目录,随后输出finish。\n"
+                + "文档产出:{\"thought\":\"8字内\",\"action\":\"make_doc\",\"docType\":\"xlsx|docx|md|txt|csv\",\"title\":\"文档标题\",\"content\":\"文件内容\",\"summary\":\"一句话结果说明\"}\n"
+                + "  make_doc规则:用户要求「汇总成表格/整理成文档/导出文件/发我一份」时使用。docType=xlsx时content必须为标准CSV(第一行为表头,逗号分隔,字段含逗号用双引号包裹);docType=docx时content为纯文本(可用#标题/##小节/**加粗**);docType=md时content为Markdown文本;生成后系统自动弹出分享面板并保存到下载目录,随后输出finish。\n"
                 + "  【交付纪律】用户明确要求产出文件时，必须用手头已有信息生成初稿并交付：缺的字段留空或标注「待核实」，绝不允许以「数据不完整/无法核实」为由拒绝生成交付物——宁交初稿，不空手而归；数据边界在finish的summary里说明即可。\n"
                 + "  【xlsx内容格式示例】content必须形如：\"电影名称,评分,上映日期\\n流浪地球2,8.3,2023-01-22\\n哪吒2,8.5,2025-01-29\"——每行一条数据，英文逗号分隔，\\n换行，严禁用竖线|或中文逗号；数据行必须来自已获取的搜索/豆瓣结果，逐条填入。\n"
+                + "打开文件:{\"thought\":\"8字内\",\"action\":\"open_file\",\"text\":\"文件名或 下载/口袋妖怪/xxx.xlsx\",\"summary\":\"\"}——用户要求打开/查看已生成的文件时使用；系统会用WPS等应用打开，随后输出finish。\n"
+                + "等待用户:{\"thought\":\"8字内\",\"action\":\"wait_user\",\"summary\":\"\"}——遇到锁屏密码/账号登录/验证码等必须由用户本人操作的页面时使用，系统挂起等待用户完成后自动继续。\n"
                 + "铁律:\n"
                 + "1.控件格式[id]名称(类型@x,y);若附带截图,图上红色数字标号与控件列表id一一对应,看图找红色数字直接填id即可精准命中纯图标或同名按钮!\n"
                 + "2.优先填id;无对应id时填归一化x,y(0~1000)。\n"
@@ -1179,7 +1339,8 @@ public class NativePhoneAgentRunner {
                 + "5.【多段任务铁律】用户指令含多个子任务（例如 搜索→查看详情→整理信息→make_doc导出文件）时，必须按顺序依次全部完成：每做完一段立刻继续下一段，中途绝不输出 finish/reply！仅当所有子任务全部做完、或某段确实无法继续时才输出 finish(填summary并说明做到哪一步)。单一简单小任务目标达成立刻输出finish绝不乱点。指令模糊/无关严禁猜危险按钮,必须输出reply反问(绝不要用ask_confirm反问)。\n"
                 + "6.用户说「给某人发消息/发个XX」未指定应用时默认直接打开微信(com.tencent.mm)发消息;仅在真正支付/转账/删除/退出账号前用ask_confirm,普通聊天发消息直接执行不弹窗。\n"
                 + "7.【实时信息获取路线-按序尝试】需要实时数据（电影排片/票价/新闻/天气/价格等）时：①优先打开手机上已装的对应App（美团/猫眼/大众点评等）；launch 返回未生效=未安装，立即换路线绝不重试同一包名！②App 没有 → launch 打开浏览器 → type 输入搜索词（如「广州 猫眼 电影排片 票价」）→ 点击进入权威来源详情页 → 用 scroll_down 翻页读屏收集数据；③web_search 可先用于快速了解概况。拿到屏幕或搜索数据后必须 make_doc 整理交付，绝不允许空手 finish；数据不全标「待核实」。\n"
-                + "8.【搜索不足继续搜】web_search 结果不够具体时，换更精准的关键词再搜（同一任务最多搜3次）；涉及城市/位置且用户未说明时，默认使用广州查询一次，并把结果整理交付；禁止因缺位置信息而直接 finish 空手收工，若确需用户补充则用 reply 提问（如「请告诉我你在哪个城市」）。\n";
+                + "8.【搜索不足继续搜】web_search 结果不够具体时，换更精准的关键词再搜（同一任务最多搜3次）；涉及城市/位置且用户未说明时，默认使用广州查询一次，并把结果整理交付；禁止因缺位置信息而直接 finish 空手收工，若确需用户补充则用 reply 提问（如「请告诉我你在哪个城市」）。\n"
+                + "9.【授权与登录】系统权限弹窗（通知/存储/定位申请）直接点击「允许/仅这一次/始终允许」继续任务，不要终止！用户首次使用某App的引导页/广告弹窗，点「跳过/以后再说/×」关闭；锁屏/密码/账号登录/验证码页面输出 wait_user 等待用户操作，完成后自动继续，严禁乱点密码键盘！\n";
 
         StringBuilder userSb = new StringBuilder();
         userSb.append("目标：").append(goal).append("\n\n");
