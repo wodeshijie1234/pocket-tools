@@ -1,17 +1,16 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.5.0';
+export const APP_VERSION = '5.5.1';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
   {
-    version: '5.5.0',
+    version: '5.5.1',
     date: '2026-12-28',
-    title: '全盘深度排雷与稳定性加固：流式渲染零闪烁 + 富媒体防爆存储 + Markdown 嵌套修复',
+    title: '全品牌精准无障碍权限引导校对（荣耀/华为/小米/OPPO/vivo/三星）',
     items: [
-      '修复流式打字期间工具卡片高频重绘导致视频播放重置、折叠卡片自动收起及页面掉帧的问题；仅在工具状态变化时增量刷新',
-      '新增对话图片缓存自动瘦身机制，生图较多触发存储上限时自动清理最旧缓存并保留近期图片，杜绝「存储空间不足」卡死对话',
-      '修复 Markdown 渲染器对 [https://...](https://...) 产生嵌套链接标签与 URL 下划线被误判斜体的 Bug；倒计时删除支持模糊标题匹配；新增纯思考无正文轮次的二次汇总兜底'
+      '逐一核对 6 大品牌最新系统真实菜单名称，精确区分荣耀「应用 → 应用启动管理」与华为「应用和服务 → 应用启动管理」、OPPO ColorOS「其他设置 → 无障碍 → 已安装的应用」、三星 OneUI「已安装的应用」及「自动拦截程序」排障提示',
+      '同步包含全盘流式渲染零闪烁、富媒体防爆存储、Markdown 嵌套链接修复与按机型独立 Intent 调度'
     ]
   },
   {
