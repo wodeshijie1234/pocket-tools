@@ -1,16 +1,16 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.6.2';
+export const APP_VERSION = '5.6.3';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
   {
-    version: '5.6.2',
+    version: '5.6.3',
     date: '2026-12-28',
-    title: '优化手机模式开关对比度与 Markdown 富文本排版',
+    title: '流式对话新增 HTML / SVG 交互式沙盒实时渲染预览',
     items: [
-      '升级「📱手机」模式开关配色：关闭为浅灰线框、开启为醒目亮蓝底，与绿色「🔧工具」开关形成清晰区分，一眼可辨',
-      '修复手机模式结果前缀破坏标题/列表/表格语法及转义换行符未解析的问题，完整支持 Markdown 富文本渲染'
+      '对话中输出 ```html 或 ```svg 代码块后自动渲染为可交互的沙盒实时预览卡片（流式生成期间零闪烁，生成完成瞬间自动切换预览）',
+      '预览卡片内置「预览 / 源码」一键切换、「全屏预览」大窗交互与「复制」源码按钮，严格沙盒隔离保障数据安全'
     ]
   },
   {

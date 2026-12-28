@@ -138,24 +138,50 @@ function renderTextBlocks(blockText) {
 
 /**
  * Streaming-safe, XSS-safe lightweight Markdown renderer for AI chat replies.
- * Handles unclosed fenced code blocks gracefully mid-stream!
+ * Handles unclosed fenced code blocks gracefully mid-stream, and renders closed
+ * ```html / ```svg blocks as sandboxed interactive iframe previews once ready.
  */
-export function renderChatMarkdown(rawText) {
+export function renderChatMarkdown(rawText, { streaming = false } = {}) {
   const src = String(rawText ?? '').replace(/\r\n?/g, '\n');
   if (!src.trim()) return '';
   const parts = [];
-  const fenceRe = /```([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*?)(?:```|$)/g;
+  const fenceRe = /```([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*?)(```|$)/g;
   let last = 0;
   let m;
   while ((m = fenceRe.exec(src)) !== null) {
     if (m.index > last) {
       parts.push(renderTextBlocks(src.slice(last, m.index)));
     }
-    const lang = escHtml(m[1] || 'code');
+    const rawLang = (m[1] || '').trim().toLowerCase();
+    const lang = escHtml(rawLang || 'code');
     const code = m[2].replace(/\n$/, '');
-    parts.push(
-      `<div class="md-code-block"><div class="md-code-head"><span>${lang}</span><button type="button" class="md-code-copy" data-copy-code="1">复制</button></div><pre><code>${escHtml(code)}</code></pre></div>`
-    );
+    const isClosed = m[3] === '```';
+    const isHtmlPreview = (rawLang === 'html' || rawLang === 'htm' || rawLang === 'svg') && code.trim().length > 0;
+    if (isHtmlPreview && isClosed && !streaming) {
+      const doc = rawLang === 'svg'
+        ? `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:12px;display:grid;place-items:center;min-height:100%;background:#fff;box-sizing:border-box}svg{max-width:100%;height:auto}</style></head><body>${code}</body></html>`
+        : code;
+      parts.push(
+        `<div class="md-html-card md-code-block">` +
+          `<div class="md-html-head">` +
+            `<span class="md-html-title">🌐 ${rawLang === 'svg' ? 'SVG 图形' : 'HTML 实时预览'}</span>` +
+            `<div class="md-html-actions">` +
+              `<button type="button" class="md-html-tab is-active" data-html-tab="preview">预览</button>` +
+              `<button type="button" class="md-html-tab" data-html-tab="code">源码</button>` +
+              `<button type="button" class="md-code-copy" data-html-full="1">全屏</button>` +
+              `<button type="button" class="md-code-copy" data-copy-code="1">复制</button>` +
+            `</div>` +
+          `</div>` +
+          `<div class="md-html-preview"><iframe class="md-html-frame" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${escHtml(doc)}"></iframe></div>` +
+          `<pre class="md-html-code" hidden><code>${escHtml(code)}</code></pre>` +
+        `</div>`
+      );
+    } else {
+      const headLabel = isHtmlPreview ? `${lang} · 生成中，完成后自动预览` : lang;
+      parts.push(
+        `<div class="md-code-block"><div class="md-code-head"><span>${headLabel}</span><button type="button" class="md-code-copy" data-copy-code="1">复制</button></div><pre><code>${escHtml(code)}</code></pre></div>`
+      );
+    }
     last = fenceRe.lastIndex;
   }
   if (last < src.length) {
