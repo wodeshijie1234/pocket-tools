@@ -266,7 +266,7 @@ function contentText(value) {
 }
 
 export function extractSseDelta(jsonObj) {
-  if (!jsonObj || typeof jsonObj !== 'object') return { text: '', reasoning: '', model: '' };
+  if (!jsonObj || typeof jsonObj !== 'object') return { text: '', reasoning: '', model: '', toolCalls: null, finishReason: '' };
   const model = jsonObj.model || '';
   // OpenAI chat.completions chunk
   const choice = Array.isArray(jsonObj.choices) ? jsonObj.choices[0] : null;
@@ -274,20 +274,54 @@ export function extractSseDelta(jsonObj) {
     const d = choice.delta || choice.message || {};
     const text = contentText(d.content) || contentText(choice.text);
     const reasoning = contentText(d.reasoning_content) || contentText(d.reasoning);
-    return { text, reasoning, model };
+    const rawTc = Array.isArray(d.tool_calls) ? d.tool_calls : null;
+    const finishReason = typeof choice.finish_reason === 'string' ? choice.finish_reason : '';
+    return { text, reasoning, model, toolCalls: rawTc, finishReason };
   }
   // Anthropic / Responses API fallback shapes
   if (jsonObj.type === 'content_block_delta' && jsonObj.delta?.text) {
-    return { text: jsonObj.delta.text, reasoning: '', model };
+    return { text: jsonObj.delta.text, reasoning: '', model, toolCalls: null, finishReason: '' };
   }
   if (jsonObj.type === 'content_block_delta' && jsonObj.delta?.thinking) {
-    return { text: '', reasoning: contentText(jsonObj.delta.thinking), model };
+    return { text: '', reasoning: contentText(jsonObj.delta.thinking), model, toolCalls: null, finishReason: '' };
   }
   if (typeof jsonObj.delta === 'string') {
     return jsonObj.type?.includes('reasoning')
-      ? {text:'',reasoning:jsonObj.delta,model} : { text: jsonObj.delta, reasoning: '', model };
+      ? { text: '', reasoning: jsonObj.delta, model, toolCalls: null, finishReason: '' }
+      : { text: jsonObj.delta, reasoning: '', model, toolCalls: null, finishReason: '' };
   }
-  return { text: '', reasoning: '', model };
+  return { text: '', reasoning: '', model, toolCalls: null, finishReason: '' };
+}
+
+function mergeToolCallDeltas(map, deltas) {
+  if (!Array.isArray(deltas) || !deltas.length) return false;
+  for (let i = 0; i < deltas.length; i++) {
+    const tc = deltas[i];
+    if (!tc || typeof tc !== 'object') continue;
+    const idx = Number.isInteger(tc.index) ? tc.index : i;
+    let entry = map.get(idx);
+    if (!entry) {
+      entry = {
+        id: tc.id || `call_${idx}_${Date.now().toString(36)}`,
+        type: tc.type || 'function',
+        function: { name: '', arguments: '' }
+      };
+      map.set(idx, entry);
+    }
+    if (tc.id) entry.id = tc.id;
+    if (tc.type) entry.type = tc.type;
+    if (tc.function?.name) entry.function.name += String(tc.function.name);
+    if (tc.function?.arguments) entry.function.arguments += String(tc.function.arguments);
+  }
+  return map.size > 0;
+}
+
+function finalizeToolCalls(map) {
+  if (!map || !map.size) return [];
+  return Array.from(map.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([, v]) => v)
+    .filter(v => v.function?.name);
 }
 
 // Dispatch complete SSE events, including multiline data and split CRLF boundaries.
@@ -348,7 +382,9 @@ export function streamRelayChat({ url, apiKey, payload, timeoutMs = 60000, onDel
     let fullText = '';
     let reasoningText = '';
     let detectedModel = '';
+    let finishReason = '';
     let chunkCount = 0;
+    const toolCallMap = new Map();
 
     const promise = (async () => {
       listenerHandle = await NetProbe.addListener('streamChunk', evt => {
@@ -365,14 +401,21 @@ export function streamRelayChat({ url, apiKey, payload, timeoutMs = 60000, onDel
             onDelta?.({ error: streamError, elapsedMs: evt.elapsedMs });
             return;
           }
-          const { text, reasoning, model } = extractSseDelta(parsed);
+          const { text, reasoning, model, toolCalls, finishReason: fr } = extractSseDelta(parsed);
           if (model) detectedModel = model;
+          if (fr) finishReason = fr;
           if (reasoning) reasoningText += reasoning;
           if (text) fullText += text;
-          if (text || reasoning) {
-            observe(text,reasoning,evt.elapsedMs);
+          const gotTc = mergeToolCallDeltas(toolCallMap, toolCalls);
+          if (text || reasoning || gotTc) {
+            if (text || reasoning) observe(text,reasoning,evt.elapsedMs);
+            else if (!ttftMs) ttftMs = Math.max(1, Math.round(evt.elapsedMs));
             chunkCount++;
-            onDelta?.({ text, reasoning, fullText, reasoningText, model: detectedModel, elapsedMs: evt.elapsedMs, chunkCount });
+            onDelta?.({
+              text, reasoning, fullText, reasoningText,
+              toolCalls: gotTc ? finalizeToolCalls(toolCallMap) : undefined,
+              model: detectedModel, elapsedMs: evt.elapsedMs, chunkCount
+            });
           }
         } catch { /* ignore malformed SSE comment line */ }
       });
@@ -395,19 +438,21 @@ export function streamRelayChat({ url, apiKey, payload, timeoutMs = 60000, onDel
           ttftMs=res.ttftMs;contentMs=res.contentMs || 0;reasoningMs=res.reasoningMs || 0;
           firstOutputKind=res.firstOutputKind || '';
         }
-        if (res.ok && !fullText && !reasoningText && res.rawFallback) {
+        if (res.ok && !fullText && !reasoningText && !toolCallMap.size && res.rawFallback) {
           buffered = true;
           try {
             const parsed = JSON.parse(res.rawFallback);
             if (parsed.error) {
               return { ok: false, status: res.status || 400, ttftMs, totalMs: res.totalMs, text: '', model: '', error: parsed.error.message || JSON.stringify(parsed.error) };
             }
-            const { text, reasoning, model } = extractSseDelta(parsed);
+            const { text, reasoning, model, toolCalls, finishReason: fr } = extractSseDelta(parsed);
             if (model) detectedModel = model;
+            if (fr) finishReason = fr;
             if (reasoning) reasoningText += reasoning;
-            if (text || reasoning) {
-              fullText = text;
-              onDelta?.({ text, reasoning, fullText, reasoningText, model: detectedModel, elapsedMs: res.totalMs, chunkCount: 1, buffered:true });
+            if (text) fullText = text;
+            mergeToolCallDeltas(toolCallMap, toolCalls);
+            if (text || reasoning || toolCallMap.size) {
+              onDelta?.({ text, reasoning, fullText, reasoningText, toolCalls: finalizeToolCalls(toolCallMap), model: detectedModel, elapsedMs: res.totalMs, chunkCount: 1, buffered:true });
             }
           } catch { /* non-json fallback */ }
         }
@@ -421,20 +466,23 @@ export function streamRelayChat({ url, apiKey, payload, timeoutMs = 60000, onDel
               errMsg = res.errorBody.slice(0, 180) || errMsg;
             }
           }
-          return { ok: false, status: res.status, ...timings(), headerMs:res.headerMs, totalMs: res.totalMs, text: fullText, reasoning: reasoningText, model: detectedModel, aborted: Boolean(res.aborted), error: errMsg, errorKind: res.errorKind };
+          return { ok: false, status: res.status, ...timings(), headerMs:res.headerMs, totalMs: res.totalMs, text: fullText, reasoning: reasoningText, toolCalls: finalizeToolCalls(toolCallMap), finishReason, model: detectedModel, aborted: Boolean(res.aborted), error: errMsg, errorKind: res.errorKind };
         }
+        const finalTc = finalizeToolCalls(toolCallMap);
         return {
-          ok: !streamError && !res.aborted && Boolean((fullText || '').trim() || (reasoningText || '').trim()),
+          ok: !streamError && !res.aborted && Boolean((fullText || '').trim() || (reasoningText || '').trim() || finalTc.length),
           buffered,
           status: res.status,
           ...timings(),headerMs:res.headerMs,
           totalMs: res.totalMs,
           text: fullText,
           reasoning: reasoningText,
+          toolCalls: finalTc,
+          finishReason,
           model: detectedModel || payload.model,
           chunkCount,
           aborted: Boolean(res.aborted),
-          error: streamError || (fullText || reasoningText || res.aborted ? '' : '未收到有效的模型回复')
+          error: streamError || (fullText || reasoningText || finalTc.length || res.aborted ? '' : '未收到有效的模型回复')
         };
       } finally {
         const handle = listenerHandle;
@@ -459,9 +507,11 @@ export function streamRelayChat({ url, apiKey, payload, timeoutMs = 60000, onDel
     let fullText = '';
     let reasoningText = '';
     let detectedModel = '';
+    let finishReason = '';
     let headerMs=0;
     let status = 0, streamError = '';
     let chunkCount = 0;
+    const toolCallMap = new Map();
     try {
       const res = await fetch(url, { method: 'POST', headers, body, signal: ctrl.signal });
       headerMs=Math.max(1,Math.round(performance.now()-t0));
@@ -491,26 +541,32 @@ export function streamRelayChat({ url, apiKey, payload, timeoutMs = 60000, onDel
             try {
               const parsed = JSON.parse(d);
               if (parsed.error) streamError = String(parsed.error.message || parsed.error);
-              const { text, reasoning, model } = extractSseDelta(parsed);
+              const { text, reasoning, model, toolCalls, finishReason: fr } = extractSseDelta(parsed);
               if (model) detectedModel = model;
+              if (fr) finishReason = fr;
               if (reasoning) reasoningText += reasoning;
               if (text) fullText += text;
+              mergeToolCallDeltas(toolCallMap, toolCalls);
             } catch {}
           });
           events.push(raw,totalMs,true);
-          onDelta?.({ text: fullText, reasoning: reasoningText, fullText, reasoningText, model: detectedModel, elapsedMs: totalMs, chunkCount: 1, buffered:true });
-          return { ok: !streamError && Boolean(fullText.trim() || reasoningText.trim()), buffered: true, status: res.status, ...timings(), headerMs, totalMs, text: fullText, reasoning: reasoningText, model: detectedModel || payload.model, chunkCount: 1, aborted: false, error: streamError || (fullText || reasoningText ? '' : '未收到有效的模型回复') };
+          const finalTc = finalizeToolCalls(toolCallMap);
+          onDelta?.({ text: fullText, reasoning: reasoningText, fullText, reasoningText, toolCalls: finalTc, model: detectedModel, elapsedMs: totalMs, chunkCount: 1, buffered:true });
+          return { ok: !streamError && Boolean(fullText.trim() || reasoningText.trim() || finalTc.length), buffered: true, status: res.status, ...timings(), headerMs, totalMs, text: fullText, reasoning: reasoningText, toolCalls: finalTc, finishReason, model: detectedModel || payload.model, chunkCount: 1, aborted: false, error: streamError || (fullText || reasoningText || finalTc.length ? '' : '未收到有效的模型回复') };
         }
         const parsed = JSON.parse(raw);
         if (parsed.error) {
           return { ok: false, status: res.status, ttftMs: 0, totalMs, text: '', model: '', error: parsed.error.message || JSON.stringify(parsed.error) };
         }
-        const { text, reasoning, model } = extractSseDelta(parsed);
+        const { text, reasoning, model, toolCalls, finishReason: fr } = extractSseDelta(parsed);
         fullText = text;
         reasoningText = reasoning;
+        if (fr) finishReason = fr;
+        mergeToolCallDeltas(toolCallMap, toolCalls);
+        const finalTc = finalizeToolCalls(toolCallMap);
         detectedModel = model || payload.model;
-        onDelta?.({ text, reasoning, fullText, reasoningText, model: detectedModel, elapsedMs: totalMs, chunkCount: 1, buffered:true });
-        return { ok: !streamError && Boolean(fullText.trim() || reasoningText.trim()), buffered: true, status: res.status, ...timings(), headerMs, totalMs, text: fullText, reasoning: reasoningText, model: detectedModel, chunkCount: 1, aborted: false, error: streamError || (fullText || reasoningText ? '' : '未收到有效的模型回复') };
+        onDelta?.({ text, reasoning, fullText, reasoningText, toolCalls: finalTc, model: detectedModel, elapsedMs: totalMs, chunkCount: 1, buffered:true });
+        return { ok: !streamError && Boolean(fullText.trim() || reasoningText.trim() || finalTc.length), buffered: true, status: res.status, ...timings(), headerMs, totalMs, text: fullText, reasoning: reasoningText, toolCalls: finalTc, finishReason, model: detectedModel, chunkCount: 1, aborted: false, error: streamError || (fullText || reasoningText || finalTc.length ? '' : '未收到有效的模型回复') };
       }
 
       const reader = res.body.getReader();
@@ -523,12 +579,16 @@ export function streamRelayChat({ url, apiKey, payload, timeoutMs = 60000, onDel
           const parsed=JSON.parse(payloadStr);
           if (!firstEventMs) firstEventMs=Math.max(1,nowMs);
           if (parsed.error || parsed.type==='error') {streamError=String(parsed.error?.message || parsed.error || '模型返回错误');return;}
-          const {text,reasoning,model}=extractSseDelta(parsed);
+          const {text,reasoning,model,toolCalls,finishReason:fr}=extractSseDelta(parsed);
           if (model) detectedModel=model;
+          if (fr) finishReason=fr;
           fullText+=text;reasoningText+=reasoning;
-          if (text || reasoning) {
-            observe(text,reasoning,nowMs);chunkCount++;
-            onDelta?.({text,reasoning,fullText,reasoningText,model:detectedModel,elapsedMs:nowMs,chunkCount});
+          const gotTc = mergeToolCallDeltas(toolCallMap, toolCalls);
+          if (text || reasoning || gotTc) {
+            if (text || reasoning) observe(text,reasoning,nowMs);
+            else if (!ttftMs) ttftMs=Math.max(1,Math.round(nowMs));
+            chunkCount++;
+            onDelta?.({text,reasoning,fullText,reasoningText,toolCalls:gotTc?finalizeToolCalls(toolCallMap):undefined,model:detectedModel,elapsedMs:nowMs,chunkCount});
           }
         } catch { /* Ignore malformed stream events. */ }
       });
@@ -554,19 +614,24 @@ export function streamRelayChat({ url, apiKey, payload, timeoutMs = 60000, onDel
         if (parsed.error) streamError=String(parsed.error.message || parsed.error);
         const delta=extractSseDelta(parsed);
         fullText=delta.text;reasoningText=delta.reasoning;detectedModel=delta.model || detectedModel;
-        if (fullText || reasoningText) onDelta?.({...delta,fullText,reasoningText,elapsedMs:totalMs,chunkCount:1,buffered:true});
+        if (delta.finishReason) finishReason=delta.finishReason;
+        mergeToolCallDeltas(toolCallMap, delta.toolCalls);
+        if (fullText || reasoningText || toolCallMap.size) onDelta?.({...delta,fullText,reasoningText,toolCalls:finalizeToolCalls(toolCallMap),elapsedMs:totalMs,chunkCount:1,buffered:true});
       }
+      const finalTc = finalizeToolCalls(toolCallMap);
       return {
-        ok: !streamError && Boolean(fullText.trim() || reasoningText.trim()),
+        ok: !streamError && Boolean(fullText.trim() || reasoningText.trim() || finalTc.length),
         status: res.status,
         ...timings(),headerMs,buffered,
         totalMs,
         text: fullText,
         reasoning: reasoningText,
+        toolCalls: finalTc,
+        finishReason,
         model: detectedModel || payload.model,
         chunkCount,
         aborted: false,
-        error: streamError || (fullText || reasoningText ? '' : '未收到有效的模型回复')
+        error: streamError || (fullText || reasoningText || finalTc.length ? '' : '未收到有效的模型回复')
       };
     } catch (err) {
       const totalMs = Math.max(1, Math.round(performance.now() - t0));

@@ -31,8 +31,8 @@ export function streamConversation({onDelta, ...request}) {
     ...request, timeoutMs:firstTokenMs, managedTimeout:true,
     onDelta(delta) {
       if (finished) return;
-      if (delta.text?.trim() || delta.reasoning?.trim()) hasOutput = true;
-      if (hasOutput && (delta.text || delta.reasoning)) arm(idleMs);
+      if (delta.text?.trim() || delta.reasoning?.trim() || delta.toolCalls?.length) hasOutput = true;
+      if (hasOutput && (delta.text || delta.reasoning || delta.toolCalls?.length)) arm(idleMs);
       onDelta(delta);
     }
   });

@@ -3,7 +3,10 @@ package com.framegif.studio;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
+import android.view.Window;
 import android.view.WindowManager;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -16,7 +19,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 /**
  * Native theater helpers for Pocket Cinema:
- * - True landscape immersive fullscreen (hides system bars + sensor-landscape + keep-screen-on)
+ * - True landscape immersive fullscreen (hides system bars + cutout SHORT_EDGES + black window bg + keep-screen-on)
  * - Portrait keep-screen-on while video plays
  * - One-tap external player / cast handoff (VLC, MX Player, system video player)
  */
@@ -33,17 +36,30 @@ public class CinemaPlayerPlugin extends Plugin {
         }
         act.runOnUiThread(() -> {
             try {
+                Window win = act.getWindow();
                 WindowInsetsControllerCompat ctrl = WindowCompat.getInsetsController(
-                        act.getWindow(), act.getWindow().getDecorView());
+                        win, win.getDecorView());
                 if (fullscreen) {
+                    WindowCompat.setDecorFitsSystemWindows(win, false);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        WindowManager.LayoutParams lp = win.getAttributes();
+                        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                        win.setAttributes(lp);
+                    }
+                    win.getDecorView().setBackgroundColor(Color.BLACK);
+                    win.setStatusBarColor(Color.BLACK);
+                    win.setNavigationBarColor(Color.BLACK);
                     act.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-                    act.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    win.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                     if (ctrl != null) {
                         ctrl.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                         ctrl.hide(WindowInsetsCompat.Type.systemBars());
                     }
                 } else {
                     act.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                    win.getDecorView().setBackgroundColor(Color.parseColor("#f6f7f1"));
+                    win.setStatusBarColor(Color.TRANSPARENT);
+                    win.setNavigationBarColor(Color.TRANSPARENT);
                     if (ctrl != null) {
                         ctrl.show(WindowInsetsCompat.Type.systemBars());
                     }

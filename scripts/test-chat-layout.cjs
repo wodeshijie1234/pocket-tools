@@ -29,7 +29,7 @@ async function main(){
       ]}));
     },{longModel});
     await page.goto('https://localhost');await page.locator('#splash').waitFor({state:'detached'});
-    await page.locator('[data-pocket=chat]').click();
+    await page.locator('#home-chat-mini').click();
     assert.equal(await page.evaluate(()=>document.activeElement.id),'chat-list-btn');
     const picker=page.locator('#chat-model-btn');
     assert.equal(await page.locator('.chat-top .relay-model-picker').count(),0);
