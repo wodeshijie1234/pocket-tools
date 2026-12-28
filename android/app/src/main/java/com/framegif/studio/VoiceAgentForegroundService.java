@@ -29,6 +29,8 @@ public class VoiceAgentForegroundService extends Service {
     // so a fresh channel id is the only way to make the chip visible again.
     public static final String CHANNEL_ID = "pocket_voice_agent_v2";
     public static final int NOTIF_ID = 2401;
+    public static final String ACTION_RUN_SCHEDULED = "pocket_agent_run_scheduled";
+    public static final String EXTRA_SCHEDULED_GOAL = "scheduled_goal";
     public static final String ACTION_CONFIRM_ALLOW = "pocket_agent_confirm_allow";
     public static final String ACTION_CONFIRM_DENY = "pocket_agent_confirm_deny";
     public static final String ACTION_SHOW_OVERLAY = "pocket_agent_show_overlay";
@@ -138,6 +140,8 @@ public class VoiceAgentForegroundService extends Service {
             PhoneAgentPlugin.dispatchQuiet(false);
             return START_NOT_STICKY;
         }
+        // 定时任务到点：走正常前台合同后把目标交给执行器（长任务存活于前台服务）。
+        boolean runScheduled = ACTION_RUN_SCHEDULED.equals(action);
         runningInstance = this;
         Notification notif = buildNotif("口袋妖怪 · 语音控机聆听中",
                 "跨应用持续收音保活中，可随时直接说指令或点顶部停止", false);
@@ -167,6 +171,12 @@ public class VoiceAgentForegroundService extends Service {
             } catch (Throwable ignored) {}
             running = false;
             stopSelf();
+        }
+        if (runScheduled) {
+            String goal = intent == null ? "" : intent.getStringExtra(EXTRA_SCHEDULED_GOAL);
+            if (goal != null && !goal.trim().isEmpty()) {
+                ScheduledTaskExecutor.run(this, goal);
+            }
         }
         return START_NOT_STICKY;
     }

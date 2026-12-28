@@ -69,6 +69,10 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/gif_file_paths" />
         </provider>
+            <receiver
+            android:name=".ScheduledTaskReceiver"
+            android:exported="false" />
+
     </application>
 
     <!-- Permissions -->
@@ -86,6 +90,7 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />

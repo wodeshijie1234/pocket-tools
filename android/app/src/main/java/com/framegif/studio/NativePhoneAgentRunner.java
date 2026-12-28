@@ -1176,6 +1176,31 @@ public class NativePhoneAgentRunner {
         }
     }
 
+    /** 控机执行中创建定时任务（级联）：到点由 AlarmManager 拉起执行或发提醒。 */
+    private boolean performScheduleTask(JSONObject act) {
+        try {
+            String goal = act.optString("text", "").trim();
+            String type = act.optString("type", "agent").trim().toLowerCase(Locale.ROOT);
+            if (!"notify".equals(type)) type = "agent";
+            if (goal.isEmpty()) return false;
+            int delayMin = act.optInt("delayMinutes", -1);
+            long triggerAt;
+            if (delayMin >= 0) {
+                triggerAt = System.currentTimeMillis() + delayMin * 60L * 1000L;
+            } else {
+                triggerAt = System.currentTimeMillis() + 5L * 60L * 1000L; // 未给时长默认 5 分钟
+            }
+            JSONObject task = ScheduledTaskStore.add(appCtx, goal, type, triggerAt, "once", "agent");
+            java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("HH:mm", Locale.ROOT);
+            String at = fmt.format(new java.util.Date(task.optLong("triggerAt")));
+            trace("⏰ 定时任务已设：" + at + " " + type + " " + goal);
+            return true;
+        } catch (Throwable t) {
+            trace("⚠ 定时任务创建失败：" + (t.getMessage() == null ? "" : t.getMessage()));
+            return false;
+        }
+    }
+
     /** Open a generated/downloaded file with a viewer app (WPS etc.). Matches by name fragment. */
     private boolean performOpenFile(JSONObject act) {
         try {
@@ -1272,6 +1297,9 @@ public class NativePhoneAgentRunner {
         if ("open_file".equals(action)) {
             return performOpenFile(act);
         }
+        if ("schedule_task".equals(action)) {
+            return performScheduleTask(act);
+        }
         switch (action) {
             case "tap":
                 if (x <= 0f && y <= 0f) return false;
@@ -1357,13 +1385,14 @@ public class NativePhoneAgentRunner {
         boolean useReasoningStream = !stuckHint.isEmpty();
 
         String sysPrompt = "你是极速精准的安卓手机控机智能体，所有坐标采用0~1000归一化网格(左上0,0 右下1000,1000)。仅输出单行JSON:\n"
-                + "单步:{\"thought\":\"8字内\",\"action\":\"launch|tap|double_tap|type|scroll_down|scroll_up|swipe_left|swipe_right|back|home|wait|web_search|make_doc|open_file|wait_user|ask_confirm|reply|finish\",\"id\":0,\"x\":0,\"y\":0,\"text\":\"\",\"submit\":false,\"app\":\"\",\"reason\":\"\",\"summary\":\"\"}\n"
+                + "单步:{\"thought\":\"8字内\",\"action\":\"launch|tap|double_tap|type|scroll_down|scroll_up|swipe_left|swipe_right|back|home|wait|web_search|make_doc|open_file|schedule_task|wait_user|ask_confirm|reply|finish\",\"id\":0,\"x\":0,\"y\":0,\"text\":\"\",\"submit\":false,\"app\":\"\",\"reason\":\"\",\"summary\":\"\"}\n"
                 + "多步连招(当本页多个连续控件都已明确可见时用,最多2~3步):{\"thought\":\"8字内\",\"steps\":[{...},{...}]}\n"
                 + "联网搜索:{\"thought\":\"8字内\",\"action\":\"web_search\",\"text\":\"搜索关键词\",\"summary\":\"\"}——结果自动注入下一轮上下文\n"
                 + "文档产出:{\"thought\":\"8字内\",\"action\":\"make_doc\",\"docType\":\"xlsx|docx|md|txt|csv\",\"title\":\"文档标题\",\"content\":\"文件内容\",\"summary\":\"一句话结果说明\"}\n"
                 + "  make_doc规则:用户要求「汇总成表格/整理成文档/导出文件/发我一份」时使用。docType=xlsx时content必须为标准CSV(第一行为表头,逗号分隔,字段含逗号用双引号包裹);docType=docx时content为纯文本(可用#标题/##小节/**加粗**);docType=md时content为Markdown文本;生成后系统自动弹出分享面板并保存到下载目录,随后输出finish。\n"
                 + "  【交付纪律】用户明确要求产出文件时，必须用手头已有信息生成初稿并交付：缺的字段留空或标注「待核实」，绝不允许以「数据不完整/无法核实」为由拒绝生成交付物——宁交初稿，不空手而归；数据边界在finish的summary里说明即可。\n"
                 + "  【xlsx内容格式示例】content必须形如：\"电影名称,评分,上映日期\\n流浪地球2,8.3,2023-01-22\\n哪吒2,8.5,2025-01-29\"——每行一条数据，英文逗号分隔，\\n换行，严禁用竖线|或中文逗号；数据行必须来自已获取的搜索/豆瓣结果，逐条填入。\n"
+                + "定时任务:{\"thought\":\"8字内\",\"action\":\"schedule_task\",\"text\":\"到点要执行的任务描述\",\"delayMinutes\":5,\"type\":\"agent|notify\",\"summary\":\"已设置X分钟后执行...\"}——用户说「N分钟后/稍后/到点」要做某事或「设置闹钟/提醒告知我」时使用：type=agent表示到点启动手机助手执行该任务,type=notify表示纯提醒通知(闹钟告知类)；delayMinutes=从现在延后的分钟数；设置完成后输出finish(summary说明定时内容)。任务执行中途也可再次创建新的定时任务(级联)。\n"
                 + "打开文件:{\"thought\":\"8字内\",\"action\":\"open_file\",\"text\":\"文件名或 下载/口袋妖怪/xxx.xlsx\",\"summary\":\"\"}——用户要求打开/查看已生成的文件时使用；系统会用WPS等应用打开，随后输出finish。\n"
                 + "等待用户:{\"thought\":\"8字内\",\"action\":\"wait_user\",\"summary\":\"\"}——遇到锁屏密码/账号登录/验证码等必须由用户本人操作的页面时使用，系统挂起等待用户完成后自动继续。\n"
                 + "铁律:\n"

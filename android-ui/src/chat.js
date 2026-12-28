@@ -67,30 +67,21 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       let traceHandle = null;
       // 收集原生执行过程（每步思考/搜索/生成文档日志），随结果返回给「过程」折叠块。
       const traces = [];
-      try {
-        Promise.resolve(PhoneAgent.addListener('nativeTrace', evt => {
-          if (traces.length < 80) traces.push(String(evt.line || ''));
-        })).then(handle => {
-          if (settled) handle?.remove?.().catch?.(() => {});
-          else traceHandle = handle;
-        }).catch(() => {});
-      } catch { /* ignore */ }
+      // 事件注册必须同步完成（Promise 包装曾在部分时序下丢事件，导致聊天卡「执行中」）。
+      const addListenerSafe = (event, cb) => {
+        try {
+          const h = PhoneAgent.addListener(event, cb);
+          return h && typeof h.remove === 'function' ? h : null;
+        } catch { return null; }
+      };
       const done = (ok, summary) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        if (listenerHandle) {
-          listenerHandle.remove?.().catch?.(() => {});
-          listenerHandle = null;
+        for (const h of [listenerHandle, statusHandle, traceHandle]) {
+          try { h?.remove?.(); } catch { /* ignore */ }
         }
-        if (statusHandle) {
-          statusHandle.remove?.().catch?.(() => {});
-          statusHandle = null;
-        }
-        if (traceHandle) {
-          traceHandle.remove?.().catch?.(() => {});
-          traceHandle = null;
-        }
+        listenerHandle = statusHandle = traceHandle = null;
         resolve({ ok, summary, process: traces });
       };
       if (abortHook) {
@@ -99,20 +90,15 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           done(false, '已停止执行');
         };
       }
-      Promise.resolve(PhoneAgent.addListener('goalResult', evt => {
+      listenerHandle = addListenerSafe('goalResult', evt => {
         done(!!evt.ok, `${String(evt.summary||'已完成')}`);
-      })).then(handle => {
-        if (settled) handle?.remove?.().catch?.(() => {});
-        else listenerHandle = handle;
-      }).catch(() => {});
-      if (typeof onProgress === 'function') {
-        Promise.resolve(PhoneAgent.addListener('nativeStatus', evt => {
-          if (!settled && evt?.caption) onProgress(String(evt.caption));
-        })).then(handle => {
-          if (settled) handle?.remove?.().catch?.(() => {});
-          else statusHandle = handle;
-        }).catch(() => {});
-      }
+      });
+      statusHandle = addListenerSafe('nativeStatus', evt => {
+        if (!settled && evt?.caption && typeof onProgress === 'function') onProgress(String(evt.caption));
+      });
+      traceHandle = addListenerSafe('nativeTrace', evt => {
+        if (traces.length < 80) traces.push(String(evt.line || ''));
+      });
       timer = setTimeout(() => done(false, '手机助手没有返回结果（可能超时或无障碍服务被系统关闭）。'), 90000);
       const useStation = st && st.baseUrl && st.apiKey && st.activeModel;
       const goalPayload = {
