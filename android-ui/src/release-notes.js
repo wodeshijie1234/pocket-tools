@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.7.7';
+export const APP_VERSION = '5.7.8';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.7.8',
+    date: '2026-12-28',
+    title: '修复唤醒后连续对话中断问题（延长并自动续期连续对话窗口）',
+    items: ['修复唤醒词触发任务后因 12 秒窗口在执行期间过期导致下一句断掉的问题，改为每次任务完成自动续期 30 秒连续对话窗口，确保流畅多轮对话不断线。']
+  },
   {
     version: '5.7.7',
     date: '2026-12-28',

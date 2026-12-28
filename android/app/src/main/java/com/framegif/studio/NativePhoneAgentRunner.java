@@ -581,7 +581,7 @@ public class NativePhoneAgentRunner {
                     String afterWake = matchWakeWord(text);
                     long now = System.currentTimeMillis();
                     if (afterWake != null) {
-                        awakeUntilMs = now + 12000L;
+                        awakeUntilMs = now + 30000L;
                         if (wakeStandbyMode && quietMode) {
                             setQuietMode(false);
                         }
@@ -591,14 +591,14 @@ public class NativePhoneAgentRunner {
                             PhoneAgentAccessibilityService wakeSvc = PhoneAgentAccessibilityService.getInstance();
                             if (wakeSvc != null) wakeSvc.hapticTick(true);
                             trace("🔔 已唤醒（「" + text + "」），等待指令…");
-                            showOverlay("我在听，请说指令…", "已通过「" + wakeWordPhrase + "」唤醒", "listening");
+                            showOverlay("我在听，请说指令…", "已通过「" + wakeWordPhrase + "」唤醒（支持连续对话）", "listening");
                             notifyStatus("已唤醒，请说指令…", "listening");
                             listener.onRequestListen();
                             return;
                         }
                         text = afterWake;
                     } else if (now <= awakeUntilMs) {
-                        awakeUntilMs = now + 8000L;
+                        awakeUntilMs = now + 30000L;
                         if (wakeStandbyMode && quietMode) {
                             setQuietMode(false);
                         }
@@ -984,6 +984,7 @@ public class NativePhoneAgentRunner {
                         fireGoalResult(summary, true, "reply".equals(action));
                         return;
                     }
+                    if (wakeStandbyMode) awakeUntilMs = System.currentTimeMillis() + 30000L;
                     fireVoiceTurn(goal, summary, true);
                     if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
                     return;
@@ -1061,6 +1062,7 @@ public class NativePhoneAgentRunner {
                 fireGoalResult("本轮已完成", true);
                 return;
             }
+            if (wakeStandbyMode) awakeUntilMs = System.currentTimeMillis() + 30000L;
             fireVoiceTurn(goal, "本轮已完成", true);
             if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
         }
@@ -1206,6 +1208,7 @@ public class NativePhoneAgentRunner {
             fireGoalResult((ok ? "已" : "未生效：") + label, ok);
             return;
         }
+        if (wakeStandbyMode) awakeUntilMs = System.currentTimeMillis() + 30000L;
         fireVoiceTurn(g, (ok ? "已" : "未生效：") + label, ok);
         if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
     }
@@ -2156,8 +2159,11 @@ public class NativePhoneAgentRunner {
     }
 
     private void trace(String line) {
-        if (line != null && currentTurnTraces.size() < 300) {
-            currentTurnTraces.add(line);
+        if (line != null) {
+            android.util.Log.i("PocketVoice", line);
+            if (currentTurnTraces.size() < 300) {
+                currentTurnTraces.add(line);
+            }
         }
         listener.onTrace(line);
     }
