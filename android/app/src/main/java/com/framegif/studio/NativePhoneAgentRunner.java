@@ -136,7 +136,7 @@ public class NativePhoneAgentRunner {
     private volatile boolean wakeWordEnabled = false;
     private volatile String wakeWordPhrase = "小袋小袋";
     private volatile boolean wakeStandbyMode = false;
-    private volatile long awakeUntilMs = 0L;
+    private volatile boolean wakeAwake = false;
     private volatile boolean oneShot = false;
     private volatile boolean skipFgsStart = false;  // 定时任务由无障碍服务轮询执行，不要拉起 mic 型 FGS（Android 14+ 后台会崩）
     // true = 任务来自聊天入口（文字触发）：全程不碰麦克风；需要用户补充时悬浮条显示「语音」按钮。
@@ -178,7 +178,7 @@ public class NativePhoneAgentRunner {
         this.wakeWordEnabled = enabled;
         String clean = phrase == null ? "" : phrase.trim();
         this.wakeWordPhrase = clean.isEmpty() ? "小袋小袋" : clean;
-        this.awakeUntilMs = 0L;
+        this.wakeAwake = false;
     }
 
     public boolean isWakeWordEnabled() {
@@ -440,6 +440,7 @@ public class NativePhoneAgentRunner {
     /** Always-on background wake-word standby: mic stays live silently with no screen pill until wake phrase is heard. */
     public void startWakeStandby() {
         wakeStandbyMode = true;
+        wakeAwake = false;
         quietMode = true;
         chatSource = false;
         PhoneAgentAccessibilityService.quietOverlay = true;
@@ -579,10 +580,9 @@ public class NativePhoneAgentRunner {
                 }
                 if (wakeWordEnabled && wakeStandbyMode && wakeWordPhrase != null && !wakeWordPhrase.isEmpty()) {
                     String afterWake = matchWakeWord(text);
-                    long now = System.currentTimeMillis();
                     if (afterWake != null) {
-                        awakeUntilMs = now + 30000L;
-                        if (wakeStandbyMode && quietMode) {
+                        wakeAwake = true;
+                        if (quietMode) {
                             setQuietMode(false);
                         }
                         if (afterWake.isEmpty()) {
@@ -590,35 +590,29 @@ public class NativePhoneAgentRunner {
                             transcribing.set(false);
                             PhoneAgentAccessibilityService wakeSvc = PhoneAgentAccessibilityService.getInstance();
                             if (wakeSvc != null) wakeSvc.hapticTick(true);
-                            trace("🔔 已唤醒（「" + text + "」），等待指令…");
-                            showOverlay("我在听，请说指令…", "已通过「" + wakeWordPhrase + "」唤醒（支持连续对话）", "listening");
-                            notifyStatus("已唤醒，请说指令…", "listening");
+                            trace("🔔 已唤醒（「" + text + "」），进入持续对话");
+                            showOverlay("我在听，请说指令…", "已唤醒 · 持续对话中（说「退下」回待命）", "listening");
+                            notifyStatus("已唤醒 · 持续对话中…", "listening");
                             listener.onRequestListen();
                             return;
                         }
                         text = afterWake;
-                    } else if (now <= awakeUntilMs) {
-                        awakeUntilMs = now + 30000L;
-                        if (wakeStandbyMode && quietMode) {
+                    } else if (wakeAwake) {
+                        if (quietMode) {
                             setQuietMode(false);
                         }
                     } else {
                         if (specScreenFuture != null) specScreenFuture.cancel(true);
                         transcribing.set(false);
                         trace("💤 等待唤醒词「" + wakeWordPhrase + "」: " + text);
-                        if (wakeStandbyMode) {
-                            quietMode = true;
-                            PhoneAgentAccessibilityService.quietOverlay = true;
-                            PhoneAgentAccessibilityService wakeSvc = PhoneAgentAccessibilityService.getInstance();
-                            if (wakeSvc != null) {
-                                wakeSvc.hideOverlay();
-                                wakeSvc.hideMiniDot();
-                            }
-                            VoiceAgentForegroundService.updateStatus(appCtx, "语音唤醒待命中 · 喊「" + wakeWordPhrase + "」唤醒");
-                        } else {
-                            showOverlay("等待唤醒词「" + wakeWordPhrase + "」…", "说出唤醒词即可执行指令", "listening");
-                            notifyStatus("等待唤醒词「" + wakeWordPhrase + "」…", "listening");
+                        quietMode = true;
+                        PhoneAgentAccessibilityService.quietOverlay = true;
+                        PhoneAgentAccessibilityService wakeSvc = PhoneAgentAccessibilityService.getInstance();
+                        if (wakeSvc != null) {
+                            wakeSvc.hideOverlay();
+                            wakeSvc.hideMiniDot();
                         }
+                        VoiceAgentForegroundService.updateStatus(appCtx, "语音唤醒待命中 · 喊「" + wakeWordPhrase + "」唤醒");
                         listener.onRequestListen();
                         return;
                     }
@@ -730,6 +724,12 @@ public class NativePhoneAgentRunner {
         if (EXIT_RE.matcher(clean).matches()) {
             if (oneShot) {
                 fireGoalResult("已退出语音控机", true);
+                return;
+            }
+            if (wakeWordEnabled) {
+                runningTask.set(false);
+                trace("💤 已退回静默唤醒待命：「" + wakeWordPhrase + "」");
+                startWakeStandby();
                 return;
             }
             stopSession("已退出语音控机");
@@ -989,7 +989,6 @@ public class NativePhoneAgentRunner {
                         fireGoalResult(summary, true, "reply".equals(action));
                         return;
                     }
-                    if (wakeStandbyMode) awakeUntilMs = System.currentTimeMillis() + 30000L;
                     fireVoiceTurn(goal, summary, true);
                     if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
                     return;
@@ -1032,7 +1031,6 @@ public class NativePhoneAgentRunner {
                         fireGoalResult(stopSum, true);
                         return;
                     }
-                    if (wakeStandbyMode) awakeUntilMs = System.currentTimeMillis() + 30000L;
                     fireVoiceTurn(goal, stopSum, true);
                     if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
                     return;
@@ -1098,7 +1096,6 @@ public class NativePhoneAgentRunner {
                 fireGoalResult("本轮已完成", true);
                 return;
             }
-            if (wakeStandbyMode) awakeUntilMs = System.currentTimeMillis() + 30000L;
             fireVoiceTurn(goal, "本轮已完成", true);
             if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
         }
@@ -1244,7 +1241,6 @@ public class NativePhoneAgentRunner {
             fireGoalResult((ok ? "已" : "未生效：") + label, ok);
             return;
         }
-        if (wakeStandbyMode) awakeUntilMs = System.currentTimeMillis() + 30000L;
         fireVoiceTurn(g, (ok ? "已" : "未生效：") + label, ok);
         if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
     }

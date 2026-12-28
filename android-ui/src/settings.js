@@ -143,7 +143,7 @@ const home=(p,alerts)=>{
       `<div class="sys-option sys-inline-mode"><strong>外观模式</strong><div class="sys-pick" role="group" aria-label="外观模式">${Object.entries(choices.mode).map(([id,name])=>`<button type="button" aria-pressed="${p.mode===id}" data-pref-choice="mode" data-value="${id}">${name}</button>`).join('')}</div></div>`+
       toggle('noA11y','免无障碍语音模式',noA11y,'不依赖无障碍权限，直接开麦使用语音问答与全能工具')+
       toggle('wakeWord','语音唤醒词模式',wake.enabled,`开启后常驻后台待命，随时喊「${wake.phrase}」直接唤醒（不用点语音球）`)+
-      row('自定义唤醒词',wake.phrase,'wake-phrase','支持逗号分隔多个唤醒词，唤醒后 12 秒内免重复说')+
+      row('自定义唤醒词',wake.phrase,'wake-phrase','支持逗号分隔多个唤醒词，喊醒后永久持续对话，说「退下」回静默待命')+
       toggle('otaAuto','启动自动检查更新',otaAuto,'有新版本时弹窗提醒一键升级')+
       toggle('haptics','触觉反馈',p.haptics,'点击与切换时轻柔振动')),
     section('外观与系统',

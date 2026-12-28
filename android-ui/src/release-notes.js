@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.7.9';
+export const APP_VERSION = '5.8.0';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.8.0',
+    date: '2026-12-28',
+    title: '唤醒后永久持续对话（移除超时倒计时）',
+    items: ['移除唤醒后的 30 秒倒计时限制，喊醒后保持持续监听对话不断线，说「退下 / 退出语音」或关闭悬浮条即自动退回后台静默唤醒待命。']
+  },
   {
     version: '5.7.9',
     date: '2026-12-28',
