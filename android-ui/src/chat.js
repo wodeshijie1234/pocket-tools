@@ -141,11 +141,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     }, abortHook);
     replyMsg.streaming = false;
     if (r.summary === '已停止执行') replyMsg.stopped = true;
-    const rawSummary = String(r.summary || (r.ok ? '已完成' : '未完成')).replace(/\\n/g, '\n').trim();
-    const hasMdBlock = /\n|^\s*(?:#{1,4}\s|[-*+•]\s|\d+[.)]\s|\||```|>)/m.test(rawSummary);
-    replyMsg.content = hasMdBlock
-      ? `${r.ok ? '✅ **执行完成**' : '⚠️ **未完成**'}\n\n${rawSummary}`
-      : `${r.ok ? '✅' : '⚠️'} ${rawSummary}`;
+    replyMsg.content = `${r.ok?'✅':'⚠️'} ${r.summary}`;
     save();
     if (visible(st, current(st))) {
       const root = getRoot();
@@ -512,7 +508,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       ${ai?`<details class="chat-reasoning" ${m.reasoning?'':'hidden'}><summary>推理内容</summary><pre>${esc(m.reasoning)}</pre></details>`:''}
       ${ai?`<div class="chat-tool-slot">${renderToolLogs(m.toolLogs)}${renderToolCards(m.toolCards)}</div>`:''}
       ${m.files?.length?`<div class="chat-attachments">${chips(m.files)}</div>`:''}
-      <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content, { streaming: Boolean(m.streaming) }) : esc(m.streaming?streamingPlaceholder:'')) : esc(m.content || '')}</div>
+      <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content) : esc(m.streaming?streamingPlaceholder:'')) : esc(m.content || '')}</div>
       ${failure?`<div class="chat-failure">${esc(failure)}</div>`:''}
       ${ai?`<footer class="chat-telemetry">${esc(metrics(m))}</footer>`:''}
       ${ai && canRetry && !m.streaming && (m.error || m.stopped) ? `<button type="button" data-retry-msg="${esc(m.id)}">${icon(RotateCcw)}重新生成</button>` : ''}
@@ -618,7 +614,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         : (m.reasoning ? '正在思考…' : '正在等待首字响应…');
       const msgEl = el.querySelector('.chat-msg-text');
       if (msgEl) {
-        if (m.content) msgEl.innerHTML = renderChatMarkdown(m.content, { streaming: true });
+        if (m.content) msgEl.innerHTML = renderChatMarkdown(m.content);
         else msgEl.textContent = placeholder;
       }
       const details=el.querySelector('details.chat-reasoning');
@@ -1066,38 +1062,6 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         const vodId=Number(cinemaVodBtn.dataset.openCinemaVod || 0);
         if (vodId > 0) {
           window.dispatchEvent(new CustomEvent('pocket-open-cinema-vod', { detail: { vodId } }));
-        }
-        return;
-      }
-      const htmlTabBtn=e.target.closest('[data-html-tab]');
-      if (htmlTabBtn) {
-        const card=htmlTabBtn.closest('.md-html-card');
-        const mode=htmlTabBtn.dataset.htmlTab;
-        if (card) {
-          for (const b of card.querySelectorAll('[data-html-tab]')) b.classList.toggle('is-active', b===htmlTabBtn);
-          const prev=card.querySelector('.md-html-preview');
-          const codeEl=card.querySelector('.md-html-code');
-          if (prev) prev.hidden=mode!=='preview';
-          if (codeEl) codeEl.hidden=mode!=='code';
-        }
-        return;
-      }
-      const htmlFullBtn=e.target.closest('[data-html-full]');
-      if (htmlFullBtn) {
-        const frame=htmlFullBtn.closest('.md-html-card')?.querySelector('.md-html-frame');
-        const modal=getRoot()?.querySelector('#chat-preview');
-        if (frame && modal) {
-          modal.innerHTML=`<header><strong>HTML 全屏预览</strong>
-            <button type="button" aria-label="关闭预览">${icon(X)}</button></header>`;
-          modal.querySelector('button').onclick=()=>modal.close();
-          const fullFrame=document.createElement('iframe');
-          fullFrame.className='md-html-full-frame';
-          fullFrame.setAttribute('sandbox','allow-scripts');
-          fullFrame.setAttribute('referrerpolicy','no-referrer');
-          fullFrame.srcdoc=frame.getAttribute('srcdoc') || '';
-          modal.append(fullFrame);
-          modal.onclose=()=>modal.replaceChildren();
-          modal.showModal();
         }
         return;
       }
