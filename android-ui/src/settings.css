@@ -54,28 +54,42 @@ html[data-mode=dark] :is(input,textarea)::placeholder {color:var(--text-3)}
 html[data-mode=dark] .service-card .ubar.empty {background:var(--stroke-2)}
 html[data-mode=dark] #tool-content .relay-pane .chat-bubble.is-user {background:var(--sage)}
 html[data-mode=dark] #tool-stage .monitor-settings summary{color:var(--text)}
-.sys-pane{gap:20px;padding:2px 0 14px}
-.sys-pane .sys-section{display:grid;gap:8px;min-width:0}
-#tool-content .sys-pane h3.chengkong-section {margin:0 0 1px 4px;font-size:0.8rem;font-weight:600;letter-spacing:.4px;color:var(--text-2)}
-.sys-pane .chengkong-group{border-radius:19px;min-width:0}
-.sys-item{display:flex;align-items:center;justify-content:flex-start;text-align:left;min-height:58px;width:100%;gap:10px;padding:13px 0;border-bottom:1px solid var(--stroke);color:var(--text)}
+.sys-pane{gap:16px;padding:4px 0 18px}
+.sys-hero-card{display:grid;gap:14px;padding:16px;border-radius:20px;background:var(--paper);box-shadow:var(--card-shadow);border:1px solid var(--stroke)}
+.sys-hero-top{display:flex;align-items:center;gap:12px}
+.sys-hero-icon{width:46px;height:46px;border-radius:14px;flex:none;box-shadow:0 4px 12px rgba(15,23,42,.08)}
+.sys-hero-meta{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
+.sys-hero-title{display:flex;align-items:center;gap:8px}
+.sys-hero-title strong{font-size:1.05rem;font-weight:700;color:var(--text)}
+.sys-ver-pill{font-size:0.72rem;font-weight:650;padding:2px 8px;border-radius:999px;background:var(--sage);color:var(--accent)}
+.sys-hero-meta small{font-size:0.76rem;color:var(--text-2)}
+.sys-hero-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.sys-hero-btn{display:flex;align-items:center;justify-content:center;gap:5px;min-height:38px;padding:0 8px;border-radius:12px;border:1px solid var(--stroke);background:var(--raise);color:var(--text);font-size:0.78rem;font-weight:600;cursor:pointer;transition:transform .12s ease,opacity .15s}
+.sys-hero-btn:active{transform:scale(.97)}
+.sys-hero-btn svg{width:14px;height:14px;flex:none}
+.sys-hero-btn.is-primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent,#fff)}
+.sys-inline-mode{padding:12px 0}
+.sys-pane .sys-section{display:grid;gap:7px;min-width:0}
+#tool-content .sys-pane h3.chengkong-section {margin:0 0 1px 6px;font-size:0.76rem;font-weight:650;letter-spacing:.4px;color:var(--text-2)}
+.sys-pane .chengkong-group{border-radius:18px;min-width:0;border:1px solid var(--stroke)}
+.sys-item{display:flex;align-items:center;justify-content:flex-start;text-align:left;min-height:54px;width:100%;gap:10px;padding:11px 0;border-bottom:1px solid var(--stroke);color:var(--text)}
 .sys-item:last-child,.sys-option:last-child,.sys-section details:last-child{border-bottom:0}
-.sys-label{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0;flex:1}
-.sys-label strong,.sys-option>strong,.sys-section summary{font-size:0.93333rem;line-height:1.5;font-weight:600}
-.sys-label small,.sys-value,.sys-note,.sys-section details p,.sys-copy p,.backup-dialog p,.sys-result{font-size:0.8rem;color:var(--text-2);line-height:1.65;font-weight:400}
-.sys-label small {font-size:0.76667rem;line-height:1.5}
+.sys-label{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-width:0;flex:1}
+.sys-label strong,.sys-option>strong,.sys-section summary{font-size:0.9rem;line-height:1.45;font-weight:600}
+.sys-label small,.sys-value,.sys-note,.sys-section details p,.sys-copy p,.backup-dialog p,.sys-result{font-size:0.78rem;color:var(--text-2);line-height:1.55;font-weight:400}
+.sys-label small {font-size:0.74rem;line-height:1.45}
 .sys-value{max-width:54%;overflow-wrap:anywhere;text-align:right}
 .sys-value:empty {display:none}
 .sys-item>svg,.sys-section details svg{width:15px;height:15px;color:var(--text-3);flex:none}
-.sys-note{margin:1px 5px 0}
-.sys-copy{display:grid;gap:10px;padding:16px 0}
-.sys-pane .chengkong-symbol {width:33px;height:33px;border-radius:11px}
-.sys-pane .chengkong-symbol svg{width:18px;height:18px}
-.sys-settings .sys-item {min-height:71px;gap:12px}
-.sys-settings .chengkong-symbol{width:36px;height:36px;border-radius:12px}
-.sys-settings .chengkong-symbol svg{width:20px;height:20px}
-.sys-settings .sys-label strong{font-size:1rem}
-.sys-settings{gap:18px}
+.sys-note{margin:1px 6px 0}
+.sys-copy{display:grid;gap:10px;padding:14px 0}
+.sys-pane .chengkong-symbol {width:32px;height:32px;border-radius:10px}
+.sys-pane .chengkong-symbol svg{width:17px;height:17px}
+.sys-settings .sys-item {min-height:56px;gap:11px}
+.sys-settings .chengkong-symbol{width:34px;height:34px;border-radius:11px}
+.sys-settings .chengkong-symbol svg{width:18px;height:18px}
+.sys-settings .sys-label strong{font-size:0.92rem}
+.sys-settings{gap:15px}
 .sys-toggle{position:relative;display:block;border-radius:30px;width:43px;height:25px;flex:none;background:var(--stroke-2);transition:background .18s}
 .sys-toggle:after{content:"";position:absolute;top:3px;left:3px;width:19px;height:19px;border-radius:50%;background:white;box-shadow:0 1px 4px #152b2430;transition:transform .18s}
 [aria-checked=true] .sys-toggle{background:var(--accent)}

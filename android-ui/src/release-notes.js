@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.6.5';
+export const APP_VERSION = '5.6.6';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.6.6',
+    date: '2026-12-28',
+    title: '系统设置全面重构',
+    items: ['重构系统设置首页：新增顶部应用状态卡片（一键检查更新/更新日志/模型配置），将深色模式、免无障碍语音模式、自动更新与触觉反馈提至一级页直控，整体更紧凑清爽。']
+  },
   {
     version: '5.6.5',
     date: '2026-12-28',
