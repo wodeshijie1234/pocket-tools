@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.8.4';
+export const APP_VERSION = '5.8.5';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.8.5',
+    date: '2026-12-28',
+    title: '系统级设置全部收归「系统与授权管理」',
+    items: ['精简设置首页，将全部 6 项核心权限、后台自启动/保活、检查更新/自动更新/更新日志以及启动偏好与触觉反馈全部统一收归「系统与授权管理」页面。']
+  },
   {
     version: '5.8.4',
     date: '2026-12-28',
