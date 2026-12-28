@@ -38,8 +38,8 @@ android {
         applicationId "com.framegif.studio"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 157
-        versionName "5.4.8"
+        versionCode 158
+        versionName "5.4.9"
         buildConfigField "String", "DEEPSEEK_KEY", escapeBuildConfigStr((localSecrets['DEEPSEEK_KEY'] ?: System.getenv('POCKET_DEEPSEEK_KEY') ?: '').toString())
         buildConfigField "String", "SILICONFLOW_KEY", escapeBuildConfigStr((localSecrets['SILICONFLOW_KEY'] ?: System.getenv('POCKET_SILICONFLOW_KEY') ?: '').toString())
         buildConfigField "String", "RELAY_KEY", escapeBuildConfigStr((localSecrets['RELAY_KEY'] ?: System.getenv('POCKET_RELAY_KEY') ?: '').toString())

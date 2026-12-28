@@ -322,15 +322,15 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         </div>`;
       }
       if (card.kind === 'links' && Array.isArray(card.items) && card.items.length) {
-        return `<div class="chat-tool-card is-links">
-          <div class="chat-tool-card-head">${esc(card.title || '🌐 相关来源')}</div>
+        return `<details class="chat-tool-card is-links">
+          <summary class="chat-tool-card-head">${esc(card.title || '🌐 相关来源')} <span class="chat-tool-link-count">${card.items.length} 条 · 点击查看</span></summary>
           <div class="chat-tool-link-list">${card.items.map(it => `
             <a class="chat-tool-link-item" href="${esc(it.url)}" target="_blank" rel="noopener noreferrer">
               <strong>${esc(it.title)}</strong>
               ${it.subtitle ? `<small>${esc(it.subtitle.slice(0, 90))}</small>` : ''}
             </a>
           `).join('')}</div>
-        </div>`;
+        </details>`;
       }
       return '';
     }).join('')}</div>`;
@@ -581,15 +581,21 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
 
       for (let round = 0; round < 5; round++) {
         if (!active() || run.cancelled) break;
-        const reqMessages = (!useNativeTools && useTools && !downgradedAfterTools)
+        // On round 3+ (after up to 3 tool rounds), disable further tool calls so the model MUST write a clear final answer!
+        const forceFinalAnswer = round >= 3 && collectedToolTranscript.length > 0;
+        const allowToolsThisRound = useTools && !downgradedAfterTools && !forceFinalAnswer;
+        const baseReqMessages = (!useNativeTools && allowToolsThisRound)
           ? [{ role: 'system', content: FALLBACK_TOOL_PROMPT }, ...loopMessages]
           : loopMessages;
+        const reqMessages = forceFinalAnswer
+          ? [...baseReqMessages, { role: 'user', content: '已获取上述工具结果，请停止继续搜索，直接用清晰、有条理的中文回答我的问题。' }]
+          : baseReqMessages;
         const payload = {
           model,
           messages: reqMessages,
           ...options,
           stream: true,
-          ...(useNativeTools ? { tools: CHAT_TOOL_SCHEMAS, tool_choice: 'auto' } : {})
+          ...(useNativeTools && allowToolsThisRound ? { tools: CHAT_TOOL_SCHEMAS, tool_choice: 'auto' } : {})
         };
         run.task = streamConversation({
           url, apiKey, payload,
@@ -640,7 +646,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             reply.content = cleanedText;
           }
         }
-        if (!toolCalls.length || round >= 4) break;
+        if (!toolCalls.length || forceFinalAnswer || round >= 4) break;
 
         // Execute requested tools sequentially and stream live progress chips into the bubble
         if (useNativeTools) {

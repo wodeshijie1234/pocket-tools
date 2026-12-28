@@ -194,30 +194,40 @@ export function extractTextToolCalls(rawText) {
   return { calls, cleanedText };
 }
 
-function stripHtml(html) {
-  return String(html || '')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
+function decodeHtmlEntities(s) {
+  return String(s || '')
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      try { return String.fromCodePoint(parseInt(hex, 16)); } catch { return ''; }
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      try { return String.fromCodePoint(Number(dec)); } catch { return ''; }
+    })
+    .replace(/&middot;/gi, '·')
+    .replace(/&mdash;/gi, '—')
+    .replace(/&ndash;/gi, '–')
+    .replace(/&hellip;/gi, '…')
+    .replace(/&ldquo;/gi, '“')
+    .replace(/&rdquo;/gi, '”')
+    .replace(/&lsquo;/gi, '‘')
+    .replace(/&rsquo;/gi, '’')
+    .replace(/&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/\s+/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
     .trim();
 }
 
-function decodeHtmlEntities(s) {
-  return String(s || '')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, ' ')
+function stripHtml(html) {
+  return decodeHtmlEntities(
+    String(html || '')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+  )
+    .replace(/\s+/g, ' ')
     .trim();
 }
 
@@ -280,10 +290,67 @@ async function runWebSearch(query) {
   const q = String(query || '').trim();
   if (!q) return { ok: false, summary: '搜索词为空', result: { error: 'query is required' } };
   const ua = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
+
+  // 0. If query targets a specific GitHub repo via site:github.com/owner/repo, query GitHub API directly
+  //    (Bing CN breaks on `site:github.com/...` and returns unrelated news!)
+  const ghRepoMatch = q.match(/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/i);
+  if (ghRepoMatch) {
+    const [, owner, repo] = ghRepoMatch;
+    try {
+      const [repoRes, relRes] = await Promise.all([
+        probeHttp({ url: `https://api.github.com/repos/${owner}/${repo}`, method: 'GET', headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'PocketTools/5.4' }, timeoutMs: 10000 }),
+        probeHttp({ url: `https://api.github.com/repos/${owner}/${repo}/releases?per_page=3`, method: 'GET', headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'PocketTools/5.4' }, timeoutMs: 10000 })
+      ]);
+      if (repoRes?.ok && repoRes.body) {
+        const repoData = JSON.parse(repoRes.body);
+        let releases = [];
+        try {
+          if (relRes?.ok && relRes.body) {
+            releases = (JSON.parse(relRes.body) || []).slice(0, 3).map(r => ({
+              tag: r.tag_name,
+              name: r.name,
+              url: r.html_url,
+              publishedAt: r.published_at,
+              assets: (r.assets || []).slice(0, 4).map(a => ({ name: a.name, size: a.size, downloadUrl: a.browser_download_url })),
+              notes: String(r.body || '').slice(0, 600)
+            }));
+          }
+        } catch { /* ignore */ }
+        const items = [
+          { title: `${repoData.full_name} (★ ${repoData.stargazers_count || 0})`, url: repoData.html_url, snippet: repoData.description || '' },
+          ...releases.map(r => ({ title: `Release ${r.tag || r.name}`, url: r.url, snippet: r.notes.slice(0, 120) }))
+        ];
+        return {
+          ok: true,
+          summary: `已获取 GitHub 仓库 ${repoData.full_name} 及 ${releases.length} 个版本`,
+          result: {
+            engine: 'github_api',
+            repo: {
+              fullName: repoData.full_name,
+              description: repoData.description,
+              stars: repoData.stargazers_count,
+              language: repoData.language,
+              homepage: repoData.homepage,
+              url: repoData.html_url
+            },
+            releases
+          },
+          card: {
+            kind: 'links',
+            title: `⭐ GitHub 仓库：${repoData.full_name}`,
+            items: items.slice(0, 4).map(it => ({ title: it.title, subtitle: it.snippet, url: it.url }))
+          }
+        };
+      }
+    } catch { /* fall through to Bing */ }
+  }
+
+  // Clean `site:` syntax that Bing CN mishandles
+  const cleanBingQuery = q.replace(/\bsite:[^\s]+/gi, '').trim() || q;
   // 1. Try Bing CN (reliable in mainland China without proxy!)
   try {
     const bingRes = await probeHttp({
-      url: `https://cn.bing.com/search?q=${encodeURIComponent(q)}&count=8`,
+      url: `https://cn.bing.com/search?q=${encodeURIComponent(cleanBingQuery)}&count=8`,
       method: 'GET',
       headers: { 'User-Agent': ua, 'Accept-Language': 'zh-CN,zh;q=0.9' },
       timeoutMs: 12000
@@ -337,13 +404,52 @@ async function runFetchWebpage(rawUrl) {
   let url = String(rawUrl || '').trim();
   if (!url) return { ok: false, summary: '链接为空', result: { error: 'url is required' } };
   if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
-  const res = await probeHttp({
+
+  // Smart GitHub repo/README handler: works reliably in mainland China via GitHub API / raw mirror!
+  const ghMatch = url.match(/^https?:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)(?:\/(.*))?$/i);
+  if (ghMatch) {
+    const [, owner, repo, rest = ''] = ghMatch;
+    try {
+      const apiUrl = /^releases/i.test(rest)
+        ? `https://api.github.com/repos/${owner}/${repo}/releases?per_page=3`
+        : `https://api.github.com/repos/${owner}/${repo}/readme`;
+      const apiRes = await probeHttp({
+        url: apiUrl,
+        method: 'GET',
+        headers: {
+          Accept: /^releases/i.test(rest) ? 'application/vnd.github+json' : 'application/vnd.github.raw+json',
+          'User-Agent': 'PocketTools/5.4'
+        },
+        timeoutMs: 12000,
+        maxBodyBytes: 512 * 1024
+      });
+      if (apiRes?.ok && apiRes.body) {
+        const text = String(apiRes.body).slice(0, 4200);
+        return {
+          ok: true,
+          summary: `已读取 GitHub「${owner}/${repo}」(${text.length} 字)`,
+          result: { url, title: `${owner}/${repo}`, content: text }
+        };
+      }
+    } catch { /* fall through to direct fetch */ }
+  }
+
+  let res = await probeHttp({
     url,
     method: 'GET',
     headers: { 'Accept': 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9' },
     timeoutMs: 15000,
     maxBodyBytes: 512 * 1024
   });
+  if (!res?.ok && /^https?:\/\/(?:raw\.githubusercontent\.com|github\.com)\//i.test(url)) {
+    res = await probeHttp({
+      url: `https://ghfast.top/${url}`,
+      method: 'GET',
+      headers: { 'Accept': 'text/html,text/plain,*/*;q=0.9' },
+      timeoutMs: 15000,
+      maxBodyBytes: 512 * 1024
+    }).catch(() => res);
+  }
   if (!res?.ok) {
     return { ok: false, summary: `读取失败 (HTTP ${res?.status || 0})`, result: { url, status: res?.status || 0, error: res?.error || '无法读取网页' } };
   }
