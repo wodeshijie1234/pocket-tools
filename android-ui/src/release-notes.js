@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.6.9';
+export const APP_VERSION = '5.7.0';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.7.0',
+    date: '2026-12-28',
+    title: '手机 Agent 交付物闭环 + 中断恢复 + Siri 彩球',
+    items: ['修复生成 Excel 打开空白问题并新增 open_file 直开 WPS 与 Markdown 简报交付；支持锁屏/登录中断挂起恢复、完成后悬浮条保留继续/返回按钮、后台 Siri 彩球动效及聊天「过程」步骤折叠查看。']
+  },
   {
     version: '5.6.9',
     date: '2026-12-28',
