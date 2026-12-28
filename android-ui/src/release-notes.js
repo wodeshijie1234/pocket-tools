@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.7.3';
+export const APP_VERSION = '5.7.4';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.7.4',
+    date: '2026-12-28',
+    title: '修复手机助手任务完成后卡「执行中」问题',
+    items: ['恢复原生事件同步监听注册并补全耗时基准变量 startedAt，彻底解决控机/文档交付任务完成后无法回显结果与「过程」日志的问题。']
+  },
   {
     version: '5.7.3',
     date: '2026-12-28',
