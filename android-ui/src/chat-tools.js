@@ -240,16 +240,37 @@ function parseDdgHtml(html) {
   return results;
 }
 
+function decodeBingRedirectUrl(href) {
+  const clean = decodeHtmlEntities(href);
+  const m = clean.match(/[?&]u=a1([A-Za-z0-9_-]+)/);
+  if (m) {
+    try {
+      const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+      const pad = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      const decoded = atob(pad);
+      if (/^https?:\/\//i.test(decoded)) return decoded;
+    } catch { /* ignore */ }
+  }
+  return clean;
+}
+
 function parseBingHtml(html) {
   const results = [];
-  const itemRe = /<li class="b_algo"[\s\S]*?<h2[^>]*>[\s\S]*?<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:<p[^>]*>([\s\S]*?)<\/p>)?/gi;
+  const liRe = /<li\b[^>]*class="[^"]*\bb_algo\b[^"]*"[^>]*>([\s\S]*?)<\/li>/gi;
   let m;
-  while ((m = itemRe.exec(html)) !== null && results.length < 6) {
-    const href = decodeHtmlEntities(m[1]);
-    const title = stripHtml(m[2]);
-    const snippet = stripHtml(m[3] || '');
-    if (title && /^https?:\/\//i.test(href)) {
-      results.push({ title, url: href, snippet });
+  while ((m = liRe.exec(html)) !== null && results.length < 6) {
+    const block = m[1];
+    // Mobile Bing uses <a href="..."><h2>Title</h2></a>; Desktop Bing uses <h2><a href="...">Title</a></h2>
+    let linkM = block.match(/<a[^>]+href="([^"]+)"[^>]*>\s*<h2[^>]*>([\s\S]*?)<\/h2>\s*<\/a>/i)
+      || block.match(/<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>\s*<\/h2>/i);
+    if (!linkM) continue;
+    const url = decodeBingRedirectUrl(linkM[1]);
+    const title = stripHtml(linkM[2]);
+    const capM = block.match(/<div[^>]+class="[^"]*\bb_caption\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+    const pM = (capM ? capM[1] : block).match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+    const snippet = stripHtml(pM ? pM[1] : '');
+    if (title && /^https?:\/\//i.test(url)) {
+      results.push({ title, url, snippet });
     }
   }
   return results;

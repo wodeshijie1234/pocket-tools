@@ -530,11 +530,13 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       let useNativeTools = useTools;
       let loopMessages = baseMessages.map(m => ({ ...m }));
       let result = null;
+      let collectedToolTranscript = [];
+      let downgradedAfterTools = false;
       const startedAt = performance.now();
 
       for (let round = 0; round < 5; round++) {
         if (!active() || run.cancelled) break;
-        const reqMessages = (!useNativeTools && useTools)
+        const reqMessages = (!useNativeTools && useTools && !downgradedAfterTools)
           ? [{ role: 'system', content: FALLBACK_TOOL_PROMPT }, ...loopMessages]
           : loopMessages;
         const payload = {
@@ -544,12 +546,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           stream: true,
           ...(useNativeTools ? { tools: CHAT_TOOL_SCHEMAS, tool_choice: 'auto' } : {})
         };
-        const roundPrefixText = '';
         run.task = streamConversation({
           url, apiKey, payload,
           onDelta(delta) {
             if (!active()) return;
-            if (delta.fullText !== undefined) reply.content = roundPrefixText + delta.fullText;
+            if (delta.fullText !== undefined) reply.content = delta.fullText;
             if (delta.reasoningText !== undefined) reply.reasoning = delta.reasoningText;
             if (delta.model) reply.model = delta.model;
             if (!delta.buffered && !reply.ttftMs && (delta.text?.trim() || delta.reasoning?.trim())) reply.ttftMs = delta.elapsedMs;
@@ -561,10 +562,23 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         if (!active()) return;
         if (result.aborted || run.cancelled) break;
 
-        // If relay model rejects native `tools` schema (HTTP 400/422), seamlessly downgrade to text tool protocol once!
-        if (!result.ok && useNativeTools && [400, 422].includes(result.status) &&
+        // 1) If Turn 1 rejects native `tools` schema (HTTP 400/422), downgrade to text tool protocol once
+        if (!result.ok && useNativeTools && !collectedToolTranscript.length && [400, 422].includes(result.status) &&
             /tool|function|unsupported|invalid|not support/i.test(result.error || '')) {
           useNativeTools = false;
+          reply.content = '';
+          reply.reasoning = '';
+          continue;
+        }
+        // 2) If Turn 2+ fails after tools already ran (relay rejected `role: 'tool'` or `tool_calls` in history),
+        //    automatically fall back ONCE to plain user-message tool summary so the user ALWAYS gets a clean answer!
+        if (!result.ok && collectedToolTranscript.length && !downgradedAfterTools) {
+          downgradedAfterTools = true;
+          useNativeTools = false;
+          loopMessages = [
+            ...baseMessages.map(m => ({ ...m })),
+            { role: 'user', content: '以下是系统已执行的工具返回结果，请直接根据这些真实结果用简洁清晰的中文回答我的问题：\n' + collectedToolTranscript.join('\n') }
+          ];
           reply.content = '';
           reply.reasoning = '';
           continue;
@@ -573,7 +587,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
 
         let toolCalls = Array.isArray(result.toolCalls) ? result.toolCalls : [];
         let cleanedText = result.text || '';
-        if (!toolCalls.length && useTools && !useNativeTools) {
+        if (!toolCalls.length && useTools && !useNativeTools && !downgradedAfterTools) {
           const parsed = extractTextToolCalls(cleanedText);
           if (parsed.calls.length) {
             toolCalls = parsed.calls;
@@ -587,14 +601,14 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         if (useNativeTools) {
           loopMessages.push({
             role: 'assistant',
-            content: cleanedText || null,
+            content: cleanedText || '',
             tool_calls: toolCalls
           });
         } else {
           loopMessages.push({ role: 'assistant', content: result.text || '' });
         }
 
-        const fallbackResults = [];
+        const roundTranscript = [];
         for (const tc of toolCalls) {
           if (!active() || run.cancelled) break;
           const fnName = tc.function?.name || '';
@@ -611,15 +625,15 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           if (execRes?.card) reply.toolCards.push(execRes.card);
           if (visible(st, t)) updateReply(getRoot(), reply);
 
-          const serialized = JSON.stringify(execRes?.result ?? { ok: logEntry.ok, summary: logEntry.summary });
+          const serialized = JSON.stringify(execRes?.result ?? { ok: logEntry.ok, summary: logEntry.summary }).slice(0, 6000);
+          roundTranscript.push(`【工具 ${fnName}】${serialized}`);
           if (useNativeTools) {
-            loopMessages.push({ role: 'tool', tool_call_id: tc.id, name: fnName, content: serialized });
-          } else {
-            fallbackResults.push(`【工具 ${fnName} 返回】${serialized}`);
+            loopMessages.push({ role: 'tool', tool_call_id: tc.id, content: serialized });
           }
         }
-        if (!useNativeTools && fallbackResults.length) {
-          loopMessages.push({ role: 'user', content: fallbackResults.join('\n') + '\n请根据以上工具结果直接用简洁中文回答用户。' });
+        collectedToolTranscript.push(...roundTranscript);
+        if (!useNativeTools && roundTranscript.length) {
+          loopMessages.push({ role: 'user', content: roundTranscript.join('\n') + '\n请根据以上工具结果直接用简洁中文回答用户。' });
         }
         // Reset content for next final assistant turn so tool-call preamble doesn't duplicate
         reply.content = '';
@@ -633,7 +647,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       reply.totalMs=Math.max(result.totalMs || 0, Math.round(performance.now() - startedAt));
       reply.status=result.status;
       reply.model=result.model || reply.model;
-      reply.content=result.text || reply.content;
+      reply.content=result.text || reply.content || (reply.toolLogs.length && result.ok ? reply.toolLogs.map(l => `${CHAT_TOOL_META[l.name]?.label || l.name}：${l.summary}`).join('\n') : '');
       reply.reasoning=result.reasoning || reply.reasoning;
       if (result.aborted || run.cancelled) reply.stopped=true;
       else if (!result.ok) reply.error=chatFailure(result,effort,apiKey);

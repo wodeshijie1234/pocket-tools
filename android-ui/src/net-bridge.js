@@ -310,8 +310,19 @@ function mergeToolCallDeltas(map, deltas) {
     }
     if (tc.id) entry.id = tc.id;
     if (tc.type) entry.type = tc.type;
-    if (tc.function?.name) entry.function.name += String(tc.function.name);
-    if (tc.function?.arguments) entry.function.arguments += String(tc.function.arguments);
+    if (tc.function?.name) {
+      const n = String(tc.function.name);
+      if (!entry.function.name) entry.function.name = n;
+      else if (n !== entry.function.name && !entry.function.name.endsWith(n)) entry.function.name += n;
+    }
+    if (tc.function?.arguments) {
+      const a = String(tc.function.arguments);
+      if (entry.function.arguments && a === entry.function.arguments && a.trim().startsWith('{') && a.trim().endsWith('}')) {
+        // Relay resent complete arguments object; avoid duplicating JSON!
+      } else {
+        entry.function.arguments += a;
+      }
+    }
   }
   return map.size > 0;
 }
