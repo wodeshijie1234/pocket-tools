@@ -298,8 +298,15 @@ function mergeToolCallDeltas(map, deltas) {
   for (let i = 0; i < deltas.length; i++) {
     const tc = deltas[i];
     if (!tc || typeof tc !== 'object') continue;
-    const idx = Number.isInteger(tc.index) ? tc.index : i;
+    const baseIdx = Number.isInteger(tc.index) ? tc.index : i;
+    let idx = baseIdx;
     let entry = map.get(idx);
+    // Some OpenAI-compatible proxies omit `tc.index` when emitting multiple parallel tool calls in separate chunks,
+    // sending a brand-new `tc.id` at i=0; allocate a fresh slot instead of corrupting the previous tool call!
+    if (entry && tc.id && entry.id && tc.id !== entry.id && !Number.isInteger(tc.index)) {
+      idx = map.size;
+      entry = map.get(idx);
+    }
     if (!entry) {
       entry = {
         id: tc.id || `call_${idx}_${Date.now().toString(36)}`,
