@@ -150,9 +150,8 @@ function authPage(st, p) {
   const otaAuto = readOtaConfig().autoCheck;
   const loaded = Boolean(s._loaded);
   const items = [
-    { key: 'auth-a11y', title: '无障碍服务权限', ok: Boolean(s.accessibilityEnabled), note: s.a11yPathHint || '跨应用语音控机与自动操作核心权限' },
+    { key: 'auth-a11y', title: '无障碍服务权限', ok: Boolean(s.accessibilityEnabled), note: s.a11yPathHint || '跨应用语音控机、悬浮胶囊与自动操作核心权限' },
     { key: 'auth-mic', title: '麦克风录音权限', ok: Boolean(s.micGranted), note: '语音控机、连续对话与常驻唤醒词监听必需' },
-    { key: 'auth-overlay', title: '悬浮窗显示权限', ok: Boolean(s.overlayGranted), note: '跨应用展示执行胶囊、停止按钮与后台 Siri 彩球' },
     { key: 'auth-alarm', title: '精确闹钟权限', ok: Boolean(s.exactAlarmGranted), note: '确保定时任务到点准时拉起执行与提醒' },
     { key: 'auth-noti', title: '系统通知权限', ok: Boolean(s.notificationsEnabled), note: '常驻唤醒保活状态栏、定时提醒与服务异常告警' },
     { key: 'auth-battery', title: '电池无限制（防杀后台）', ok: Boolean(s.batteryIgnored), note: '防止锁屏或切后台时被系统省电策略杀掉进程' }
@@ -167,7 +166,7 @@ function authPage(st, p) {
     `<section class="auth-hero ${allReady ? 'is-ready' : ''}">
       <div class="auth-hero-top">
         <div>
-          <strong>${!loaded ? '正在检测全部权限…' : (allReady ? '全部 6 项权限已就绪' : `已开启 ${readyCount} / ${items.length} 项权限`)}</strong>
+          <strong>${!loaded ? '正在检测全部权限…' : (allReady ? '全部 5 项权限已就绪' : `已开启 ${readyCount} / ${items.length} 项权限`)}</strong>
           <small>${allReady ? '当前已解锁满血体验，所有功能均可正常使用。' : `当前机型：${escAttr(s.brandLabel || 'Android')} · 逐项点开下方「去开启」即可完成授权。`}</small>
         </div>
         <button type="button" class="auth-refresh-btn" data-sys="auth-refresh">${icon(RefreshCw)}<span>刷新</span></button>

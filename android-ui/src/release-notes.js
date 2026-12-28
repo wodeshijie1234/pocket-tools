@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.8.6';
+export const APP_VERSION = '5.8.7';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.8.7',
+    date: '2026-12-28',
+    title: '修复授权管理中多余的悬浮窗权限项',
+    items: ['悬浮胶囊与彩球直接走无障碍覆盖层无需单独悬浮窗权限，移除授权管理中找不到的悬浮窗项，精简为 5 项真实必需权限。']
+  },
   {
     version: '5.8.6',
     date: '2026-12-28',
