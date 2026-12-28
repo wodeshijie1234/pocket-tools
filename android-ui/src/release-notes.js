@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.8.5';
+export const APP_VERSION = '5.8.6';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.8.6',
+    date: '2026-12-28',
+    title: '清理设置页冗余「免无障碍语音模式」开关',
+    items: ['移除设置页与说明中不再需要的「免无障碍语音模式」开关，进一步精简设置首页。']
+  },
   {
     version: '5.8.5',
     date: '2026-12-28',

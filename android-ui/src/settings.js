@@ -14,10 +14,7 @@ import {probeHttp} from './net-bridge.js';
 
 const PhoneAgent = registerPlugin('PhoneAgent');
 const ScheduledTask = registerPlugin('ScheduledTask');
-const NO_A11Y_PREF_KEY = 'pocket.voice.no_a11y_mode.v1';
 const WAKE_WORD_KEY = 'pocket.voice.wake_word.v1';
-const getNoA11yPref = () => { try { return localStorage.getItem(NO_A11Y_PREF_KEY) === '1'; } catch { return false; } };
-const setNoA11yPref = on => { try { localStorage.setItem(NO_A11Y_PREF_KEY, on ? '1' : '0'); } catch { /* ignore */ } };
 const getWakeWordCfg = () => {
   try {
     const raw = JSON.parse(localStorage.getItem(WAKE_WORD_KEY) || 'null');
@@ -122,7 +119,6 @@ const categories=(name,symbol,color,note)=>row(settingsTitles[name],'','navigate
 const appOnly='请在手机 App 内设置';
 const deviceOnly=(title,note='')=>row(title,'手机端', '',note);
 const home=(p,alerts)=>{
-  const noA11y=getNoA11yPref();
   const wake=getWakeWordCfg();
   return [
     `<section class="sys-hero-card">
@@ -137,8 +133,7 @@ const home=(p,alerts)=>{
     </section>`,
     section('语音与唤醒',
       toggle('wakeWord','语音唤醒词模式',wake.enabled,`开启后常驻后台待命，随时喊「${wake.phrase}」直接唤醒（不用点语音球）`)+
-      row('自定义唤醒词',wake.phrase,'wake-phrase','支持逗号分隔多个唤醒词，喊醒后永久持续对话，说「退下」回静默待命')+
-      toggle('noA11y','免无障碍语音模式',noA11y,'不依赖无障碍权限，直接开麦使用语音问答与全能工具')),
+      row('自定义唤醒词',wake.phrase,'wake-phrase','支持逗号分隔多个唤醒词，喊醒后永久持续对话，说「退下」回静默待命')),
     section('系统与外观',
       categories('auth',ShieldCheck,'teal','全部权限授权、防杀自启动、版本更新与系统偏好')+
       categories('appearance',Palette,'violet',`${choices.theme[p.theme]}配色 · ${choices.mode[p.mode]} · ${choices.font[p.font]}字号`)+
@@ -261,7 +256,7 @@ function about() {
       `开源仓库：github.com/${REPO_SLUG} · 实时同步 GitHub 贡献者列表`)+
     section('使用说明',[
       ['AI 对话与工具链','进入「首页 → 对话」即可全能对话；底部「🔧」开关一键切换全能模式（自动联网、去水印、影院搜片、生图、倒计时、控手机与生成 Excel / Word 文档）或纯聊天模式。'],
-      ['语音控机与助手','点底部居中语音球即可免手连续对话控机（开启无障碍支持跨应用操控）；未开启无障碍时也可开启「免无障碍语音模式」，直接语音问答、联网、搜影院与调音量。'],
+      ['语音控机与助手','点底部居中语音球即可直接说话连续控机；开启「语音唤醒词模式」后支持常驻后台待命，随时喊自定义唤醒词即可唤醒执行。'],
       ['影院与创作工具','「工具」页内置口袋影院（无广播放、弹幕、AI 找片）、全网去水印、离线中文图片识字、文档扫描转换、AI 表情包与动图工坊。'],
       ['监控与后台保活','「监控」页支持模型首字耗时与站点巡检；如需防系统杀后台或保活无障碍，请在「后台与权限」中放行电池优化与自启动。'],
       ['隐私与数据备份','聊天记录、密钥与作品均保存在本机；进入「存储与备份」可一键清理缓存或导出加密备份文件。']
@@ -383,9 +378,6 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
           const enable=button.getAttribute('aria-checked')!=='true';
           if(key==='otaAuto') {
             saveOtaConfig({ autoCheck: enable });
-          } else if(key==='noA11y') {
-            setNoA11yPref(enable);
-            showToast(enable ? '已开启免无障碍语音模式（点底部语音球直接开麦）' : '已切换为标准无障碍控机模式');
           } else if(key==='wakeWord') {
             const cur = getWakeWordCfg();
             const saved = await setWakeWordCfg({ enabled: enable, phrase: cur.phrase });
