@@ -73,22 +73,31 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       });
       timer = setTimeout(() => done(false, '手机助手没有返回结果（可能超时或无障碍服务被系统关闭）。'), 150000);
       const useStation = st.baseUrl && st.apiKey && st.activeModel;
-      PhoneAgent.runNativeGoal({
+      const goalPayload = {
         mode:'oneshot',
         goal,
         plannerUrl: useStation ? buildRelayEndpoint(st.baseUrl,'/chat/completions') : '',
         plannerKey: useStation ? st.apiKey : '',
         plannerModel: useStation ? st.activeModel : '',
         plannerVision: visionLikely(st.activeModel)
-      }).then(res => {
-        if (res?.ok === false) {
-          done(false, res.reason === 'busy'
-            ? '手机助手正忙，请等当前任务完成后再试。'
-            : res.reason === 'no_a11y'
+      };
+      // 忙时自动排队重试（最多约 12 秒），不让用户手动重发。
+      let busyRetries = 0;
+      const tryRun = () => {
+        PhoneAgent.runNativeGoal(goalPayload).then(res => {
+          if (res?.ok === false && res.reason === 'busy' && busyRetries < 24) {
+            busyRetries++;
+            setTimeout(tryRun, 500);
+            return;
+          }
+          if (res?.ok === false) {
+            done(false, res.reason === 'no_a11y'
               ? '无法启动手机助手：请先开启无障碍权限。'
               : '无法启动手机助手。');
-        }
-      }).catch(err => done(false, err?.message || '调用手机助手失败'));
+          }
+        }).catch(err => done(false, err?.message || '调用手机助手失败'));
+      };
+      tryRun();
     });
   }
 

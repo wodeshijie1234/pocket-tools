@@ -575,7 +575,10 @@ public class PhoneAgentPlugin extends Plugin {
         // default (skydive keyboard): legacy behavior — keep the voice session alive after the goal.
         boolean oneshot = "oneshot".equals(call.getString("mode", ""));
         if (oneshot) {
-            if (PhoneAgentAccessibilityService.isAgentBusy() || nativeRunner.isBusy()) {
+            // Only reject when an action loop is genuinely mid-flight. A live voice session
+            // (sessionActive) or ongoing STT (transcribing) must NOT block a chat goal:
+            // runGoalInternal takes over the mic/session by itself.
+            if (nativeRunner.isRunningTask()) {
                 JSObject ret = new JSObject();
                 ret.put("ok", false);
                 ret.put("reason", "busy");
