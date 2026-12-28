@@ -94,9 +94,11 @@ public class NativePhoneAgentRunner {
     private static final Pattern TAP_ONLY_RE = Pattern.compile(
             "^(?:帮我|请)?(?:点击|点一下|点开|按一下|点)\\s*([^\\s，,。]{1,14})$");
     private static final Pattern TYPE_ONLY_RE = Pattern.compile(
-            "^(?:帮我|请)?(?:输入|打字)\\s*(.+)$");
+            "^(?:帮我|请)?(?:输入|打字)\\s*(.{1,16})$");
     private static final Pattern SEARCH_ONLY_RE = Pattern.compile(
-            "^(?:帮我|请)?(?:搜索一下|搜一下|搜索|搜)\\s*(.+)$");
+            // 秒搜只服务「往可见输入框打字」的短指令；长复合指令（含任务编排词）必须走 LLM 规划，
+            // 否则会把整句任务误打进当前输入框导致任务凭空失败。
+            "^(?:帮我|请)?(?:搜索一下|搜一下|搜索|搜)\\s*(.{1,16})$");
 
     private final Context appCtx;
     private final Listener listener;
@@ -709,7 +711,11 @@ public class NativePhoneAgentRunner {
                 if ("finish".equals(action) || "reply".equals(action)) {
                     runningTask.set(false);
                     String summary = act.optString("summary", plan.optString("summary", "已完成")).trim();
-                    if (summary.isEmpty()) summary = "已完成";
+                    if (summary.isEmpty() || "已完成".equals(summary)) {
+                        // 空汇报不是合格交付：用最后一步思考内容兜底，逼模型下次写清结果。
+                        summary = lastThought == null || lastThought.trim().isEmpty()
+                                ? "已完成（详情见执行过程）" : lastThought.trim();
+                    }
                     recordRecentTurn(goal, summary, curPkg);
                     svc.hapticTick(true);
                     trace("✅ 完成(读" + (usedSpec ? "0ms预" : capMs + "ms") + "/思" + llmMs + "ms)：" + summary);
@@ -748,6 +754,16 @@ public class NativePhoneAgentRunner {
 
                 if ("wait".equals(action)) {
                     svc.waitForUiSettle("", 340, 650);
+                } else if ("web_search".equals(action)) {
+                    // 联网搜索：结果注入 history，下一轮模型基于结果行动；屏幕不动。
+                    String query = act.optString("text", act.optString("app", "")).trim();
+                    if (query.isEmpty()) query = goal;
+                    showOverlay("#" + turn + " 联网搜索「" + query + "」…", thought, "running");
+                    notifyStatus("#" + turn + " 联网搜索「" + query + "」…", "running");
+                    String res = searchWeb(query);
+                    history.add("#" + turn + " 联网搜索「" + query + "」结果：\n" + res);
+                    trace("🌐 #" + turn + " 搜索「" + query + "」" + res.length() + "字");
+                    showOverlay("#" + turn + " 已获取搜索结果", "基于结果继续下一步", "running");
                 } else {
                     boolean ok = performNativeAction(svc, action, act, x, y, sw, sh);
                     if (myGen != runGen.get() || !sessionActive.get()) return;
@@ -913,8 +929,115 @@ public class NativePhoneAgentRunner {
         if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
     }
 
-    /** Agent-driven deliverable: build a real xlsx/docx/txt/csv file, save a public copy and pop the share sheet. */
-    private boolean performMakeDoc(JSONObject act) {
+    /** Bing web search for the planner: returns compact top results (title + snippet). */
+    private String searchWeb(String query) {
+        HttpURLConnection conn = null;
+        try {
+            String q = java.net.URLEncoder.encode(query, "UTF-8");
+            conn = (HttpURLConnection) new URL("https://www.bing.com/search?q=" + q + "&mkt=zh-CN&count=8").openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(10000);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36");
+            conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
+            int code = conn.getResponseCode();
+            InputStream is = code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream();
+            String html = readStream(is);
+            if (html.isEmpty()) return "(搜索无结果)";
+            StringBuilder sb = new StringBuilder();
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("<li class=\"b_algo\".*?</li>", java.util.regex.Pattern.DOTALL)
+                    .matcher(html);
+            int n = 0;
+            while (m.find() && n < 6) {
+                String block = m.group();
+                String title = stripTags(firstMatch(block, "<h2[^>]*>(.*?)</h2>"));
+                String snippet = stripTags(firstMatch(block, "<p[^>]*>(.*?)</p>"));
+                if (title.isEmpty() && snippet.isEmpty()) continue;
+                n++;
+                    sb.append(n).append(". ").append(title);
+                    if (!snippet.isEmpty()) sb.append("：").append(snippet.length() > 220 ? snippet.substring(0, 220) : snippet);
+                sb.append('\n');
+            }
+            if (sb.length() == 0) return "(搜索页解析不到结果，可能被反爬)";
+            String result = sb.toString().trim();
+            // 电影/排片类查询总是补豆瓣「正在上映」结构化清单（权威、可直连、易解析）。
+            if (query.matches(".*(电影|影院|排片|上映|热映|影片|票房).*")) {
+                String douban = fetchDoubanNowplaying(extractCitySlug(query));
+                if (!douban.isEmpty()) {
+                    result = result + "\n【豆瓣正在上映清单】\n" + douban;
+                }
+            }
+            return result;
+        } catch (Throwable t) {
+            return "(搜索失败：" + (t.getMessage() == null ? "网络异常" : t.getMessage()) + ")";
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String extractCitySlug(String query) {
+        String[][] cities = {
+            {"深圳","shenzhen"},{"北京","beijing"},{"上海","shanghai"},{"广州","guangzhou"},
+            {"杭州","hangzhou"},{"成都","chengdu"},{"武汉","wuhan"},{"南京","nanjing"},
+            {"西安","xian"},{"重庆","chongqing"},{"天津","tianjin"},{"长沙","changsha"}
+        };
+        for (String[] c : cities) {
+            if (query.contains(c[0])) return c[1];
+        }
+        return "guangzhou"; // 未指明城市时默认广州（铁律8约定）
+    }
+
+    /** Douban now-playing list for a city: title | score | release year | region. */
+    private String fetchDoubanNowplaying(String citySlug) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL("https://movie.douban.com/cinema/nowplaying/" + citySlug + "/").openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(10000);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0");
+            conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
+            int code = conn.getResponseCode();
+            InputStream is = code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream();
+            String html = readStream(is);
+            if (html.isEmpty()) return "";
+            java.util.List<String> titles = new java.util.ArrayList<>();
+            java.util.List<String> scores = new java.util.ArrayList<>();
+            java.util.List<String> releases = new java.util.ArrayList<>();
+            java.util.List<String> regions = new java.util.ArrayList<>();
+            java.util.regex.Matcher mt = java.util.regex.Pattern.compile("data-title=\"([^\"]+)\"").matcher(html);
+            java.util.regex.Matcher ms = java.util.regex.Pattern.compile("data-score=\"([^\"]*)\"").matcher(html);
+            java.util.regex.Matcher mr = java.util.regex.Pattern.compile("data-release=\"([^\"]*)\"").matcher(html);
+            java.util.regex.Matcher mg = java.util.regex.Pattern.compile("data-region=\"([^\"]*)\"").matcher(html);
+            while (mt.find()) { titles.add(mt.group(1)); scores.add(ms.find() ? ms.group(1) : ""); releases.add(mr.find() ? mr.group(1) : ""); regions.add(mg.find() ? mg.group(1) : ""); }
+            StringBuilder sb = new StringBuilder();
+            int n = Math.min(12, titles.size());
+            for (int i = 0; i < n; i++) {
+                String score = scores.get(i);
+                sb.append(i + 1).append(". ").append(titles.get(i))
+                  .append("｜评分").append(score.isEmpty() || "0".equals(score) ? "暂无" : score)
+                  .append("｜").append(regions.get(i)).append("｜上映").append(releases.get(i)).append('\n');
+            }
+            return sb.toString().trim();
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String firstMatch(String text, String regex) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(regex, java.util.regex.Pattern.DOTALL).matcher(text);
+        return m.find() ? m.group(1) : "";
+    }
+
+    private static String stripTags(String html) {
+        if (html == null) return "";
+        return html.replaceAll("<[^>]+>", "").replaceAll("\\s+", " ").trim();
+    }
+
+    /** Agent-driven deliverable: build a real xlsx/docx/txt/csv file, save a public copy and pop the share sheet. */    private boolean performMakeDoc(JSONObject act) {
         try {
             String docType = act.optString("docType", "xlsx").trim().toLowerCase(Locale.ROOT);
             String title = act.optString("title", "").trim();
@@ -1041,23 +1164,31 @@ public class NativePhoneAgentRunner {
         boolean useReasoningStream = !stuckHint.isEmpty();
 
         String sysPrompt = "你是极速精准的安卓手机控机智能体，所有坐标采用0~1000归一化网格(左上0,0 右下1000,1000)。仅输出单行JSON:\n"
-                + "单步:{\"thought\":\"8字内\",\"action\":\"launch|tap|double_tap|type|scroll_down|scroll_up|swipe_left|swipe_right|back|home|wait|make_doc|ask_confirm|reply|finish\",\"id\":0,\"x\":0,\"y\":0,\"text\":\"\",\"submit\":false,\"app\":\"\",\"reason\":\"\",\"summary\":\"\"}\n"
+                + "单步:{\"thought\":\"8字内\",\"action\":\"launch|tap|double_tap|type|scroll_down|scroll_up|swipe_left|swipe_right|back|home|wait|web_search|make_doc|ask_confirm|reply|finish\",\"id\":0,\"x\":0,\"y\":0,\"text\":\"\",\"submit\":false,\"app\":\"\",\"reason\":\"\",\"summary\":\"\"}\n"
                 + "多步连招(当本页多个连续控件都已明确可见时用,最多2~3步):{\"thought\":\"8字内\",\"steps\":[{...},{...}]}\n"
+                + "联网搜索:{\"thought\":\"8字内\",\"action\":\"web_search\",\"text\":\"搜索关键词\",\"summary\":\"\"}——结果自动注入下一轮上下文\n"
                 + "文档产出:{\"thought\":\"8字内\",\"action\":\"make_doc\",\"docType\":\"xlsx|docx|txt|csv\",\"title\":\"文档标题\",\"content\":\"文件内容\",\"summary\":\"一句话结果说明\"}\n"
                 + "  make_doc规则:用户要求「汇总成表格/整理成文档/导出文件/发我一份」时使用。docType=xlsx时content必须为标准CSV(第一行为表头,逗号分隔,字段含逗号用双引号包裹);docType=docx时content为纯文本(可用#标题/##小节/**加粗**);生成后系统自动弹出分享面板并保存到下载目录,随后输出finish。\n"
+                + "  【交付纪律】用户明确要求产出文件时，必须用手头已有信息生成初稿并交付：缺的字段留空或标注「待核实」，绝不允许以「数据不完整/无法核实」为由拒绝生成交付物——宁交初稿，不空手而归；数据边界在finish的summary里说明即可。\n"
+                + "  【xlsx内容格式示例】content必须形如：\"电影名称,评分,上映日期\\n流浪地球2,8.3,2023-01-22\\n哪吒2,8.5,2025-01-29\"——每行一条数据，英文逗号分隔，\\n换行，严禁用竖线|或中文逗号；数据行必须来自已获取的搜索/豆瓣结果，逐条填入。\n"
                 + "铁律:\n"
                 + "1.控件格式[id]名称(类型@x,y);若附带截图,图上红色数字标号与控件列表id一一对应,看图找红色数字直接填id即可精准命中纯图标或同名按钮!\n"
                 + "2.优先填id;无对应id时填归一化x,y(0~1000)。\n"
                 + "3.【最高铁律-严禁敲软键盘】绝对禁止点击屏幕下方的26键/9键软键盘任何字母、拼音或数字按键！输入任何文字必须且只能用一条 type 动作（填输入框id、text与submit:true）直接整句写入并自动提交！\n"
                 + "4.【微信/QQ发消息标准流程】①点击列表中的目标联系人(未看到则点顶部搜索→用type搜联系人名→点搜索结果中的联系人)；②进入聊天页后若看到「按住说话」可先点「切换到键盘」或直接用type(系统会自动切键盘并整句写入)；③用一条 type(text=\"要发的消息\",submit:true) 整句填入，若右侧出现绿色「发送」按钮直接点击发送并立刻输出finish，无需多余wait！\n"
                 + "5.【多段任务铁律】用户指令含多个子任务（例如 搜索→查看详情→整理信息→make_doc导出文件）时，必须按顺序依次全部完成：每做完一段立刻继续下一段，中途绝不输出 finish/reply！仅当所有子任务全部做完、或某段确实无法继续时才输出 finish(填summary并说明做到哪一步)。单一简单小任务目标达成立刻输出finish绝不乱点。指令模糊/无关严禁猜危险按钮,必须输出reply反问(绝不要用ask_confirm反问)。\n"
-                + "6.用户说「给某人发消息/发个XX」未指定应用时默认直接打开微信(com.tencent.mm)发消息;仅在真正支付/转账/删除/退出账号前用ask_confirm,普通聊天发消息直接执行不弹窗。";
+                + "6.用户说「给某人发消息/发个XX」未指定应用时默认直接打开微信(com.tencent.mm)发消息;仅在真正支付/转账/删除/退出账号前用ask_confirm,普通聊天发消息直接执行不弹窗。\n"
+                + "7.【实时信息先搜索】需要实时信息（电影排片/票价/新闻/天气/价格等）时，第一步必须用 web_search(text=关键词) 联网获取，拿到结果后再基于结果行动或整理；严禁靠乱点广告弹窗、乱猜未安装的App包名来获取信息！\n"
+                + "8.【搜索不足继续搜】web_search 结果不够具体时，换更精准的关键词再搜（同一任务最多搜3次）；涉及城市/位置且用户未说明时，默认使用广州查询一次，并把结果整理交付；禁止因缺位置信息而直接 finish 空手收工，若确需用户补充则用 reply 提问（如「请告诉我你在哪个城市」）。\n";
 
         StringBuilder userSb = new StringBuilder();
         userSb.append("目标：").append(goal).append("\n\n");
-        String recentCtx = formatRecentTurns();
-        if (!recentCtx.isEmpty()) {
-            userSb.append("最近对话：\n").append(recentCtx).append("\n\n");
+        // 聊天发起的 one-shot 任务相互独立：不携带语音连续对话的历史（避免上轮失败经验污染新任务）。
+        if (!oneShot) {
+            String recentCtx = formatRecentTurns();
+            if (!recentCtx.isEmpty()) {
+                userSb.append("最近对话：\n").append(recentCtx).append("\n\n");
+            }
         }
         userSb.append("当前应用：").append(pkg).append("\n\n");
         if (userConfirmedSensitive) {
@@ -1084,15 +1215,18 @@ public class NativePhoneAgentRunner {
 
         // 0. Chat station planner override (流式对话站点配置优先，失败自动落回内置引擎)
         if (!ovUrl.isEmpty() && !ovKey.isEmpty() && !ovModel.isEmpty()) {
-            try {
-                JSONObject payload = new JSONObject();
-                payload.put("model", ovModel);
-                payload.put("max_tokens", 1600);
-                payload.put("messages", buildMessages(sysPrompt, userSb.toString(), (ovVision && attachImg) ? b64 : ""));
-                String body = postJson(ovUrl, ovKey, payload.toString(), 4500, 9500);
-                JSONObject act = parseLlmPlan(body);
-                if (act != null) return act;
-            } catch (Throwable ignored) {}
+            // 用户自己的站点响应可能偏慢：读超时放宽到 20s，且失败自动重试一次再降级。
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    JSONObject payload = new JSONObject();
+                    payload.put("model", ovModel);
+                    payload.put("max_tokens", 1600);
+                    payload.put("messages", buildMessages(sysPrompt, userSb.toString(), (ovVision && attachImg) ? b64 : ""));
+                    String body = postJson(ovUrl, ovKey, payload.toString(), 5000, 20000);
+                    JSONObject act = parseLlmPlan(body);
+                    if (act != null) return act;
+                } catch (Throwable ignored) {}
+            }
         }
 
         // 1. Primary: Official DeepSeek-V4.1-Flash
