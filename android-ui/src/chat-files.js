@@ -146,7 +146,7 @@ function messageTokens(m) {
   if (!m) return 0;
   let n = estimateTokens(m.content || '');
   if (Array.isArray(m.files)) {
-    for (const f of m.files) n += f?.isImage ? 800 : Math.min(4000, Math.ceil((f?.size || 0) / 3));
+    for (const f of m.files) n += f?.kind === 'image' ? 800 : Math.min(4000, Math.ceil((f?.size || 0) / 3));
   }
   return n;
 }
@@ -170,6 +170,9 @@ async function buildMessages(thread, user, files, systemPrompt, end=thread.messa
       if (sliceStart < end && cost > budget) break;
       budget -= cost;
       sliceStart = i;
+    }
+    if (sliceStart < end && thread.messages[sliceStart]?.role === 'assistant') {
+      sliceStart = sliceStart > startBase ? sliceStart - 1 : sliceStart + 1;
     }
     history = thread.messages.slice(sliceStart, end);
   }

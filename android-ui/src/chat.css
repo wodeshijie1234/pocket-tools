@@ -113,6 +113,10 @@
 #chat-sheet .thread-head h3 {margin:0;font-size:1rem;font-weight:700;padding-left:4px}
 .codex-sidebar-body {flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;margin-top:10px;display:flex;flex-direction:column;gap:8px;padding-bottom:8px}
 .codex-sec {display:flex;flex-direction:column;gap:4px}
+.codex-sec-row {display:flex;align-items:center;gap:4px}
+.codex-sec-row .codex-sec-head {flex:1;min-width:0}
+#tool-content .codex-sec-sel {flex:none;min-height:28px;padding:0 8px;border-radius:8px;border:1px solid var(--stroke);background:var(--paper,#fff);color:var(--accent,#405a4f);font-size:0.74rem;font-weight:600;cursor:pointer}
+.thread-batch-left {display:flex;align-items:center;gap:4px}
 #tool-content .codex-sec-head {display:flex;align-items:center;gap:8px;width:100%;min-height:38px;padding:6px 10px;border-radius:11px;border:0;background:transparent;color:var(--text);font-size:0.86rem;font-weight:650;text-align:left;cursor:pointer;transition:background .14s}
 #tool-content .codex-sec-head:active,#tool-content .codex-sec-head[aria-expanded="true"] {background:var(--raise,rgba(15,23,42,.04))}
 .codex-sec-ico {display:inline-flex;align-items:center;justify-content:center;color:var(--accent,#405a4f);flex:none}

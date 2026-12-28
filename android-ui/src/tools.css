@@ -1,6 +1,6 @@
 body.in-tool {overflow:hidden}
 .in-tool .tabs,.in-tool #maker {display:none}
-.in-tool #app > .toast {bottom:calc(18px + var(--bottom));z-index:12;pointer-events:none;overflow-wrap:anywhere}
+.in-tool #app > .toast {bottom:calc(18px + var(--bottom));z-index:300;pointer-events:none;overflow-wrap:anywhere}
 .in-tool #app > .toast button {pointer-events:auto}
 #tool-stage {
   --tile:var(--paper);--rim:var(--card-shadow);
@@ -612,3 +612,8 @@ body.in-tool {overflow:hidden}
 .sched-seg {display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;border-radius:12px;background:var(--raise,#f1f3ec);border:1px solid var(--stroke)}
 #tool-content .sched-seg button {min-height:34px;padding:0 8px;border:none;border-radius:9px;background:transparent;font-size:0.8rem;font-weight:600;color:var(--text-2);cursor:pointer;transition:background .15s,color .15s,box-shadow .15s}
 #tool-content .sched-seg button[aria-pressed="true"] {background:var(--paper,#fff);color:var(--accent,#2f5d3a);box-shadow:0 1px 4px rgba(15,23,42,.09)}
+/* 消除所有搜索框聚焦时的双边框与自带蓝叉 */
+.tool-search:focus-within,.thread-search:focus-within,.choice-search:focus-within {border-color:var(--accent)!important}
+#tool-content :is(.tool-search,.thread-search,.choice-search) input,
+#tool-content :is(.tool-search,.thread-search,.choice-search) input:is(:focus,:focus-visible) {border:0!important;outline:none!important;box-shadow:none!important;background:transparent!important;-webkit-appearance:none;appearance:none}
+#tool-content :is(.tool-search,.thread-search,.choice-search) input::-webkit-search-cancel-button {display:none;-webkit-appearance:none}

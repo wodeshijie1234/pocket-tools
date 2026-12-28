@@ -228,7 +228,7 @@ function renderHtmlCard(code, isSvg) {
   const frameId = `ph-${++htmlFrameSeq}`;
   const srcdoc = escHtml(buildHtmlSrcdoc(code, isSvg, frameId));
   const label = isSvg ? 'SVG 预览' : 'HTML 预览';
-  return `<div class="md-html-card">`
+  return `<div class="md-html-card" data-lang="${isSvg ? 'svg' : 'html'}">`
     + `<div class="md-html-head">`
       + `<span class="md-html-badge">${label}</span>`
       + `<div class="md-html-actions">`

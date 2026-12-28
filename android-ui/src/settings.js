@@ -392,7 +392,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
         }
         switch(action) {
           case 'navigate': navigate(qTool,button);break;
-          case 'model-cfg': navigate('relay',button,'chat');setTimeout(()=>document.querySelector('#relay-settings-btn')?.click(),80);break;
+          case 'model-cfg': navigate('relay',button,'config');break;
           case 'chats': navigate('relay',button,'chat');document.querySelector('#chat-list-btn')?.click();break;
           case 'days': case 'score': case 'vault': navigate(action,button);break;
           case 'gallery': openGallery();break;

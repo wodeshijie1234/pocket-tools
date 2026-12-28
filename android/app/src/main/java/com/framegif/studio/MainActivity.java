@@ -148,26 +148,30 @@ public class MainActivity extends BridgeActivity {
         handleNavigateIntent(intent);
     }
 
+    private volatile boolean pendingNavigateToChat = false;
+
     // Status-bar chip tap -> reopen the chat control screen (deep link into the WebView SPA).
     private void handleNavigateIntent(Intent intent) {
         if (intent == null || !"chat".equals(intent.getStringExtra("pocket_navigate"))) return;
+        pendingNavigateToChat = true;
         try { intent.removeExtra("pocket_navigate"); } catch (Throwable ignored) {}
         navigateWebViewToChat();
     }
 
     private void navigateWebViewToChat() {
-        if (bridge == null || bridge.getWebView() == null) return;
+        if (!pendingNavigateToChat || bridge == null || bridge.getWebView() == null) return;
         final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
         final int[] attempts = {0};
         final Runnable[] task = new Runnable[1];
         task[0] = () -> {
-            if (isFinishing() || isDestroyed()) return;
+            if (!pendingNavigateToChat || isFinishing() || isDestroyed() || bridge == null || bridge.getWebView() == null) return;
             attempts[0]++;
             bridge.getWebView().evaluateJavascript(
                 "typeof window.__pocketNavigate==='function' ? (window.__pocketNavigate('chat')===true) : false", value -> {
-                    if (value == null || !value.contains("true")) {
-                        // SPA bundle not evaluated yet: retry briefly, then give up silently.
-                        if (attempts[0] < 20) h.postDelayed(task[0], 300L);
+                    if (value != null && value.contains("true")) {
+                        pendingNavigateToChat = false;
+                    } else if (attempts[0] < 25) {
+                        h.postDelayed(task[0], 300L);
                     }
                 });
         };
@@ -176,6 +180,8 @@ public class MainActivity extends BridgeActivity {
 
     @Override public void onPause() {
         super.onPause();
+        schedUiHandler.removeCallbacksAndMessages(null);
+        schedUiPoll = null;
         // Keep WebView JS engine running smoothly in background while Voice Agent is actively controlling another app!
         if (PhoneAgentAccessibilityService.isAgentBusy() && bridge != null && bridge.getWebView() != null) {
             try {
@@ -201,6 +207,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override public void onResume() {
         super.onResume();
+        if (pendingNavigateToChat) navigateWebViewToChat();
         if (bridge != null) bridge.getWebView().evaluateJavascript(
             "window.dispatchEvent(new Event('frame-resume'))", null);
         // 前台轮询兜底：App 打开期间每 8 秒检查到期定时任务（alarm 分发可能有窗口延迟）。

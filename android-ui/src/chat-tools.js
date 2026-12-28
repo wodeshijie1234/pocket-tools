@@ -987,6 +987,11 @@ async function runScheduleTask(args) {
   const parseChineseClock = (str, dayOffsetHint = null) => {
     const s = String(str || '').trim();
     if (!s) return 0;
+    // ISO string with explicit timezone (Z or ±HH:MM): let Date.parse handle timezone conversion accurately
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+      const p = Date.parse(s);
+      if (Number.isFinite(p)) return p;
+    }
     const fullM = s.match(/(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})[日号\sT]+(\d{1,2})[:：点时](\d{1,2})?/);
     if (fullM) {
       const dt = new Date(Number(fullM[1]), Number(fullM[2]) - 1, Number(fullM[3]), Number(fullM[4]), Number(fullM[5] || 0), 0, 0);
@@ -1083,11 +1088,11 @@ async function runSaveFile(args) {
   if (!content.trim()) {
     return { ok: false, summary: '文件内容为空，无法保存', result: { error: 'empty content' } };
   }
-  const hasNative = Array.isArray(window.Capacitor?.PluginHeaders)
-    && window.Capacitor.PluginHeaders.some(p => p.name === 'PhoneAgent');
-  if (hasNative) {
-    const PhoneAgent = registerPlugin('PhoneAgent');
+  if (hasNativePhoneAgent()) {
     const res = await PhoneAgent.saveDeliverable({ filename, content, docType, openAfter, shareAfter });
+    if (res?.ok === false) {
+      return { ok: false, summary: `保存失败：${res?.error || '未知错误'}`, result: { error: res?.error || 'save failed' } };
+    }
     const savedPath = res?.path || `Download/口袋妖怪/${res?.filename || filename}`;
     return {
       ok: true,

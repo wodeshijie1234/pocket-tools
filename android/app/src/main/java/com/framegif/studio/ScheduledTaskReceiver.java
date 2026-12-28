@@ -17,25 +17,38 @@ public class ScheduledTaskReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (intent == null || !ScheduledTaskReceiver.ACTION_FIRE.equals(intent.getAction())) return;
+        if (intent == null) return;
+        String action = intent.getAction();
+        final Context app = context.getApplicationContext();
+        if (Intent.ACTION_BOOT_COMPLETED.equals(action)
+                || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
+                || Intent.ACTION_TIME_CHANGED.equals(action)
+                || Intent.ACTION_TIMEZONE_CHANGED.equals(action)) {
+            final PendingResult res = goAsync();
+            new Thread(() -> {
+                try { ScheduledTaskStore.rearmAllPending(app); }
+                finally { res.finish(); }
+            }, "sched-rearm").start();
+            return;
+        }
+        if (!ScheduledTaskReceiver.ACTION_FIRE.equals(action)) return;
         String id = intent.getStringExtra(EXTRA_TASK_ID);
         if (id == null || id.isEmpty()) return;
         final PendingResult result = goAsync();
-        final Context app = context.getApplicationContext();
         new Thread(() -> {
             try {
                 JSONObject task = ScheduledTaskStore.get(app, id);
                 if (task == null || !"pending".equals(task.optString("status"))) return;
-                if ("daily".equals(task.optString("repeat"))) {
-                    ScheduledTaskStore.rescheduleDaily(app, task);
+                if (!ScheduledTaskStore.claim(app, id)) return;
+                try {
+                    if ("notify".equals(task.optString("type"))) {
+                        ScheduledTaskStore.postNotify(app, task);
+                    } else {
+                        ScheduledTaskExecutor.run(app, task.optString("goal", ""));
+                    }
+                } finally {
+                    ScheduledTaskStore.completeOrReschedule(app, id);
                 }
-                ScheduledTaskStore.setStatus(app, id, "done");
-                if ("notify".equals(task.optString("type"))) {
-                    ScheduledTaskStore.postNotify(app, task);
-                    return;
-                }
-                // agent 类：认领后直接执行（alarm 与轮询双触发去重由 claim 保证）
-                ScheduledTaskExecutor.run(app, task.optString("goal", ""));
             } finally {
                 result.finish();
             }

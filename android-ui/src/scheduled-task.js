@@ -142,11 +142,24 @@ function bindWheel(container) {
 
 function readWheelTs(container) {
   if (!container) return 0;
-  const y = Number(container.dataset.y);
-  const m = Number(container.dataset.m);
-  const d = Number(container.dataset.d);
-  const h = Number(container.dataset.h);
-  const min = Number(container.dataset.min);
+  const ITEM_H = 38;
+  const readPart = part => {
+    const col = container.querySelector(`[data-wheel-part="${part}"]`);
+    if (col) {
+      const items = col.querySelectorAll('.wheel-item');
+      if (items.length) {
+        const idx = Math.max(0, Math.min(items.length - 1, Math.round(col.scrollTop / ITEM_H)));
+        const v = Number(items[idx].dataset.val);
+        if (Number.isFinite(v)) return v;
+      }
+    }
+    return Number(container.dataset[part]);
+  };
+  const y = readPart('y');
+  const m = readPart('m');
+  const d = Math.min(readPart('d'), daysInMonth(y, m));
+  const h = readPart('h');
+  const min = readPart('min');
   if (!y || !m || !d) return 0;
   return new Date(y, m - 1, d, h || 0, min || 0, 0, 0).getTime();
 }
@@ -330,9 +343,10 @@ export function createScheduledTaskController({ showToast }) {
         const repeat = row.querySelector('[data-seg-group="edit-repeat"]')?.dataset.segVal || 'once';
         if (!goal) return showToast('目标不能为空', true);
         if (!triggerAt || triggerAt <= Date.now()) return showToast('触发时间必须晚于现在', true);
-        try { await ScheduledTask.cancel({ id: btn.dataset.save }); } catch { /* ignore */ }
         try {
-          await ScheduledTask.schedule({ goal, type, triggerAt, repeat, source: 'manual' });
+          const res = await ScheduledTask.schedule({ goal, type, triggerAt, repeat, source: 'manual' });
+          if (res?.ok === false) throw new Error(res?.error || '保存失败');
+          try { await ScheduledTask.cancel({ id: btn.dataset.save }); } catch { /* ignore */ }
           state.editing = null;
           await refresh();
           render(root);

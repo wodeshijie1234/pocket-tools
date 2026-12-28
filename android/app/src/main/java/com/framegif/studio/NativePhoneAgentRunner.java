@@ -432,6 +432,11 @@ public class NativePhoneAgentRunner {
         return runningTask.get();
     }
 
+    /** True only when returning to foreground should auto-revive the microphone (never for silent chat oneShot/standby!). */
+    public boolean shouldListenOnResume() {
+        return sessionActive.get() && !isBusy() && !chatSource && !oneShot;
+    }
+
     /** True while either executing an action loop OR waiting for network STT transcription. */
     public boolean isBusy() {
         return runningTask.get() || transcribing.get();
@@ -537,7 +542,7 @@ public class NativePhoneAgentRunner {
 
     /** Called when returning to our App foreground or tapping the wave pill to guarantee a live mic. */
     public void resumeListeningOnForeground(String reason) {
-        if (!sessionActive.get() || isBusy()) return;
+        if (!shouldListenOnResume()) return;
         PhoneAgentAccessibilityService.setSessionActive(true);
         if (!VoiceAgentForegroundService.isRunning()) {
             VoiceAgentForegroundService.start(appCtx);
@@ -554,6 +559,14 @@ public class NativePhoneAgentRunner {
         runGen.incrementAndGet();
         runningTask.set(false);
         transcribing.set(false);
+        awaitingReply = false;
+        oneShot = false;
+        chatSource = false;
+        quietMode = false;
+        wakeStandbyMode = false;
+        wakeAwake = false;
+        skipFgsStart = false;
+        PhoneAgentAccessibilityService.quietOverlay = false;
         resolveConfirm(false);
         listener.onStopListen();
         PhoneAgentAccessibilityService.setSessionActive(false);
@@ -568,10 +581,24 @@ public class NativePhoneAgentRunner {
         }
     }
 
+    /** Interrupt a running task during voice barge-in WITHOUT killing the active mic recording. */
+    public void interruptForBargeIn() {
+        runGen.incrementAndGet();
+        runningTask.set(false);
+        transcribing.set(false);
+        awaitingReply = false;
+        resolveConfirm(false);
+        if (sessionActive.get()) {
+            trace("⏹ 语音插话打断当前任务");
+            showOverlay("正在收音…", "已打断旧任务，请继续说", "speaking");
+        }
+    }
+
     public void interruptCurrentTask(boolean restartListen) {
         runGen.incrementAndGet();
         runningTask.set(false);
         transcribing.set(false);
+        awaitingReply = false;
         resolveConfirm(false);
         listener.onStopListen();
         if (!sessionActive.get()) return;
@@ -597,9 +624,13 @@ public class NativePhoneAgentRunner {
     public void onAudioWavCaptured(final byte[] wavBytes, final long recMs, final boolean mediaDuring) {
         if (!sessionActive.get() || isBusy()) return;
         if (wavBytes == null || wavBytes.length < 44) {
+            if (!isWaitingForWakeWord()) {
+                showOverlay("持续聆听中…", "请贴近清晰说出指令", "listening");
+                notifyStatus("持续聆听中，请直接说话…", "listening");
+            }
             final int emptyGen = runGen.get();
             worker.execute(() -> {
-                sleepQuiet(650);
+                sleepQuiet(450);
                 if (sessionActive.get() && !isBusy() && emptyGen == runGen.get()) {
                     listener.onRequestListen();
                 }
@@ -799,6 +830,11 @@ public class NativePhoneAgentRunner {
     private void executeGoalLoop(String goal, int myGen, Future<JSONObject> specScreenFuture) {
         PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
         if (svc == null) {
+            runningTask.set(false);
+            if (oneShot || goalResultListener != null) {
+                fireGoalResult("无障碍服务未开启，请先在「设置 → 系统与授权管理」开启无障碍权限", false);
+                return;
+            }
             stopSession("a11y_disabled");
             notifyStatus("无障碍服务已关闭，请重新开启", "idle");
             return;
@@ -808,12 +844,12 @@ public class NativePhoneAgentRunner {
 
         // 0ms Voice Exit / Cancel
         if (EXIT_RE.matcher(clean).matches()) {
+            runningTask.set(false);
             if (oneShot) {
                 fireGoalResult("已退出语音控机", true);
                 return;
             }
             if (wakeWordEnabled) {
-                runningTask.set(false);
                 trace("💤 已退回静默唤醒待命：「" + wakeWordPhrase + "」");
                 startWakeStandby();
                 return;
@@ -1528,7 +1564,7 @@ public class NativePhoneAgentRunner {
                         String norm = timeStr.replace('T', ' ').substring(0, Math.min(16, timeStr.length()));
                         java.util.Date parsed = new java.text.SimpleDateFormat("yyyy-M-d H:mm", Locale.ROOT).parse(norm);
                         if (parsed != null) triggerAt = parsed.getTime();
-                    } else if (timeStr.matches("^\\d{1,2}:\\d{2}$")) {
+                    } else if (timeStr.matches("^\\d{1,2}:\\d{2}(:\\d{2})?$")) {
                         String[] parts = timeStr.split(":");
                         int h = Integer.parseInt(parts[0]);
                         int m = Integer.parseInt(parts[1]);

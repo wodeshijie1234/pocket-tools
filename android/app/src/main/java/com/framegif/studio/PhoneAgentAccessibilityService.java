@@ -778,6 +778,18 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     public void onDestroy() {
         boolean wasActive = sessionActive;
         sessionActive = false;
+        schedPollHandler.removeCallbacksAndMessages(null);
+        schedPollRunnable = null;
+        if (wm != null) {
+            if (overlayView != null) {
+                try { wm.removeViewImmediate(overlayView); } catch (Throwable ignored) {}
+                overlayView = null;
+            }
+            if (miniDotView != null) {
+                try { wm.removeViewImmediate(miniDotView); } catch (Throwable ignored) {}
+                miniDotView = null;
+            }
+        }
         hideOverlay();
         if (INSTANCE == this) INSTANCE = null;
         if (wasActive) {
@@ -803,7 +815,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         agentBusy = true;
         final String safeMode = mode == null ? "running" : mode.toLowerCase(Locale.ROOT);
         mainHandler.post(() -> {
-            if (!sessionActive) return;
+            if (!sessionActive || quietOverlay) return;
             if (wm == null) wm = (WindowManager) getSystemService(WINDOW_SERVICE);
             if (wm == null) return;
             try {
@@ -2098,13 +2110,12 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         if (!ok.get()) return false;
 
         if (submit) {
-            try { Thread.sleep(220); } catch (InterruptedException ignored) {}
+            try { Thread.sleep(240); } catch (InterruptedException ignored) {}
             final int actId = editorActionHolder[0];
-            boolean hasExplicitImeAction = actId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            boolean isDirectSubmitIme = actId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
                     || actId == android.view.inputmethod.EditorInfo.IME_ACTION_GO
-                    || actId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND
-                    || actId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE;
-            if (hasExplicitImeAction) {
+                    || actId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND;
+            if (isDirectSubmitIme) {
                 final CountDownLatch actLatch = new CountDownLatch(1);
                 mainHandler.post(() -> {
                     try {
@@ -2118,8 +2129,23 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 });
                 try { actLatch.await(800, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
             } else {
-                // Chat boxes (e.g. WeChat chat where IME action is NONE): try tapping green "发送" button
-                clickNearbySubmitButton(0);
+                // Multi-line chat boxes & WebView <textarea> (IME_ACTION_NONE / IME_ACTION_DONE / UNSPECIFIED):
+                // IME_ACTION_DONE only hides the keyboard without sending — click the visible "发送/发送消息/搜索" button first!
+                boolean clicked = clickNearbySubmitButton(0);
+                if (!clicked && actId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
+                    final CountDownLatch actLatch = new CountDownLatch(1);
+                    mainHandler.post(() -> {
+                        try {
+                            InputMethod ime = getInputMethod();
+                            InputMethod.AccessibilityInputConnection ic = ime == null ? null : ime.getCurrentInputConnection();
+                            if (ic != null) ic.performEditorAction(actId);
+                        } catch (Throwable ignored) {
+                        } finally {
+                            actLatch.countDown();
+                        }
+                    });
+                    try { actLatch.await(800, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+                }
             }
         }
         return true;

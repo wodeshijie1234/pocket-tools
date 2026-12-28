@@ -211,8 +211,8 @@ public class PhoneAgentPlugin extends Plugin {
     @Override
     protected void handleOnResume() {
         super.handleOnResume();
-        // Returning to foreground guarantees Android grants mic access: auto-revive ONLY if idle (not executing/STT/speaking) and mic died or went all-zero!
-        if (nativeRunner != null && nativeRunner.isSessionActive() && !nativeRunner.isBusy() && !speechActiveNow && hasMicPermission()) {
+        // Returning to foreground guarantees Android grants mic access: auto-revive ONLY for active voice sessions (never chat standby!)
+        if (nativeRunner != null && nativeRunner.shouldListenOnResume() && !speechActiveNow && hasMicPermission()) {
             long now = System.currentTimeMillis();
             if (now - lastResumeReviveMs < 800L) return;
             Thread t = audioThread;
@@ -222,7 +222,7 @@ public class PhoneAgentPlugin extends Plugin {
             if ((!alive && !threadRunning) || staleZero) {
                 lastResumeReviveMs = now;
                 IO.execute(() -> {
-                    if (nativeRunner != null && nativeRunner.isSessionActive() && !nativeRunner.isBusy() && !speechActiveNow) {
+                    if (nativeRunner != null && nativeRunner.shouldListenOnResume() && !speechActiveNow) {
                         nativeRunner.resumeListeningOnForeground(!alive ? "mic_dead" : "mic_muted");
                     }
                 });
@@ -1051,10 +1051,10 @@ public class PhoneAgentPlugin extends Plugin {
                             }
                         }
                     }
-                    // Wideband adaptive onset + near-field distance gate (rejects distant bystanders in noisy/multi-person rooms!)
-                    final double lvlMinOnset = antiLvl >= 2 ? 1150.0 : (antiLvl == 1 ? 720.0 : 460.0);
-                    final double lvlMaxOnset = antiLvl >= 2 ? 2600.0 : (antiLvl == 1 ? 1800.0 : 1100.0);
-                    final double lvlSnrMult  = antiLvl >= 2 ? 3.6    : (antiLvl == 1 ? 3.0    : 2.55);
+                    // Wideband adaptive onset + calibrated AGC-off near-field gate (responsive to user at 30-50cm, rejects distant bystanders)
+                    final double lvlMinOnset = 580.0;
+                    final double lvlMaxOnset = 1500.0;
+                    final double lvlSnrMult  = 2.8;
                     if (!speechDetected) {
                         preRoll.add(rawChunk);
                         if (preRoll.size() > maxPreRollChunks) preRoll.remove(0);
@@ -1099,7 +1099,7 @@ public class PhoneAgentPlugin extends Plugin {
                                 preRoll.clear();
                                 if (bargeInMode) {
                                     if (nativeRunner != null && nativeRunner.isSessionActive()) {
-                                        nativeRunner.interruptCurrentTask(false);
+                                        nativeRunner.interruptForBargeIn();
                                     } else {
                                         JSObject bi = new JSObject();
                                         bi.put("reason", "voice_barge_in");
@@ -1165,15 +1165,11 @@ public class PhoneAgentPlugin extends Plugin {
 
             byte[] pcmBytes = pcm.toByteArray();
             long elapsedMs = speechMs + silenceMs;
-            // Post-capture dual near-field gate (peak RMS + sustained average RMS) to drop distant bystanders before STT!
+            // Post-capture dual near-field gate calibrated for AGC-off raw mic levels
             double avgSpeechRms = voicedFrames > 0 ? (sumSpeechRms / voicedFrames) : 0.0;
-            double minPeak = antiLvl >= 2 ? 1450.0 : (antiLvl == 1 ? 920.0 : 560.0);
-            double minAvg  = antiLvl >= 2 ? 820.0  : (antiLvl == 1 ? 520.0 : 340.0);
-            double peakSnr = antiLvl >= 2 ? 3.8    : (antiLvl == 1 ? 3.2   : 2.75);
-            double avgSnr  = antiLvl >= 2 ? 2.6    : (antiLvl == 1 ? 2.2   : 1.9);
-            double nearFieldPeakReq = Math.max(minPeak, noiseFloor * peakSnr);
-            double nearFieldAvgReq  = Math.max(minAvg,  noiseFloor * avgSnr);
-            boolean nearFieldValid = speechDetected && pcmBytes.length >= 6400 && speechMs >= 260L
+            double nearFieldPeakReq = Math.max(680.0, noiseFloor * 2.9);
+            double nearFieldAvgReq  = Math.max(380.0, noiseFloor * 2.0);
+            boolean nearFieldValid = speechDetected && pcmBytes.length >= 6400 && speechMs >= 240L
                     && maxSpeechRms >= nearFieldPeakReq && avgSpeechRms >= nearFieldAvgReq;
             if (nativeRunner != null && nativeRunner.isSessionActive()) {
                 if (!nearFieldValid) {

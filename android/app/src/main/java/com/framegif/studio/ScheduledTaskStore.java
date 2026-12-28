@@ -129,7 +129,7 @@ public final class ScheduledTaskStore {
     // ---- CRUD ----
 
     /** 新增任务：写库 + 注册闹钟。 */
-    public static JSONObject add(Context ctx, String goal, String type, long triggerAt, String repeat, String source) {
+    public static synchronized JSONObject add(Context ctx, String goal, String type, long triggerAt, String repeat, String source) {
         JSONObject task = make(goal, type, triggerAt, repeat, source);
         List<JSONObject> all = loadAll(ctx);
         all.add(task);
@@ -152,7 +152,7 @@ public final class ScheduledTaskStore {
         return changed;
     }
 
-    public static void setStatus(Context ctx, String id, String status) {
+    public static synchronized void setStatus(Context ctx, String id, String status) {
         List<JSONObject> all = loadAll(ctx);
         boolean changed = false;
         for (JSONObject t : all) {
@@ -164,29 +164,49 @@ public final class ScheduledTaskStore {
         if (changed) saveAll(ctx, all);
     }
 
-    /** 触发完成后的重排：daily 任务排到明天同一时刻并重新注册。 */
-    public static void rescheduleDaily(Context ctx, JSONObject task) {
-        if (!"daily".equals(task.optString("repeat"))) return;
+    private static long nextDailyFutureMillis(long baseTriggerAt) {
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        cal.setTimeInMillis(baseTriggerAt > 0L ? baseTriggerAt : System.currentTimeMillis());
+        long now = System.currentTimeMillis();
+        while (cal.getTimeInMillis() <= now + 5000L) {
+            cal.add(java.util.Calendar.DAY_OF_YEAR, 1);
+        }
+        return cal.getTimeInMillis();
+    }
+
+    /** 触发完成后的统一收尾：daily 自动顺延到下一个未来同一时刻并重新注册，once 标记 done。 */
+    public static synchronized void completeOrReschedule(Context ctx, String id) {
         List<JSONObject> all = loadAll(ctx);
-        long next = task.optLong("triggerAt", 0L) + 24L * 60L * 60L * 1000L;
+        JSONObject rearmTarget = null;
         boolean changed = false;
         for (JSONObject t : all) {
-            if (task.optString("id").equals(t.optString("id"))) {
-                try {
+            if (!id.equals(t.optString("id"))) continue;
+            if ("cancelled".equals(t.optString("status"))) return;
+            try {
+                if ("daily".equals(t.optString("repeat"))) {
+                    long next = nextDailyFutureMillis(t.optLong("triggerAt", System.currentTimeMillis()));
                     t.put("triggerAt", next);
                     t.put("status", "pending");
-                    changed = true;
-                } catch (Throwable ignored) {}
-            }
+                    rearmTarget = t;
+                } else {
+                    t.put("status", "done");
+                }
+                changed = true;
+            } catch (Throwable ignored) {}
         }
         if (changed) {
             saveAll(ctx, all);
-            JSONObject updated = get(ctx, task.optString("id"));
-            if (updated != null) arm(ctx, updated);
+            if (rearmTarget != null) arm(ctx, rearmTarget);
         }
     }
 
-    public static boolean cancel(Context ctx, String id) {
+    /** 触发完成后的重排（兼容旧调用）：daily 任务排到明天同一时刻并重新注册。 */
+    public static synchronized void rescheduleDaily(Context ctx, JSONObject task) {
+        if (task == null || !"daily".equals(task.optString("repeat"))) return;
+        completeOrReschedule(ctx, task.optString("id"));
+    }
+
+    public static synchronized boolean cancel(Context ctx, String id) {
         JSONObject task = get(ctx, id);
         if (task == null) return false;
         disarm(ctx, task);
@@ -194,7 +214,7 @@ public final class ScheduledTaskStore {
         return true;
     }
 
-    public static void remove(Context ctx, String id) {
+    public static synchronized void remove(Context ctx, String id) {
         JSONObject task = get(ctx, id);
         if (task != null) disarm(ctx, task);
         List<JSONObject> all = loadAll(ctx);
@@ -205,13 +225,25 @@ public final class ScheduledTaskStore {
         saveAll(ctx, remain);
     }
 
-    /** 所有 pending 任务重新注册（开机/应用更新后 AlarmManager 记录仍在，但保险起见提供恢复）。 */
-    public static void rearmAllPending(Context ctx) {
-        for (JSONObject t : loadAll(ctx)) {
-            if ("pending".equals(t.optString("status")) && t.optLong("triggerAt", 0L) > System.currentTimeMillis()) {
+    /** 所有 pending 任务重新注册（开机/应用更新/改时区后恢复 AlarmManager）。 */
+    public static synchronized void rearmAllPending(Context ctx) {
+        List<JSONObject> all = loadAll(ctx);
+        long now = System.currentTimeMillis();
+        boolean changed = false;
+        for (JSONObject t : all) {
+            if (!"pending".equals(t.optString("status"))) continue;
+            long trig = t.optLong("triggerAt", 0L);
+            if (trig <= now && "daily".equals(t.optString("repeat"))) {
+                try {
+                    t.put("triggerAt", nextDailyFutureMillis(trig));
+                    changed = true;
+                } catch (Throwable ignored) {}
+            }
+            if (t.optLong("triggerAt", 0L) > now) {
                 arm(ctx, t);
             }
         }
+        if (changed) saveAll(ctx, all);
     }
 
     // ---- 提醒型触发（type=notify）----

@@ -145,42 +145,54 @@ public class VoiceAgentForegroundService extends Service {
         boolean runScheduled = ACTION_RUN_SCHEDULED.equals(action);
         android.util.Log.i("VoiceAgentFGS", "onStartCommand: action=" + action + " runScheduled=" + runScheduled);
         runningInstance = this;
-        Notification notif = buildNotif("口袋妖怪 · 语音控机聆听中",
-                "跨应用持续收音保活中，可随时直接说指令或点顶部停止", false);
+        Notification notif = runScheduled
+                ? buildNotif("口袋妖怪 · 正在执行定时任务", "到点自动执行中，完成后自动退出", false)
+                : buildNotif("口袋妖怪 · 语音控机聆听中", "跨应用持续收音保活中，可随时直接说指令或点顶部停止", false);
         try {
             boolean hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                     == PackageManager.PERMISSION_GRANTED;
-            // Android 14+：microphone 型 FGS 必须有活跃录音会话——定时任务触发的执行没有麦克风，
-            // 用 mic 型会 SecurityException → 5 秒合同超时 → 进程崩溃。按场景选类型。
             if (runScheduled) {
-                android.util.Log.i("VoiceAgentFGS", "calling startForeground SPECIAL_USE");
-                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                } else {
+                    startForeground(NOTIF_ID, notif);
+                }
                 running = true;
-                android.util.Log.i("VoiceAgentFGS", "startForeground SPECIAL_USE ok");
-                startScheduledPolling();
                 final String schedGoal = intent == null ? "" : intent.getStringExtra(EXTRA_SCHEDULED_GOAL);
                 final String schedId = intent == null ? "" : intent.getStringExtra(EXTRA_SCHEDULED_TASK_ID);
-                if (schedId != null && !schedId.trim().isEmpty()) {
-                    // 按 id 认领执行：与无障碍轮询互斥（claim 原子改动 status），不会重复执行
-                    new Thread(() -> {
-                        try { ScheduledTaskExecutor.runById(VoiceAgentForegroundService.this.getApplicationContext(), schedId); }
-                        catch (Throwable ignored) {}
-                    }, "sched-exec").start();
-                } else if (schedGoal != null && !schedGoal.trim().isEmpty()) {
-                    new Thread(() -> {
-                        try { ScheduledTaskExecutor.run(VoiceAgentForegroundService.this, schedGoal); }
-                        catch (Throwable ignored) {}
-                    }, "sched-exec").start();
-                }
+                new Thread(() -> {
+                    try {
+                        if (schedId != null && !schedId.trim().isEmpty()) {
+                            ScheduledTaskExecutor.runById(VoiceAgentForegroundService.this.getApplicationContext(), schedId);
+                        } else if (schedGoal != null && !schedGoal.trim().isEmpty()) {
+                            ScheduledTaskExecutor.run(VoiceAgentForegroundService.this, schedGoal);
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (!PhoneAgentAccessibilityService.isAgentBusy()) {
+                            stopSelf();
+                        }
+                    }
+                }, "sched-exec").start();
                 return START_NOT_STICKY;
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
-                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                try {
+                    startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                } catch (SecurityException se) {
+                    // Android 14/15 background start restriction: fall back to SPECIAL_USE instead of crashing
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                    } else {
+                        startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                    }
+                }
                 running = true;
             } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(NOTIF_ID, notif);
                 running = true;
             } else {
-                // Satisfy startForegroundService() contract with DATA_SYNC before immediately stopping
                 startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
                 running = false;
                 stopSelf();
@@ -220,7 +232,16 @@ public class VoiceAgentForegroundService extends Service {
     }
 
     private void stopScheduledPolling() {
+        schedPollHandler.removeCallbacksAndMessages(null);
         schedPollRunnable = null;
+    }
+
+    @Override
+    public void onDestroy() {
+        stopScheduledPolling();
+        running = false;
+        if (runningInstance == this) runningInstance = null;
+        super.onDestroy();
     }
 
     private void ensureChannel() {
@@ -235,13 +256,6 @@ public class VoiceAgentForegroundService extends Service {
                 nm.createNotificationChannel(ch);
             }
         }
-    }
-
-    @Override
-    public void onDestroy() {
-        running = false;
-        runningInstance = null;
-        super.onDestroy();
     }
 
     @Override

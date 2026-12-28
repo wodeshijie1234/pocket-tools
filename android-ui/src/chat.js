@@ -111,7 +111,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const addListenerSafe = (event, cb) => {
         try {
           const h = PhoneAgent.addListener(event, cb);
-          return h && typeof h.remove === 'function' ? h : null;
+          return h && (typeof h.remove === 'function' || typeof h.then === 'function') ? h : null;
         } catch { return null; }
       };
       let listenerHandle = null;
@@ -288,9 +288,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         { id: uid('m'), role: 'assistant', model: '语音助手', content: aiText, process: Array.isArray(detail.process) ? detail.process : [], ok: detail.ok !== false, doneAt, ts: ts + 1 }
       ], 0, 'voice', goal.slice(0, 36));
       st.threads.push(vt);
-      st.chatId = vt.id;
+      const activeT = current(st);
+      const isStreamingNow = activeT && pending.has(activeT.id);
+      if (!isStreamingNow) st.chatId = vt.id;
       save();
-      if (getRoot() && state.subTab === 'chat') render();
+      if (!isStreamingNow && getRoot() && state.subTab === 'chat') render();
     };
     window.addEventListener('pocket-voice-thread', onVoiceThread);
     window.__pocketVoiceThreadCleanup = () => window.removeEventListener('pocket-voice-thread', onVoiceThread);
@@ -401,7 +403,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       menu.querySelector('.chat-menu-shade').click();
       return true;
     }
-    const modal=getRoot()?.querySelector('dialog[open]');
+    const modal=document.querySelector('dialog.html-fullscreen-modal[open]') || getRoot()?.querySelector('dialog[open]');
     if (!modal) return false;
     const cancel=modal.querySelector('[data-cancel-rename]');
     if (cancel) cancel.click();
@@ -444,26 +446,35 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           <div class="codex-sec-panel" id="chat-sched-panel" hidden></div>
         </section>
         <section class="codex-sec" data-sec="chat">
-          <button type="button" class="codex-sec-head" data-toggle-sec="chat" aria-expanded="true">
-            <span class="codex-sec-ico">${icon(MessageSquare)}</span>
-            <span class="codex-sec-lbl">对话</span>
-            <span class="codex-sec-cnt" data-tab-count="chat"></span>
-            <span class="codex-sec-chev">${icon(ChevronDown)}</span>
-          </button>
+          <div class="codex-sec-row">
+            <button type="button" class="codex-sec-head" data-toggle-sec="chat" aria-expanded="true">
+              <span class="codex-sec-ico">${icon(MessageSquare)}</span>
+              <span class="codex-sec-lbl">对话</span>
+              <span class="codex-sec-cnt" data-tab-count="chat"></span>
+              <span class="codex-sec-chev">${icon(ChevronDown)}</span>
+            </button>
+            <button type="button" class="codex-sec-sel" data-select-group="chat" hidden>全选对话</button>
+          </div>
           <div class="thread-list" data-thread-group="chat"></div>
         </section>
         <section class="codex-sec" data-sec="voice">
-          <button type="button" class="codex-sec-head" data-toggle-sec="voice" aria-expanded="true">
-            <span class="codex-sec-ico">${icon(Mic)}</span>
-            <span class="codex-sec-lbl">语音</span>
-            <span class="codex-sec-cnt" data-tab-count="voice"></span>
-            <span class="codex-sec-chev">${icon(ChevronDown)}</span>
-          </button>
+          <div class="codex-sec-row">
+            <button type="button" class="codex-sec-head" data-toggle-sec="voice" aria-expanded="true">
+              <span class="codex-sec-ico">${icon(Mic)}</span>
+              <span class="codex-sec-lbl">语音</span>
+              <span class="codex-sec-cnt" data-tab-count="voice"></span>
+              <span class="codex-sec-chev">${icon(ChevronDown)}</span>
+            </button>
+            <button type="button" class="codex-sec-sel" data-select-group="voice" hidden>全选语音</button>
+          </div>
           <div class="thread-list" data-thread-group="voice"></div>
         </section>
       </div>
       <div class="thread-batch-bar" hidden>
-        <button type="button" class="text-btn" data-select-all>全选</button>
+        <div class="thread-batch-left">
+          <button type="button" class="text-btn" data-select-group="chat">全选对话</button>
+          <button type="button" class="text-btn" data-select-group="voice">全选语音</button>
+        </div>
         <button type="button" class="thread-batch-del" data-batch-delete disabled>${icon(Trash2)}删除所选</button>
       </div>`;
     const search=dialog.querySelector('input');
@@ -473,7 +484,6 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const toggleBtn=dialog.querySelector('[data-toggle-select]');
     const newBtn=dialog.querySelector('[data-new-thread]');
     const batchBar=dialog.querySelector('.thread-batch-bar');
-    const selectAllBtn=dialog.querySelector('[data-select-all]');
     const batchDelBtn=dialog.querySelector('[data-batch-delete]');
 
     const filterGroup=(isVoice)=>{
@@ -485,10 +495,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         .sort((a,b)=>b.updated-a.updated);
     };
 
-    const getAllVisible=()=>[...filterGroup(false), ...filterGroup(true)];
-
     const syncBatchBar=(chatItems, voiceItems)=>{
-      const allItems=[...chatItems, ...voiceItems];
       const cc=dialog.querySelector('[data-tab-count="chat"]');
       const vc=dialog.querySelector('[data-tab-count="voice"]');
       if (cc) cc.textContent=chatItems.length?String(chatItems.length):'';
@@ -497,8 +504,18 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       newBtn.hidden=selectMode;
       toggleBtn.textContent=selectMode?'完成':'多选';
       titleEl.textContent=selectMode?`已选 ${selectedIds.size} 项`:'会话列表';
-      const allChecked=allItems.length>0 && allItems.every(t=>selectedIds.has(t.id));
-      selectAllBtn.textContent=allChecked?'取消全选':'全选';
+      const allChatChecked=chatItems.length>0 && chatItems.every(t=>selectedIds.has(t.id));
+      const allVoiceChecked=voiceItems.length>0 && voiceItems.every(t=>selectedIds.has(t.id));
+      for (const b of dialog.querySelectorAll('[data-select-group="chat"]')) {
+        if (b.classList.contains('codex-sec-sel')) b.hidden=!selectMode || !chatItems.length;
+        else b.disabled=!chatItems.length;
+        b.textContent=allChatChecked?'取消对话':'全选对话';
+      }
+      for (const b of dialog.querySelectorAll('[data-select-group="voice"]')) {
+        if (b.classList.contains('codex-sec-sel')) b.hidden=!selectMode || !voiceItems.length;
+        else b.disabled=!voiceItems.length;
+        b.textContent=allVoiceChecked?'取消语音':'全选语音';
+      }
       batchDelBtn.disabled=selectedIds.size===0;
       batchDelBtn.innerHTML=`${icon(Trash2)}删除所选${selectedIds.size?` (${selectedIds.size})`:''}`;
     };
@@ -608,13 +625,16 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       selectedIds.clear();
       redraw();
     };
-    selectAllBtn.onclick=()=>{
-      const items=getAllVisible();
-      const allChecked=items.length>0 && items.every(t=>selectedIds.has(t.id));
-      if (allChecked) items.forEach(t=>selectedIds.delete(t.id));
-      else items.forEach(t=>selectedIds.add(t.id));
-      redraw();
-    };
+    for (const grpBtn of dialog.querySelectorAll('[data-select-group]')) {
+      grpBtn.onclick=()=>{
+        const isVoice=grpBtn.dataset.selectGroup==='voice';
+        const items=filterGroup(isVoice);
+        const allChecked=items.length>0 && items.every(t=>selectedIds.has(t.id));
+        if (allChecked) items.forEach(t=>selectedIds.delete(t.id));
+        else items.forEach(t=>selectedIds.add(t.id));
+        redraw();
+      };
+    }
     batchDelBtn.onclick=async()=>{
       const chosen=st.threads.filter(t=>selectedIds.has(t.id));
       if (!chosen.length) return;

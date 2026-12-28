@@ -559,6 +559,8 @@ function withHardTimeout(promise, ms, errMsg) {
         const st = String(evt?.state || '');
         const capTxt = String(evt?.caption || '').trim();
         if (capTxt) liveCaption = capTxt;
+        else if (st === 'listening') liveCaption = '持续聆听中，请直接说话…';
+        else if (st === 'idle') liveCaption = '待命中，点此重新开始';
         running = (st === 'running' || st === 'confirm');
         listening = (st === 'listening' || st === 'speaking');
         speakingNow = (st === 'speaking');
@@ -572,6 +574,10 @@ function withHardTimeout(promise, ms, errMsg) {
         if (evt?.state === 'ready') {
           speakingNow = false;
           listening = true;
+          if (!running) {
+            liveCaption = '持续聆听中，请直接说话…';
+            renderOverlay();
+          }
           return;
         }
         if (!listening) return;
@@ -585,6 +591,7 @@ function withHardTimeout(promise, ms, errMsg) {
         }
       }));
       listeners.push(await PhoneAgent.addListener('audioCaptured', evt => {
+        if (nativeMode) return;
         handleCapturedAudio(evt);
       }));
       listeners.push(await PhoneAgent.addListener('agentBargeIn', () => {

@@ -80,32 +80,43 @@ public final class ScheduledTaskExecutor {
         JSONObject task = ScheduledTaskStore.get(ctx, taskId);
         if (task == null || !"pending".equals(task.optString("status"))) return;
         if (!ScheduledTaskStore.claim(ctx, taskId)) return;
-        run(ctx, task.optString("goal", ""));
-        ScheduledTaskStore.setStatus(ctx, taskId, "done");
+        try {
+            if ("notify".equals(task.optString("type"))) {
+                ScheduledTaskStore.postNotify(ctx, task);
+            } else {
+                run(ctx, task.optString("goal", ""));
+            }
+        } finally {
+            ScheduledTaskStore.completeOrReschedule(ctx, taskId);
+        }
     }
 
     /** 轮询兜底：执行所有到期的 agent 任务 + 发到期的提醒通知。 */
     public static void pollDue(Context ctx0) {
-        final Context ctx = ctx0;
+        final Context ctx = ctx0.getApplicationContext();
         long now = System.currentTimeMillis();
         for (JSONObject t : ScheduledTaskStore.loadAll(ctx)) {
             if (!"pending".equals(t.optString("status"))) continue;
             if (t.optLong("triggerAt", Long.MAX_VALUE) > now) continue;
             String id = t.optString("id");
             String type = t.optString("type", "agent");
+            if (!ScheduledTaskStore.claim(ctx, id)) continue;
             if ("notify".equals(type)) {
-                ScheduledTaskStore.claim(ctx, id);
-                ScheduledTaskStore.setStatus(ctx, id, "done");
-                ScheduledTaskStore.postNotify(ctx, t);
+                try {
+                    ScheduledTaskStore.postNotify(ctx, t);
+                } finally {
+                    ScheduledTaskStore.completeOrReschedule(ctx, id);
+                }
             } else {
-                if (!ScheduledTaskStore.claim(ctx, id)) continue;
                 // 后台线程执行：pollDue 由无障碍服务主线程调用，不能阻塞（最长 180s）
                 final String fGoal = t.optString("goal", "");
                 final String fId = id;
-                final Context fCtx = ctx;
                 new Thread(() -> {
-                    run(fCtx, fGoal);
-                    ScheduledTaskStore.setStatus(fCtx, fId, "done");
+                    try {
+                        run(ctx, fGoal);
+                    } finally {
+                        ScheduledTaskStore.completeOrReschedule(ctx, fId);
+                    }
                 }, "sched-poll-exec").start();
             }
         }

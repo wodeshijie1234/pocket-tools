@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.9.3';
+export const APP_VERSION = '5.9.4';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.9.4',
+    date: '2026-12-28',
+    title: '全栈 20+ 项核心 Bug 集中根治（发送提交 / 定时重排 / 防干扰校准 / 多选分组）',
+    items: ['修复语音写入多行对话框只停留不发送、卡在「正在收音」、关 AGC 近场门限过严、每日定时重排失效、重启丢失闹钟、前台服务与监听器泄漏等 20+ 项前后端核心问题，会话多选支持「全选对话 / 全选语音」独立勾选。']
+  },
   {
     version: '5.9.3',
     date: '2026-12-28',
