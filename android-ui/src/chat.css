@@ -110,6 +110,15 @@
 #chat-sheet[open],#chat-preview[open] {display:flex;flex-direction:column}
 #chat-sheet {height:min(72dvh,620px)}
 #chat-sheet .thread-head {padding-bottom:9px}
+.thread-head-actions {display:flex;align-items:center;gap:4px}
+.thread-row.is-checked {background:var(--blue-soft);box-shadow:var(--rim)}
+.thread-check {width:20px;height:20px;border-radius:50%;border:1.5px solid var(--stroke-2,rgba(15,23,42,.25));display:grid;place-items:center;flex:none;margin:0 4px 0 4px;transition:all .14s ease}
+.thread-check.is-on {background:var(--accent,#405a4f);border-color:var(--accent,#405a4f);color:var(--on-accent,#fff)}
+.thread-check svg {width:13px;height:13px}
+.thread-batch-bar {display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:10px;margin-top:8px;border-top:1px solid var(--stroke);flex:none}
+.thread-batch-del {display:inline-flex;align-items:center;gap:5px;padding:8px 14px;border-radius:12px;border:0;background:var(--danger,#dc2626);color:#fff;font-size:0.84rem;font-weight:600;cursor:pointer}
+.thread-batch-del:disabled {opacity:.42;cursor:not-allowed}
+.thread-batch-del svg {width:15px;height:15px}
 .thread-search {display:flex;align-items:center;gap:6px;background:var(--paper);flex:none;border-radius:14px;padding:0 6px 0 13px;color:var(--text-2)}
 #tool-content .thread-search input[type=search] {background:none;border:none;padding:10px 4px;outline:0}
 .thread-list {overflow:auto;margin-top:12px;flex:1;overscroll-behavior:contain}

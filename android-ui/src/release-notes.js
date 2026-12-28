@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.7.1';
+export const APP_VERSION = '5.7.2';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.7.2',
+    date: '2026-12-28',
+    title: '会话列表支持多选批量删除',
+    items: ['会话列表新增「多选」模式，支持勾选/全选后一键批量删除会话并同步清理关联附件。']
+  },
   {
     version: '5.7.1',
     date: '2026-12-28',

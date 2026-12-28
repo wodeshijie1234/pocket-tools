@@ -273,6 +273,24 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     cleanup(t.messages.flatMap(m=>m.files || []));
     return true;
   }
+  function removeThreads(st, targets) {
+    const list = Array.isArray(targets) ? targets.filter(Boolean) : [];
+    if (!list.length) return false;
+    const dropSet = new Set(list);
+    const previousThreads = st.threads, previousId = st.chatId;
+    st.threads = st.threads.filter(item => !dropSet.has(item));
+    ensureThreads(st);
+    if (!save()) {
+      st.threads = previousThreads;
+      st.chatId = previousId;
+      return false;
+    }
+    for (const t of list) {
+      discard(t);
+      cleanup(t.messages.flatMap(m => m.files || []));
+    }
+    return true;
+  }
   function resetStation(st,remove=false) {
     delete st.efforts;
     ensureThreads(st);
@@ -322,32 +340,80 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
 
   function showThreads(root,st) {
     const dialog=root.querySelector('#chat-sheet');
+    let selectMode=false;
+    const selectedIds=new Set();
     dialog.innerHTML=`
       <header class="thread-head">
         <button type="button" data-close aria-label="返回对话">${icon(ChevronLeft)}</button>
-        <h3>会话列表</h3>
-        <button type="button" class="text-btn" data-new-thread>${icon(Plus)}新建</button>
+        <h3 data-sheet-title>会话列表</h3>
+        <div class="thread-head-actions">
+          <button type="button" class="text-btn" data-toggle-select>多选</button>
+          <button type="button" class="text-btn" data-new-thread>${icon(Plus)}新建</button>
+        </div>
       </header>
       <label class="thread-search">${icon(Search)}<input type="search" placeholder="搜索标题、消息或附件名" aria-label="搜索会话" /></label>
-      <div class="thread-list"></div>`;
+      <div class="thread-list"></div>
+      <div class="thread-batch-bar" hidden>
+        <button type="button" class="text-btn" data-select-all>全选</button>
+        <button type="button" class="thread-batch-del" data-batch-delete disabled>${icon(Trash2)}删除所选</button>
+      </div>`;
     const search=dialog.querySelector('input');
     const list=dialog.querySelector('.thread-list');
-    const redraw=()=>{
+    const titleEl=dialog.querySelector('[data-sheet-title]');
+    const toggleBtn=dialog.querySelector('[data-toggle-select]');
+    const newBtn=dialog.querySelector('[data-new-thread]');
+    const batchBar=dialog.querySelector('.thread-batch-bar');
+    const selectAllBtn=dialog.querySelector('[data-select-all]');
+    const batchDelBtn=dialog.querySelector('[data-batch-delete]');
+
+    const getVisibleItems=()=>{
       const q=search.value.trim().toLowerCase();
       const match=text=>text?.toLowerCase().includes(q);
-      const items=st.threads.filter(t=>match(title(t)) || t.messages.some(m=>match(m.content)||m.files?.some(f=>match(f.name))))
+      return st.threads.filter(t=>match(title(t)) || t.messages.some(m=>match(m.content)||m.files?.some(f=>match(f.name))))
         .sort((a,b)=>b.updated-a.updated);
-      list.innerHTML=items.map(t=>`
-        <div class="thread-row ${t===current(st)?'selected':''}">
+    };
+
+    const syncBatchBar=(items)=>{
+      batchBar.hidden=!selectMode;
+      newBtn.hidden=selectMode;
+      toggleBtn.textContent=selectMode?'完成':'多选';
+      titleEl.textContent=selectMode?`已选 ${selectedIds.size} 项`:'会话列表';
+      const allChecked=items.length>0 && items.every(t=>selectedIds.has(t.id));
+      selectAllBtn.textContent=allChecked?'取消全选':'全选';
+      batchDelBtn.disabled=selectedIds.size===0;
+      batchDelBtn.innerHTML=`${icon(Trash2)}删除所选${selectedIds.size?` (${selectedIds.size})`:''}`;
+    };
+
+    const redraw=()=>{
+      const items=getVisibleItems();
+      const validIds=new Set(st.threads.map(t=>t.id));
+      for (const id of [...selectedIds]) if (!validIds.has(id)) selectedIds.delete(id);
+      syncBatchBar(items);
+      list.innerHTML=items.map(t=>{
+        const checked=selectedIds.has(t.id);
+        return `
+        <div class="thread-row ${!selectMode && t===current(st)?'selected':''} ${selectMode && checked?'is-checked':''}">
+          ${selectMode?`<span class="thread-check ${checked?'is-on':''}" aria-hidden="true">${checked?icon(Check):''}</span>`:''}
           <button type="button" data-thread="${esc(t.id)}">
             <strong>${esc(title(t))}</strong>
             <small>${t===current(st)?'当前 · ':''}${pending.has(t.id)?'回复中':drafts.get(t.id)?.text || drafts.get(t.id)?.files.length?'草稿':t.messages.length+' 条消息'} · ${dateStamp(t.updated)}</small>
           </button>
-          <button type="button" data-rename aria-label="重命名">${icon(Pencil)}</button>
-          <button type="button" data-delete aria-label="删除会话">${icon(Trash2)}</button>
-        </div>`).join('') || '<p class="muted-note">未找到会话</p>';
+          ${selectMode?'':`
+            <button type="button" data-rename aria-label="重命名">${icon(Pencil)}</button>
+            <button type="button" data-delete aria-label="删除会话">${icon(Trash2)}</button>
+          `}
+        </div>`;
+      }).join('') || '<p class="muted-note">未找到会话</p>';
       list.querySelectorAll('.thread-row').forEach((row,i)=>{
         const t=items[i];
+        if (selectMode) {
+          row.onclick=()=>{
+            if (selectedIds.has(t.id)) selectedIds.delete(t.id);
+            else selectedIds.add(t.id);
+            redraw();
+          };
+          return;
+        }
         row.querySelector('[data-thread]').onclick=()=>openThread(st,t);
         row.querySelector('[data-delete]').onclick=async()=>{
           if (!await confirmAction('删除这段会话？',title(t),'消息和附件将一并删除，无法恢复。')) return;
@@ -377,9 +443,32 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         };
       });
     };
+    toggleBtn.onclick=()=>{
+      selectMode=!selectMode;
+      selectedIds.clear();
+      redraw();
+    };
+    selectAllBtn.onclick=()=>{
+      const items=getVisibleItems();
+      const allChecked=items.length>0 && items.every(t=>selectedIds.has(t.id));
+      if (allChecked) items.forEach(t=>selectedIds.delete(t.id));
+      else items.forEach(t=>selectedIds.add(t.id));
+      redraw();
+    };
+    batchDelBtn.onclick=async()=>{
+      const chosen=st.threads.filter(t=>selectedIds.has(t.id));
+      if (!chosen.length) return;
+      if (!await confirmAction(`删除选中的 ${chosen.length} 段会话？`,'批量删除','所选会话的消息和附件将一并删除，无法恢复。')) return;
+      if (!removeThreads(st, chosen)) return;
+      selectedIds.clear();
+      selectMode=false;
+      showToast(`已删除 ${chosen.length} 段会话`);
+      render();
+      showThreads(getRoot(),st);
+    };
     search.oninput=redraw;
     dialog.querySelector('[data-close]').onclick=()=>dialog.close();
-    dialog.querySelector('[data-new-thread]').onclick=()=>openThread(st);
+    newBtn.onclick=()=>openThread(st);
     redraw();
     dialog.showModal();
   }
