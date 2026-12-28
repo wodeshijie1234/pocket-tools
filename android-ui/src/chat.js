@@ -785,6 +785,22 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       };
     }
     list.onclick=async e=>{
+      const toolImg=e.target.closest('.chat-tool-img');
+      if (toolImg?.src) {
+        const modal=getRoot()?.querySelector('#chat-preview');
+        if (modal) {
+          modal.innerHTML=`<header><strong>${esc(toolImg.alt || 'AI 生成图片')}</strong>
+            <button type="button" aria-label="关闭预览">${icon(X)}</button></header>`;
+          modal.querySelector('button').onclick=()=>modal.close();
+          const photo=new Image();
+          photo.src=toolImg.src;
+          photo.alt=toolImg.alt || 'AI 生成图片';
+          modal.append(photo);
+          modal.onclose=()=>modal.replaceChildren();
+          modal.showModal();
+        }
+        return;
+      }
       const copyUrlBtn=e.target.closest('[data-copy-url]');
       if (copyUrlBtn) {
         try { await navigator.clipboard.writeText(copyUrlBtn.dataset.copyUrl); showToast('已复制无水印链接'); }

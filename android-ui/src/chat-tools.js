@@ -461,6 +461,34 @@ async function runSearchCinema(keyword) {
   };
 }
 
+async function compressDataUrlForStorage(dataUrl, maxSide = 768, quality = 0.82) {
+  if (typeof document === 'undefined' || typeof Image === 'undefined' || !dataUrl || dataUrl.length < 90000) {
+    return dataUrl;
+  }
+  return new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width || maxSide;
+        const h = img.naturalHeight || img.height || maxSide;
+        const scale = Math.min(1, maxSide / Math.max(w, h));
+        const cw = Math.max(1, Math.round(w * scale));
+        const ch = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        canvas.getContext('2d').drawImage(img, 0, 0, cw, ch);
+        const out = canvas.toDataURL('image/jpeg', quality);
+        resolve(out && out.length < dataUrl.length ? out : dataUrl);
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 async function runGenerateImage(prompt, size = '1024x1024') {
   const p = String(prompt || '').trim();
   if (!p) return { ok: false, summary: '提示词为空', result: { error: 'prompt is required' } };
@@ -499,11 +527,12 @@ async function runGenerateImage(prompt, size = '1024x1024') {
       if (dl?.ok && dl.dataUrl) dataUrl = dl.dataUrl;
     }
     if (!dataUrl) return { ok: false, summary: '未获取到生成图片', result: { error: '生图接口未返回有效图片数据' } };
+    const compactDataUrl = await compressDataUrlForStorage(dataUrl, 768, 0.82);
     return {
       ok: true,
       summary: '图片已生成',
       result: { ok: true, prompt: p, resolution: size || '1024x1024', note: '图片已直接渲染在对话卡片中展示给用户' },
-      card: { kind: 'image', prompt: p, dataUrl }
+      card: { kind: 'image', prompt: p, dataUrl: compactDataUrl }
     };
   } catch {
     return { ok: false, summary: '生图响应解析失败', result: { error: 'invalid image response' } };

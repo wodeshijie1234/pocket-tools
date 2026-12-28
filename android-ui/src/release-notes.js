@@ -1,17 +1,17 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.4.3';
+export const APP_VERSION = '5.4.4';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
   {
-    version: '5.4.3',
+    version: '5.4.4',
     date: '2026-12-28',
-    title: '实测修复对话内抖音去水印、口袋影院搜片与 AI 生图工具返回值 + 工具条文字对比度',
+    title: '全量 10 大对话工具真接口逐项实测修复与防爆存加固',
     items: [
-      '真机实测修复对话工具链 3 处字段错配：修复抖音/全网去水印工具未从 medias 数组中提取无水印视频/图集直链与平台名的问题；修复口袋影院搜片工具未读取 res.items 导致始终返回空片单的问题；修复 AI 生图工具参数名（resolution）与 url_png 字段适配',
-      '修复对话气泡内工具调用状态条左侧标题文字发白看不清的对比度问题，深浅色主题下均清晰可读',
-      '完整包含 10 大对话工具链、SSE 工具名去重、Bing 搜索解析修正、二轮工具结果自动降级与口袋影院全尺寸无白边适配'
+      '全部 10 大对话工具逐项真接口实测与修复：修复抖音/全网去水印未从 medias 提取直链与平台名、口袋影院搜片未读 res.items、AI 生图参数 resolution 与 url_png 适配、Bing 移动版搜索解析错位及 SSE 重复工具名拼接',
+      '新增 AI 生图卡片自动压缩（约 50KB 清晰 JPEG），彻底避免多张生图撑爆本地存储配额导致会话无法保存，并支持点击生成图片全屏放大预览',
+      '修复工具调用进度条文字发白看不清的对比度问题，同时包含口袋影院全尺寸无白边适配'
     ]
   },
   {
