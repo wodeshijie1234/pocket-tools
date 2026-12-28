@@ -230,3 +230,14 @@ details.chat-tool-card.is-links[open] summary{margin-bottom:8px}
 .chat-process summary::before {content:'▸ '}
 .chat-process[open] summary::before {content:'▾ '}
 .chat-process pre {margin:6px 0 0;padding:8px 10px;border-radius:10px;background:#f1f5f9;border:1px solid #e2e8f0;font-size:0.72rem;line-height:1.55;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:#1e293b;font-weight:500}
+
+/* 会话列表里的定时任务入口 */
+.sched-entry {display:block;width:calc(100% - 24px);margin:8px auto 4px;padding:9px 12px;border-radius:12px;border:1px solid var(--stroke,rgba(15,23,42,.12));background:var(--paper,#fff);color:var(--text,#1e293b);font-size:0.82rem;font-weight:600;text-align:left;cursor:pointer}
+.sched-entry:hover {border-color:var(--blue,#0a84ff);color:var(--blue,#0a84ff)}
+#chat-sched-panel {padding:0 12px 8px}
+
+/* 定时任务：可点开的工具卡片 + 弹窗内列表 */
+.chat-tool-chip.is-clickable { cursor: pointer; }
+.chat-tool-chip.is-clickable:hover { opacity: .82; }
+.sched-modal-body { max-height: 58vh; overflow-y: auto; }
+.sched-tag.done { background: var(--soft, #eef2f6); color: var(--muted, #64748b); }

@@ -3,6 +3,7 @@ import {registerPlugin} from '@capacitor/core';
 import {buildRelayEndpoint} from './net-bridge.js';
 import {streamConversation, chatFailure} from './chat-stream.js';
 import {confirmAction} from './tool-dialogs.js';
+import {createScheduledTaskController} from './scheduled-task.js';
 import {canAttach, acceptDocuments, appendFiles, buildMessages, fileLabel, metadata, readFile, removeFiles, storeFiles} from './chat-files.js';
 import {CHAT_TOOL_META, CHAT_TOOL_SCHEMAS, FALLBACK_TOOL_PROMPT, executeChatTool, extractTextToolCalls} from './chat-tools.js';
 import {renderChatMarkdown} from './chat-markdown.js';
@@ -80,16 +81,24 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       };
       // 收集原生执行过程（每步思考/搜索/生成文档日志），随结果返回给「过程」折叠块。
       const traces = [];
-      let traceListener = null;
-      let statusListener = null;
-      let listener = null;
+      // 事件注册必须同步完成（Promise 包装曾在部分时序下丢事件，导致聊天卡「执行中」）。官方 v5.7.4 同步修复同款思路。
+      const addListenerSafe = (event, cb) => {
+        try {
+          const h = PhoneAgent.addListener(event, cb);
+          return h && typeof h.remove === 'function' ? h : null;
+        } catch { return null; }
+      };
+      let listenerHandle = null;
+      let statusHandle = null;
+      let traceHandle = null;
       const done = (ok, summary) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        removeHandle(listener); listener = null;
-        removeHandle(statusListener); statusListener = null;
-        removeHandle(traceListener); traceListener = null;
+        for (const h of [listenerHandle, statusHandle, traceHandle]) {
+          try { h?.remove?.(); } catch { /* ignore */ }
+        }
+        listenerHandle = statusHandle = traceHandle = null;
         resolve({ ok, summary, process: traces });
       };
       try {
@@ -103,16 +112,17 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           done(false, '已停止执行');
         };
       }
-      listener = PhoneAgent.addListener('goalResult', evt => {
+      listenerHandle = addListenerSafe('goalResult', evt => {
         done(!!evt.ok, `${String(evt.summary||'已完成')}`);
       });
       if (typeof onProgress === 'function') {
-        try {
-          statusListener = PhoneAgent.addListener('nativeStatus', evt => {
-            if (!settled && evt?.caption) onProgress(String(evt.caption));
-          });
-        } catch { /* ignore */ }
+        statusHandle = addListenerSafe('nativeStatus', evt => {
+          if (!settled && evt?.caption) onProgress(String(evt.caption));
+        });
       }
+      traceHandle = addListenerSafe('nativeTrace', evt => {
+        if (traces.length < 80) traces.push(String(evt.line || ''));
+      });
       timer = setTimeout(() => done(false, '手机助手没有返回结果（可能超时或无障碍服务被系统关闭）。'), 150000);
       const useStation = st && st.baseUrl && st.apiKey && st.activeModel;
       const goalPayload = {
@@ -240,6 +250,17 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const first=t.messages.find(m=>m.role==='user');
     return t.title || (first?.defaultPrompt ? first.files?.[0]?.name : first?.content)?.replace(/\s+/g,' ').slice(0,48) || '新会话';
   }
+  const schedCtl = createScheduledTaskController({ showToast });
+  function openSchedPanel() {
+    const modal = getRoot()?.querySelector('#chat-preview');
+    if (!modal) return;
+    modal.innerHTML = `<header><strong>定时任务</strong><button type="button" aria-label="关闭">${icon(X)}</button></header><div class="sched-modal-body"></div>`;
+    modal.querySelector('button').onclick = () => modal.close();
+    const body = modal.querySelector('.sched-modal-body');
+    schedCtl.renderScheduled(body);
+    modal.onclose = () => modal.replaceChildren();
+    modal.showModal();
+  }
   function discard(t) {
     const run=pending.get(t.id);
     pending.delete(t.id);
@@ -345,6 +366,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         </div>
       </header>
       <label class="thread-search">${icon(Search)}<input type="search" placeholder="搜索标题、消息或附件名" aria-label="搜索会话" /></label>
+      <button type="button" class="sched-entry" id="chat-sched-entry">⏰ 定时任务 · 查看 / 新建 / 编辑</button>
+      <div id="chat-sched-panel" hidden></div>
       <div class="thread-list"></div>
       <div class="thread-batch-bar" hidden>
         <button type="button" class="text-btn" data-select-all>全选</button>
@@ -460,6 +483,17 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       showThreads(getRoot(),st);
     };
     search.oninput=redraw;
+    const schedEntry=dialog.querySelector('#chat-sched-entry');
+    const schedPanel=dialog.querySelector('#chat-sched-panel');
+    if (schedEntry && schedPanel) {
+      schedEntry.onclick=()=>{
+        schedPanel.hidden=!schedPanel.hidden;
+        if (!schedPanel.hidden) {
+          schedPanel.innerHTML='';
+          schedCtl.renderScheduled(schedPanel);
+        }
+      };
+    }
     dialog.querySelector('[data-close]').onclick=()=>dialog.close();
     newBtn.onclick=()=>openThread(st);
     redraw();
@@ -531,7 +565,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const meta = CHAT_TOOL_META[log.name] || { label: log.name, icon: '⚡' };
       const stCls = log.state === 'running' ? 'is-running' : (log.ok === false ? 'is-err' : 'is-ok');
       const statusTxt = log.state === 'running' ? '执行中…' : (log.summary || (log.ok ? '已完成' : '失败'));
-      return `<div class="chat-tool-chip ${stCls}"><span>${meta.icon} <b>${esc(meta.label)}</b></span><small>${esc(statusTxt)}</small></div>`;
+      const clickable = log.name === 'schedule_task';
+      return `<div class="chat-tool-chip ${stCls}${clickable?' is-clickable':''}"${clickable?' data-open-sched="1" role="button" tabindex="0"':''}><span>${meta.icon} <b>${esc(meta.label)}</b></span><small>${esc(statusTxt)}</small></div>`;
     }).join('')}</div>`;
   }
   function renderToolCards(cards) {
@@ -800,6 +835,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       }
     }
     if (!hasChatApi) return showToast('请配置接口并选择模型',true);
+    // 把当前站点接口/模型同步给原生层：定时任务到点后原生执行要用它调模型
+    if (hasPhoneAgent()) {
+      PhoneAgent.savePlannerConfig({url: buildRelayEndpoint(st.baseUrl,'/chat/completions'), key: st.apiKey, model: st.activeModel, vision: visionLikely(st.activeModel)}).catch(()=>{});
+    }
     const position=retryId ? t.messages.findIndex(m=>m.id===retryId) : t.messages.length;
     const original=t.messages[position];
     if (retryId && (position<=(t.contextStart||0) || original?.role!=='assistant' ||
@@ -1156,6 +1195,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       };
     }
     list.onclick=async e=>{
+      const schedChip=e.target.closest('[data-open-sched]');
+      if (schedChip) { openSchedPanel(); return; }
       const toolImg=e.target.closest('.chat-tool-img');
       if (toolImg?.src) {
         const modal=getRoot()?.querySelector('#chat-preview');
