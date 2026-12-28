@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.6.6';
+export const APP_VERSION = '5.6.7';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.6.7',
+    date: '2026-12-28',
+    title: '重写「使用说明」覆盖全部核心功能',
+    items: ['重写「关于应用」中的使用说明，完整涵盖 AI 对话工具链与手机模式、语音控机与鸿蒙 5 适配、口袋影院与离线 OCR 创作工具、后台保活及数据备份。']
+  },
   {
     version: '5.6.6',
     date: '2026-12-28',
