@@ -88,6 +88,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   const drafts = new Map();
   const pending = new Map();
   let selectionMenu;
+  let autoFollow = true;
 
   // Release the composer even if a bridge call never settles. Only the owning
   // turn may render a late delta, consume a tool result or start another step.
@@ -323,6 +324,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     if (visible(st,t) && list) {
       list.querySelector('.chat-empty')?.remove();
       list.insertAdjacentHTML('beforeend',bubble(user)+bubble(replyMsg));
+      autoFollow=true;
       scrollToEnd(list);
     }
     if (visible(st,t)) {
@@ -1033,6 +1035,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           </div>
         </div>
       </div>
+      <div class="chat-scroll-wrap">
       <div class="relay-chat-scroll" id="relay-chat-scroll">
         ${t.messages.length ? t.messages.map((m,i)=>bubble(m,i>(t.contextStart||0) && t.messages[i-1].role==='user')).join('') : `
           <div class="chat-empty">
@@ -1041,6 +1044,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             <p>${ready?'输入问题，也可以添加图片或文件。':configured?'在接口配置中选择模型，或手动填写模型 ID。':'填写接口地址和 API Key，选择模型后即可发送。'}</p>
             ${ready?'':`<button type="button" class="accent-sm" id="relay-goto-cfg">${configured?'去选择模型':'配置接口'}</button>`}
           </div>`}
+      </div>
+      <button type="button" id="chat-scroll-bottom" class="chat-scroll-bottom" aria-label="回到底部" title="回到底部" hidden>${icon(ChevronDown)}</button>
       </div>
       <div class="chat-sel-bar" id="chat-sel-bar" role="group" aria-label="选中文本操作" hidden>
         <button type="button" id="chat-sel-ask">${icon(MessageSquarePlus)}追问</button>
@@ -1112,6 +1117,13 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   }
   function scrollToEnd(list) {
     if (list) list.scrollTop=list.scrollHeight;
+    updateScrollCue(list);
+  }
+  // 不在底部时在底部中央显示小下箭头；点击直达底部并恢复自动跟随。
+  function updateScrollCue(list) {
+    const cue=list?.parentElement?.querySelector('#chat-scroll-bottom');
+    if (!cue) return;
+    cue.hidden=(list.scrollHeight-list.scrollTop-list.clientHeight)<=48;
   }
   function updateReply(root,m) {
     const list=root.querySelector('#relay-chat-scroll');
@@ -1119,7 +1131,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       list?.querySelector('[data-msg-id="'+CSS.escape(m.id)+'"]');
     if (!el) return;
     if (selectionMenu?.deferRender(el,()=>updateReply(root,m))) return;
-    const follow=window.getSelection()?.isCollapsed && el===list.lastElementChild && list.scrollHeight-list.scrollTop-list.clientHeight<64;
+    // 自动跟随只看用户是否停留在底部（由滚动事件维护）：用户上滑查看即锁定，不再抢滚动位置。
+    const follow=autoFollow && window.getSelection()?.isCollapsed && el===list.lastElementChild;
     if (m.streaming) {
       const runningTool = Array.isArray(m.toolLogs) && m.toolLogs.find(l => l.state === 'running');
       const placeholder = runningTool
@@ -1170,8 +1183,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const send=root.querySelector('#relay-send-btn');
     const phoneReady = isChatToolsEnabled() && hasPhoneAgent() && (d.text.trim() || d.quote) && !d.files.length;
     send.disabled=busy || !(phoneReady || (st.apiKey && st.baseUrl && st.activeModel)) || (!d.text.trim() && !d.files.length && !d.quote);
-    send.hidden=!!run;
-    root.querySelector('#relay-stop-btn').hidden=!run;
+    // 流式输出期间输入框有内容时，把「停止」换成「发送」：发送即纠偏（停掉当前输出、保留已生成的部分，再把纠正内容发出去）
+    const correcting=!!(run && !run.phone && !busy && d.text.trim());
+    send.hidden=!!run && !correcting;
+    root.querySelector('#relay-stop-btn').hidden=!run || correcting;
     root.querySelector('#relay-chat-input').readOnly=!!(run && !run.task);
     for (const el of root.querySelectorAll('#chat-add,[data-remove-file]')) el.disabled=busy;
     const note=root.querySelector('.chat-note');
@@ -1195,6 +1210,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
 
   async function send(st,t,retryId='',onQueued=null) {
     const d=draft(t);
+    // 纠偏：助手流式输出中输入了新内容并点发送 —— 先停掉当前输出（保留已生成的部分作为「已停止」消息），再把纠正内容作为新消息发出去。
+    const live=pending.get(t.id);
+    if (!retryId && live && !live.phone && live.task && d.text.trim() && !d.loading) live.cancel();
     if (pending.has(t.id) || d.loading || (!retryId && !d.text.trim() && !d.files.length && !d.quote)) return;
     const rawQuote = !retryId && d.quote ? String(d.quote).trim() : '';
     const composedText = rawQuote
@@ -1279,6 +1297,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           input.value='';
           input.style.height='';
           tray(root,st,t);
+          autoFollow=true;
           scrollToEnd(list);
         }
       }
@@ -1838,7 +1857,47 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     bindFiles(list,t.messages.flatMap(m=>m.files || []));
     tray(root,st,t);
     if (input.value) input.oninput();
+    // 用户滑动查阅为最高优先级：滚离底部即停止自动跟随；滚回底部（或点下箭头）才恢复。
+    list.onscroll=()=>{
+      autoFollow=(list.scrollHeight-list.scrollTop-list.clientHeight)<=24;
+      updateScrollCue(list);
+    };
+    const cue=$('#chat-scroll-bottom');
+    if (cue) cue.onclick=()=>{autoFollow=true;scrollToEnd(list);};
+    autoFollow=true;
     scrollToEnd(list);
+    // 切回这个会话时如果助手还在输出，把当前已收到的内容补渲染出来。
+    const live=pending.get(t.id);
+    if (live) {
+      updateReply(root,live.reply);
+      controls(root,st,t);
+      updateScrollCue(list);
+    }
+  }
+  // 从后台回到前台 / 切回对话页：补一次当前流式回复的渲染（后台期间 rAF 可能被系统挂起）。
+  function refreshPending(){
+    if (typeof document!=='undefined' && document.hidden) return;
+    try {
+      const st=station();
+      if (!st || !Array.isArray(st.threads)) return;
+      const root=getRoot();
+      if (!root || state.subTab!=='chat' || station()!==st) return;
+      const t=current(st);
+      if (!t || !pending.has(t.id)) return;
+      const list=root.querySelector('#relay-chat-scroll');
+      if (!list) return;
+      updateReply(root,pending.get(t.id).reply);
+      controls(root,st,t);
+      updateScrollCue(list);
+    } catch { /* ignore */ }
+  }
+  if (typeof window!=='undefined') {
+    window.__pocketChatRefreshPending=refreshPending;
+    if (!window.__pocketChatResumeBound) {
+      window.__pocketChatResumeBound=true;
+      window.addEventListener('frame-resume',()=>{try{window.__pocketChatRefreshPending?.();}catch{}});
+      document.addEventListener('visibilitychange',()=>{if(!document.hidden){try{window.__pocketChatRefreshPending?.();}catch{}}});
+    }
   }
   return {html,bind,resetStation,back};
 }

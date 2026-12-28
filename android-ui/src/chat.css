@@ -325,3 +325,14 @@ dialog.html-fullscreen-modal::backdrop{background:rgba(15,23,42,.5)}
 .thread-tabs [role=tab] span{font-weight:500;opacity:.7;font-size:12px}
 .chat-user-quote{margin:0 0 6px;padding:6px 9px;border-radius:8px;background:rgba(15,23,42,.06);border-left:3px solid #2f6b56;font-size:12px;line-height:1.5;color:#334155;white-space:pre-wrap}
 .chat-bubble.is-user .md-link{color:#1f5e47;text-decoration:underline;word-break:break-all}
+
+/* 聊天滚动区：外层占位容器 + 底部中央「回到底部」小下箭头 */
+.chat-scroll-wrap{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
+.chat-scroll-bottom{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);z-index:6;width:34px;height:34px;border-radius:50%;border:1px solid var(--stroke,rgba(15,23,42,.12));background:var(--paper,#fff);color:var(--text-2);display:flex;align-items:center;justify-content:center;box-shadow:0 3px 10px rgba(15,23,42,.16);cursor:pointer;padding:0}
+.chat-scroll-bottom[hidden]{display:none}
+.chat-scroll-bottom svg{width:18px;height:18px}
+
+/* 推理内容 / 执行过程：展开后标题吸顶，滚动到任意进度都能单击标题收起 */
+details.chat-reasoning[open] > summary,
+details.chat-process[open] > summary{position:sticky;top:0;z-index:4;display:block;background:var(--bg,#fff);padding:3px 0}
+details.chat-reasoning[open]{padding-bottom:2px}

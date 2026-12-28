@@ -99,6 +99,18 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     private float pillScale = 1.00f;
     private volatile Rect overlayScreenRect = new Rect();
     private volatile String currentOverlayMode = "running";
+
+    /** 当前胶囊显示的标题文本（「收起」成彩球后再点开时用于原样恢复）。 */
+    public String currentOverlayText() {
+        try {
+            return overlayLabel == null ? null : String.valueOf(overlayLabel.getText());
+        } catch (Throwable ignored) { return null; }
+    }
+
+    /** 当前胶囊的模式（running/done/ask/listening/…），用于收起后恢复。 */
+    public String currentOverlayModeName() {
+        return currentOverlayMode;
+    }
     private volatile long lastDotPulseMs = 0L;
     private volatile long lastUiEventMs = 0L;
     private volatile long lastWindowStateMs = 0L;
@@ -1012,7 +1024,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     // 隐藏操作 pill -> status-bar chip: keeps the agent running in the background,
                     // tap the chip's 显示操作 action to bring the pill back at any time.
                     TextView hideBtn = new TextView(this);
-                    hideBtn.setText("隐藏");
+                    hideBtn.setText("收起");
                     hideBtn.setSingleLine(true);
                     hideBtn.setTextColor(0xFFCBD5E1);
                     hideBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
@@ -1227,7 +1239,8 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 if (overlayResumeBtn != null) overlayResumeBtn.setVisibility(isDoneMode ? View.VISIBLE : View.GONE);
                 if (overlayVoiceBtn != null) overlayVoiceBtn.setVisibility((isAskMode || "media".equals(safeMode)) ? View.VISIBLE : View.GONE);
                 if (overlayBackAppBtn != null) overlayBackAppBtn.setVisibility((isDoneMode || isAskMode) ? View.VISIBLE : View.GONE);
-                if (overlayHideBtn != null) overlayHideBtn.setVisibility((isDoneMode || isAskMode) ? View.GONE : View.VISIBLE);
+                // 「收起」在所有模式（含完成/反问）都显示：收起成小彩球，点彩球原样恢复胶囊
+                if (overlayHideBtn != null) overlayHideBtn.setVisibility(View.VISIBLE);
                 if (overlayDot != null) {
                     int dotColor = 0xFF38BDF8;
                     if (isSpeakingMode) dotColor = 0xFF10B981;

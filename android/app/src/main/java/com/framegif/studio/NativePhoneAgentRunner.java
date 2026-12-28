@@ -189,6 +189,8 @@ public class NativePhoneAgentRunner {
     private volatile String lastQuestion = "";
     private volatile boolean oneShot = false;
     private volatile boolean skipFgsStart = false;  // 定时任务由无障碍服务轮询执行，不要拉起 mic 型 FGS（Android 14+ 后台会崩）
+    // 静默后台（聊天入口 oneShot）：全程不显示任何悬浮 UI（胶囊/彩球），结束后只发一条结果通知，不把本应用拉到前台。
+    private volatile boolean silentBackground = false;
     // true = 任务来自聊天入口（文字触发）：全程不碰麦克风；需要用户补充时悬浮条显示「语音」按钮。
     private volatile boolean chatSource = false;
     // quiet=true: floating pill hidden, progress mirrored into the status-bar chip.
@@ -299,6 +301,16 @@ public class NativePhoneAgentRunner {
             return;
         }
         if (quietMode == q) return;
+        // 点「收起」/隐藏前记下当前胶囊的标题与模式：点彩球再展开时原样恢复，不会变成别的状态。
+        if (q) {
+            PhoneAgentAccessibilityService cur = PhoneAgentAccessibilityService.getInstance();
+            if (cur != null) {
+                String cap = cur.currentOverlayText();
+                String m = cur.currentOverlayModeName();
+                if (cap != null && !cap.trim().isEmpty()) lastQuietCaption = cap;
+                if (m != null && !m.isEmpty()) lastQuietState = m;
+            }
+        }
         quietMode = q;
         PhoneAgentAccessibilityService.quietOverlay = q;
         PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
@@ -331,6 +343,7 @@ public class NativePhoneAgentRunner {
         oneShot = true;
         chatSource = true;
         quietMode = true;
+        silentBackground = true;
         PhoneAgentAccessibilityService.quietOverlay = true;
         runGoalInternal(rawGoal, request, document);
     }
@@ -360,23 +373,18 @@ public class NativePhoneAgentRunner {
         }
         if (oneShot) {
             oneShot = false;
-            // 终止后保留悬浮条（不自动收场），用户有完整感知；不自动开麦。
-            quietMode = false;
-            PhoneAgentAccessibilityService.quietOverlay = false;
+            // 真后台 · 静默执行不打扰：不弹悬浮胶囊、不显示彩球、不把本应用拉到前台，只留一条结果通知；
+            // 用户点通知才进 App 看完整结果（目标 App 的打开与操作由助手照常执行，不受影响）。
             String s = summary == null || summary.trim().isEmpty() ? "已完成" : summary.trim();
-            String doneText = isQuestion ? s : (ok ? "✓ " : "⚠ ") + s;
-            VoiceAgentForegroundService.updateStatus(appCtx, doneText);
+            String title = isQuestion ? "手机助手需要你确认" : (ok ? "手机助手已完成" : "手机助手未完成");
             PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
             if (svc != null) {
-                // 后台彩球动态消失（完成/终止），同时恢复悬浮条让用户有完整感知
-                svc.hideMiniDotAnimated();
-                String mode = (isQuestion && chatSource) ? "ask" : "done";
-                String hint = isQuestion
-                        ? "点「语音」说出回答，任务将自动继续 · 「返回APP」可打字"
-                        : (chatSource ? "「继续」回到待命 · 「返回APP」查看详情" : "「继续」恢复语音 · 「返回APP」查看详情");
-                svc.showOverlay(doneText, hint, mode);
+                svc.hideOverlay();
+                svc.hideMiniDot();
             }
-            notifyStatus(doneText, (isQuestion && chatSource) ? "ask" : "done");
+            VoiceAgentForegroundService.notifyResult(appCtx, title, s);
+            listener.onStatus(s, isQuestion ? "ask" : "done");
+            stopSession("chat_done");
             return;
         }
     }
@@ -586,6 +594,7 @@ public class NativePhoneAgentRunner {
         oneShot = false;
         chatSource = false;
         quietMode = false;
+        silentBackground = false;
         wakeStandbyMode = false;
         wakeAwake = false;
         boolean scheduled = skipFgsStart;
@@ -1214,12 +1223,8 @@ public class NativePhoneAgentRunner {
                     trace("✅ 完成(读" + (capMs + "ms") + "/思" + llmMs + "ms)：" + summary);
                     boolean returnForSummary = isFinish && !fileOpened && !skipFgsStart && shouldReturnToAppForSummary(goal, summary, curPkg);
                     if (oneShot) {
+                        // 真后台：完成也不把 App 拉到前台，结果只走通知（fireGoalResult 内统一处理）。
                         fireGoalResult(summary, true, !isFinish);
-                        if (returnForSummary) {
-                            svc.hideOverlay();
-                            svc.hideMiniDot();
-                            bringAppToForegroundForChat();
-                        }
                         return;
                     }
                     if (isFinish) {
@@ -2716,7 +2721,7 @@ public class NativePhoneAgentRunner {
             lastQuietCaption = caption;
             lastQuietState = state;
             PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
-            if (svc != null) svc.showMiniDot(state); // keep the dot color in sync
+            if (svc != null && !silentBackground) svc.showMiniDot(state); // keep the dot color in sync（静默后台不显示彩球）
             if ("confirm".equals(state)) VoiceAgentForegroundService.showConfirm(appCtx, caption);
             else VoiceAgentForegroundService.updateStatus(appCtx, caption);
         }
