@@ -1,0 +1,124 @@
+/* Text uses a 15px base unit. Keep controls and the 3-second poster at their original size. */
+html[data-font=small]{font-size:14px}
+html[data-font=normal]{font-size:15px}
+html[data-font=large]{font-size:16.5px}
+html[data-font=larger]{font-size:18px}
+:root[data-theme=lake] {
+  --bg:#f1f5f8;--paper:#fcfdff;--sage:#e0edf5;--stroke:#dce5ed;--stroke-2:#cbd9e5;
+  --text:#203340;--text-2:#526678;--text-3:#607781;--accent:#335f7a;--accent-lo:#294e68;
+  --raise:#e7eff6;--raise-2:#d8e4ed;--blue:#335f7a;--blue-soft:#dceaf7;--site-soft:#deeee9;--apricot-soft:#f0e9d7;
+}
+:root[data-theme=honey] {
+  --bg:#f9f5ed;--paper:#fffdf8;--sage:#f7ead2;--stroke:#ebe1d0;--stroke-2:#ddceb8;
+  --text:#3e3429;--text-2:#746251;--text-3:#816b54;--accent:#875923;--accent-lo:#6e461c;
+  --raise:#f5eadb;--raise-2:#eddfc8;--blue-soft:#e8eaf1;--site-soft:#e8eee0;--apricot-soft:#f6e3bd;
+}
+:root[data-mode=dark] {
+  color-scheme:dark;
+  --bg:#151c1a;--paper:#202a27;--surface:var(--paper);--text:#edf4ef;--text-2:#b3c2bc;--text-3:#a1b3ac;
+  --raise:#2c3834;--raise-2:#35453e;--stroke:#33413d;--stroke-2:#44534d;--sage:#2b4137;
+  --accent:#abd6bc;--accent-lo:#c4e8d0;--accent-hi:#324e41;--on-accent:#12201b;--champagne:#ecc383;
+  --blue:#b2ceec;--blue-soft:#26394a;--site:#aad9b4;--site-soft:#263c31;--apricot:#f0c68a;--apricot-soft:#463928;
+  --violet:#cbb9ec;--violet-soft:#382f48;--teal:#98d5be;--teal-soft:#243e38;--rose:#ecb6ad;--rose-soft:#48312f;
+  --ochre:#e4c088;--ochre-soft:#423724;--danger:#ffa496;--iris:#cbb9ec;--emerald:#84d8af;--sand:#52452b;
+}
+:root[data-mode=dark][data-theme=lake]{--bg:#121b24;--paper:#1d2a37;--stroke:#314355;--sage:#273f54;--accent:#a7d3f5;--accent-lo:#c1e3fa;--raise:#283b4b}
+:root[data-mode=dark][data-theme=honey]{--bg:#201c17;--paper:#2d2721;--stroke:#443b30;--sage:#4c3b28;--accent:#f2ca8b;--accent-lo:#f8d9a8;--raise:#443a30}
+html[data-mode=dark] #tool-stage {color-scheme:dark}
+html[data-mode=dark] #app{--healthy:#95d4aa;--delayed:#efc281;--critical:#ff9e91}
+html[data-mode=dark] #tool-stage[data-name],html[data-mode=dark] #app :is(#editor-reveal,#tasks,#library,.tabs,dialog){--raise:var(--sage);--accent-lo:var(--accent)}
+html[data-theme] #tool-stage:is([data-name=relay],[data-name=monitor]){--accent:inherit;--accent-lo:inherit}
+html[data-mode=dark] #monitor-scope-nav {background:var(--raise)}
+html[data-mode=dark] .relay-empty-card{background:var(--paper)}
+html[data-mode=dark] #tool-content :is(input,textarea)::placeholder{color:var(--text-3)}
+html[data-mode=dark] :is(.station-editor,.station-editor+.tool-card,[data-schedule=http]){--raise:var(--soft)}
+html[data-mode=dark] #tool-content :is(.station-item [data-edit-station],.station-name small){background:var(--violet-soft)}
+html[data-mode=dark] .chat-file{background:var(--blue-soft)}
+html[data-mode=dark] :is(.latency-meter,.countdown-track){background:var(--stroke-2)}
+html[data-mode=dark] .score-step-btns button:not(.pos){background:var(--rose-soft);color:var(--rose)}
+html[data-mode=dark] :is(.ok-txt,.state-ok .latest-latency){color:var(--healthy)}
+html[data-mode=dark] :is(.warn-txt,.state-warn .latest-latency){color:var(--delayed)}
+html[data-mode=dark] :is(.err-txt,.state-err .latest-latency){color:var(--critical)}
+html[data-mode=dark] #app :is(#editor-reveal,#library,#tasks,.tabs,dialog) {--accent-grad:var(--apricot)}
+html[data-mode=dark] .action-dialog [data-accept]{background:var(--danger)}
+html[data-mode=dark] .backup-dialog input {color:var(--text)}
+html[data-mode=dark] :is(.home-icon,.home-tool-symbol,.directory-group .chengkong-symbol,.theme-card){background:#ffffff12}
+html[data-mode=dark] :is(.home-empty,.directory-group .chengkong-row[data-q-tool],.preview-meta,.service-card .ubar.empty,#selection-bar,#app .tabs){background:var(--paper)}
+html[data-mode=dark] .directory-group .chengkong-symbol {background:var(--raise)}
+html[data-mode=dark] :is(.directory-group .chengkong-row[data-q-tool=days],.directory-group .chengkong-row[data-q-tool=score]){background:var(--raise)}
+html[data-mode=dark] :is(.tone-emerald,.tone-coral){--tone:var(--text)}
+html[data-mode=dark] :is(.tool-dialog [data-accept],.chat-role>svg,#tool-content .send-btn,#tool-content .accent-sm,.accent-button){color:var(--on-accent)}
+html[data-mode=dark] .action-dock,html[data-mode=dark] .action-dock:before{background:var(--bg)}
+html[data-mode=dark] .tool-dialog .dialog-icon{background:var(--rose-soft)}
+html[data-mode=dark] :is(input,textarea)::placeholder {color:var(--text-3)}
+html[data-mode=dark] .service-card .ubar.empty {background:var(--stroke-2)}
+html[data-mode=dark] #tool-content .relay-pane .chat-bubble.is-user {background:var(--sage)}
+html[data-mode=dark] #tool-stage .monitor-settings summary{color:var(--text)}
+.sys-pane{gap:20px;padding:2px 0 14px}
+.sys-pane .sys-section{display:grid;gap:8px;min-width:0}
+#tool-content .sys-pane h3.chengkong-section {margin:0 0 1px 4px;font-size:0.8rem;font-weight:600;letter-spacing:.4px;color:var(--text-2)}
+.sys-pane .chengkong-group{border-radius:19px;min-width:0}
+.sys-item{display:flex;align-items:center;justify-content:flex-start;text-align:left;min-height:58px;width:100%;gap:10px;padding:13px 0;border-bottom:1px solid var(--stroke);color:var(--text)}
+.sys-item:last-child,.sys-option:last-child,.sys-section details:last-child{border-bottom:0}
+.sys-label{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0;flex:1}
+.sys-label strong,.sys-option>strong,.sys-section summary{font-size:0.93333rem;line-height:1.5;font-weight:600}
+.sys-label small,.sys-value,.sys-note,.sys-section details p,.sys-copy p,.backup-dialog p,.sys-result{font-size:0.8rem;color:var(--text-2);line-height:1.65;font-weight:400}
+.sys-label small {font-size:0.76667rem;line-height:1.5}
+.sys-value{max-width:54%;overflow-wrap:anywhere;text-align:right}
+.sys-value:empty {display:none}
+.sys-item>svg,.sys-section details svg{width:15px;height:15px;color:var(--text-3);flex:none}
+.sys-note{margin:1px 5px 0}
+.sys-copy{display:grid;gap:10px;padding:16px 0}
+.sys-pane .chengkong-symbol {width:33px;height:33px;border-radius:11px}
+.sys-pane .chengkong-symbol svg{width:18px;height:18px}
+.sys-settings .sys-item {min-height:71px;gap:12px}
+.sys-settings .chengkong-symbol{width:36px;height:36px;border-radius:12px}
+.sys-settings .chengkong-symbol svg{width:20px;height:20px}
+.sys-settings .sys-label strong{font-size:1rem}
+.sys-settings{gap:18px}
+.sys-toggle{position:relative;display:block;border-radius:30px;width:43px;height:25px;flex:none;background:var(--stroke-2);transition:background .18s}
+.sys-toggle:after{content:"";position:absolute;top:3px;left:3px;width:19px;height:19px;border-radius:50%;background:white;box-shadow:0 1px 4px #152b2430;transition:transform .18s}
+[aria-checked=true] .sys-toggle{background:var(--accent)}
+[aria-checked=true] .sys-toggle:after{transform:translateX(18px);background:var(--on-accent)}
+.sys-item:disabled .sys-toggle{opacity:.55}
+.sys-option{padding:16px 0;border-bottom:1px solid var(--stroke)}
+.sys-pick,.theme-options{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:4px;margin-top:10px}
+.sys-pick{padding:4px;border-radius:14px;background:var(--raise)}
+.sys-pick button,.theme-options button{font-size:0.8rem;line-height:1.5;min-height:38px;min-width:0;border-radius:11px;color:var(--text-2);justify-content:center}
+.sys-pick button[aria-pressed=true]{color:var(--accent);background:var(--paper);font-weight:600;box-shadow:0 1px 4px #102d2012}
+.theme-options{padding:15px 0;gap:9px;margin:0}
+.theme-options button{display:grid;gap:9px;justify-items:center;justify-content:stretch;padding:5px 5px 8px;border:1px solid var(--stroke)}
+.theme-options button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);font-weight:650;background:var(--bg)}
+.theme-options button>span:last-child{display:flex;align-items:center;gap:4px}
+.theme-options button svg{width:14px;height:14px}
+.theme-card{display:flex;width:100%;height:62px;overflow:hidden;border-radius:7px}
+.theme-card i{flex:1;background:#416358}.theme-card i:nth-child(2){background:#bbd2c0}.theme-card i:last-child{background:#eee3c8}
+[data-value=lake] .theme-card i{background:#456c8e}[data-value=lake] .theme-card i:nth-child(2){background:#97bdd5}[data-value=lake] .theme-card i:last-child{background:#e0ebf2}
+[data-value=honey] .theme-card i{background:#915832}[data-value=honey] .theme-card i:nth-child(2){background:#e4b775}[data-value=honey] .theme-card i:last-child{background:#fae9cb}
+.sys-sample,.sys-result{padding:19px;border-radius:18px;background:var(--sage);color:var(--accent)}
+.sys-sample strong{font-size:1.13333rem}.sys-sample p{font-size:0.93333rem;line-height:1.7;margin-top:5px}
+.sys-about .chengkong-profile{padding:10px 5px 2px}
+.sys-section details{border-bottom:1px solid var(--stroke)}
+.sys-section summary{display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:16px 0;list-style:none}
+.sys-section summary::-webkit-details-marker{display:none}
+.sys-section details[open] svg{transform:rotate(90deg)}
+.sys-section details p{padding-bottom:16px;line-height:1.85}
+.sys-storage .storage-clear{align-self:center}
+.backup-dialog p{margin:10px 0}
+.backup-dialog input{width:100%;font-size:1rem;border:1px solid var(--stroke);padding:12px;border-radius:12px;margin:5px 0}
+.backup-dialog small{color:var(--danger);font-size:0.8rem}
+@media(max-width:360px){
+  .sys-pane .chengkong-group{padding-inline:12px}.sys-settings .sys-item{gap:9px}
+  .sys-pane .chengkong-symbol{width:30px;height:30px}.sys-item{gap:7px}
+  .sys-settings .sys-label small{font-size:0.73333rem}.sys-pick{gap:1px}.sys-pick button{padding-inline:2px}
+}
+html:is([data-font=large],[data-font=larger]) .home-tool-copy{flex-wrap:wrap;gap:3px}
+html:is([data-font=large],[data-font=larger]) .home-tool-copy small{text-align:left}
+html[data-font=larger] .home-monitor-stack .monitor-tile{padding-inline:12px;gap:8px}
+html[data-font=larger] .home-monitor-stack .monitor-info strong{white-space:normal}
+html[data-font=larger] .home-latest b{font-size:17px}
+@media(max-width:359px){
+  html[data-font=larger] .home-monitor-stack .home-row-chevron{display:none}
+  html[data-font=larger] .home-monitor-stack .monitor-info strong{font-size:12px}
+  html[data-font=larger] .home-latest b{font-size:15px}
+}

@@ -1,0 +1,486 @@
+/* ==========================================================================
+   Pocket Cinema v5.2 — Warm Light Chengkong Editorial Cinema Theme
+   ========================================================================== */
+
+#tool-stage[data-name=cinema] {
+  background:var(--bg);
+  color:var(--text);
+  --cin-accent:var(--accent,#405a4f);
+  --cin-accent-soft:var(--sage,#e9efe5);
+  --cin-rose:#d9485f;
+  --cin-rose-soft:#fcebef;
+  --cin-gold:#b7791f;
+  --cin-gold-soft:#fdf3dc;
+}
+#tool-stage[data-name=cinema] > .tool-heading {display:none!important}
+#tool-stage[data-name=cinema] > #tool-content {
+  max-width:680px;
+  padding:0 0 calc(20px + var(--bottom));
+}
+
+/* Hide bottom tab bar completely in Theater Player AND Fullscreen so zero tabs ever leak! */
+body.cinema-theater-open #pocket-nav,
+body.cinema-fullscreen #pocket-nav {display:none!important}
+body.cinema-theater-open #tool-stage[data-name=cinema] {bottom:0!important;z-index:20!important}
+body.cinema-fullscreen #tool-stage[data-name=cinema] {
+  inset:0!important;bottom:0!important;z-index:260!important;background:#000!important;
+}
+body.cinema-fullscreen #tool-stage[data-name=cinema] > #tool-content {
+  max-width:none!important;padding:0!important;overflow:hidden!important;background:#000!important;
+}
+
+/* Crisp Vector Icons */
+.cin-ico {width:16px;height:16px;display:block;flex:none;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.cin-ico.sm {width:14px;height:14px}
+.cin-ico.lg {width:20px;height:20px}
+.cin-ico.fill {fill:currentColor;stroke:none}
+
+/* ==========================================================================
+   Browse Shell (Soft Frosted Paper Header + Underline Editorial Tabs)
+   ========================================================================== */
+.cin-pane {display:flex;flex-direction:column;gap:16px;padding-bottom:14px;min-height:100%}
+.cin-sticky-head {
+  position:sticky;top:0;z-index:25;
+  padding:calc(var(--top) + 8px) 15px 9px;
+  background:color-mix(in srgb,var(--bg,#f6f7f1) 90%,transparent);
+  -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);
+  border-bottom:1px solid var(--stroke);
+  display:flex;flex-direction:column;gap:9px;
+}
+.cin-topbar {display:flex;align-items:center;gap:8px}
+.cin-back-circle,.cin-cfg-btn {
+  width:38px;height:38px;border-radius:13px;border:1px solid var(--stroke);
+  background:var(--paper);color:var(--accent);box-shadow:var(--card-shadow);
+  display:grid;place-items:center;flex:none;cursor:pointer;padding:0;
+}
+.cin-back-circle:active,.cin-cfg-btn:active {background:var(--sage)}
+.cin-search-form {
+  flex:1;min-width:0;display:flex;align-items:center;gap:6px;
+  background:var(--paper);border:1px solid var(--stroke-2);
+  border-radius:13px;padding:0 5px 0 11px;height:38px;
+  box-shadow:var(--card-shadow);
+}
+.cin-search-form:focus-within {border-color:var(--accent)}
+.cin-search-form > .cin-ico {color:var(--text-3)}
+#tool-content .cin-search-form input {
+  flex:1;min-width:0;border:0!important;background:transparent!important;color:var(--text)!important;
+  padding:0 2px!important;font-size:0.84rem;box-shadow:none!important;min-height:34px;outline:none;
+}
+#tool-content .cin-search-form input::placeholder {color:var(--text-3)}
+.cin-search-clear {
+  width:22px;height:22px;border-radius:50%;border:0;background:var(--raise);
+  color:var(--text-2);display:grid;place-items:center;flex:none;cursor:pointer;padding:0;
+}
+.cin-search-go {
+  height:28px;padding:0 12px;border-radius:9px;border:0;
+  background:var(--accent);color:#fff;font-size:0.74rem;font-weight:650;flex:none;cursor:pointer;
+}
+
+/* Editorial Underline Nav Tabs */
+.cin-mode-tabs {display:flex;align-items:center;gap:4px;overflow-x:auto;scrollbar-width:none}
+.cin-mode-tabs::-webkit-scrollbar {display:none}
+.cin-mode-tabs button {
+  position:relative;flex:1;min-width:0;height:32px;border:0;background:transparent;
+  color:var(--text-2);font-size:0.82rem;font-weight:600;cursor:pointer;
+  padding:0 6px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;
+  transition:color .16s;
+}
+.cin-mode-tabs button.active {color:var(--accent);font-weight:750}
+.cin-mode-tabs button.active::after {
+  content:"";position:absolute;left:22%;right:22%;bottom:0;height:2.5px;border-radius:99px;
+  background:var(--accent);
+}
+.cin-body {display:flex;flex-direction:column;gap:18px;padding:0 15px}
+
+/* ==========================================================================
+   Hero Showcase Carousel (Soft Elevated Light Card Frame)
+   ========================================================================== */
+.cin-hero {
+  position:relative;border-radius:20px;overflow:hidden;background:#e4e8e0;
+  aspect-ratio:16/10;border:1px solid var(--stroke);
+  box-shadow:0 12px 30px rgba(38,53,46,.12);
+}
+.cin-hero-slide {
+  position:absolute;inset:0;width:100%;height:100%;border:0;padding:0;background:transparent;
+  cursor:pointer;text-align:left;opacity:0;pointer-events:none;transition:opacity .42s ease;
+}
+.cin-hero-slide.active {opacity:1;pointer-events:auto}
+.cin-hero-slide img {width:100%;height:100%;object-fit:cover;display:block}
+.cin-hero-scrim {
+  position:absolute;inset:0;
+  background:linear-gradient(180deg,rgba(15,23,20,.04) 0%,rgba(15,23,20,.18) 44%,rgba(15,23,20,.88) 100%);
+  display:flex;flex-direction:column;justify-content:flex-end;padding:15px 15px 30px;gap:7px;
+}
+.cin-hero-kicker {
+  align-self:flex-start;display:inline-flex;align-items:center;gap:4px;
+  padding:3px 9px;border-radius:999px;background:rgba(255,255,255,.2);
+  border:1px solid rgba(255,255,255,.35);color:#fff;font-size:0.66rem;font-weight:650;
+  backdrop-filter:blur(8px);
+}
+.cin-hero-scrim strong {
+  color:#fff;font-size:1.02rem;font-weight:700;line-height:1.35;
+  text-shadow:0 2px 10px rgba(0,0,0,.55);
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+.cin-hero-cta {
+  display:inline-flex;align-items:center;gap:6px;align-self:flex-start;
+  padding:6px 14px;border-radius:999px;background:#fffefa;color:#26352e;
+  font-size:0.74rem;font-weight:750;box-shadow:0 4px 14px rgba(0,0,0,.22);margin-top:2px;
+}
+.cin-hero-dots {position:absolute;right:14px;bottom:12px;display:flex;gap:5px;z-index:3}
+.cin-hero-dots button {
+  width:14px;height:3.5px;border-radius:99px;border:0;padding:0;
+  background:rgba(255,255,255,.42);cursor:pointer;transition:all .2s;
+}
+.cin-hero-dots button.active {width:24px;background:#fff}
+
+/* Section Headers */
+.cin-sec-head {display:flex;align-items:center;justify-content:space-between;gap:8px}
+.cin-sec-head h3 {margin:0;font-size:0.96rem;font-weight:700;color:var(--text);display:flex;align-items:center;gap:7px}
+.cin-sec-head h3::before {content:"";width:3.5px;height:14px;border-radius:99px;background:var(--accent)}
+.cin-sec-more {
+  border:0;background:transparent;color:var(--accent);font-size:0.75rem;font-weight:600;
+  cursor:pointer;padding:4px 2px;display:inline-flex;align-items:center;gap:2px;
+}
+
+/* Continue Watching Ribbon */
+.cin-continue-strip {display:flex;gap:10px;overflow-x:auto;padding:2px 0 4px;scrollbar-width:none}
+.cin-continue-strip::-webkit-scrollbar {display:none}
+.cin-cont-card {
+  flex:0 0 160px;border:1px solid var(--stroke);border-radius:15px;overflow:hidden;
+  background:var(--paper);padding:0;text-align:left;cursor:pointer;
+  display:flex;flex-direction:column;box-shadow:var(--card-shadow);
+}
+.cin-cont-thumb {position:relative;aspect-ratio:16/9;background:var(--raise);overflow:hidden}
+.cin-cont-thumb img {width:100%;height:100%;object-fit:cover;display:block}
+.cin-cont-play {
+  position:absolute;right:7px;bottom:8px;width:25px;height:25px;border-radius:50%;
+  background:rgba(38,53,46,.86);color:#fff;display:grid;place-items:center;
+}
+.cin-cont-prog {position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.35)}
+.cin-cont-prog i {display:block;height:100%;background:var(--accent)}
+.cin-cont-info {padding:8px 10px;display:flex;flex-direction:column;gap:2px}
+.cin-cont-info strong {font-size:0.78rem;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cin-cont-info small {font-size:0.66rem;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* Poster Grids & Shelves */
+.cin-shelf {display:flex;flex-direction:column;gap:9px}
+.cin-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 10px}
+.cin-hstrip {display:flex;gap:10px;overflow-x:auto;padding:2px 0 4px;scrollbar-width:none}
+.cin-hstrip::-webkit-scrollbar {display:none}
+.cin-hstrip .cin-card {flex:0 0 110px}
+.cin-card {border:0;padding:0;background:transparent;text-align:left;cursor:pointer;display:flex;flex-direction:column;gap:6px;min-width:0}
+.cin-poster {
+  position:relative;width:100%;aspect-ratio:2/3;border-radius:14px;overflow:hidden;
+  background:linear-gradient(150deg,#e7ebe3,#dadfd5);
+  border:1px solid var(--stroke);
+  box-shadow:0 5px 14px rgba(38,53,46,.08);
+}
+.cin-poster img {position:relative;z-index:1;width:100%;height:100%;object-fit:cover;display:block}
+.cin-poster-ph {
+  position:absolute;inset:0;display:grid;place-items:center;padding:10px;text-align:center;
+  color:var(--text-3);font-size:0.74rem;font-weight:650;line-height:1.4;
+}
+.cin-score {
+  position:absolute;top:6px;right:6px;z-index:2;padding:2px 6px;border-radius:7px;
+  background:rgba(255,254,250,.92);color:#b7791f;font:700 0.65rem var(--mono);
+  box-shadow:0 2px 6px rgba(0,0,0,.14);
+}
+.cin-remark {
+  position:absolute;left:0;right:0;bottom:0;z-index:2;padding:18px 7px 6px;
+  background:linear-gradient(180deg,transparent,rgba(15,23,20,.84));
+  color:#fff;font-size:0.65rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.cin-card-title {font-size:0.79rem;font-weight:650;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 2px}
+
+/* Filter Panel */
+.cin-filter-box {
+  background:var(--paper);border:1px solid var(--stroke);border-radius:18px;
+  padding:11px 13px;display:flex;flex-direction:column;gap:9px;box-shadow:var(--card-shadow);
+}
+.cin-chip-row {display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;align-items:center}
+.cin-chip-row::-webkit-scrollbar {display:none}
+.cin-chip-lbl {font-size:0.7rem;color:var(--text-2);flex:none;font-weight:650;min-width:28px}
+.cin-chip {
+  flex:0 0 auto;min-height:29px;padding:3px 11px;border-radius:999px;
+  border:1px solid var(--stroke);background:var(--bg);color:var(--text-2);
+  font-size:0.73rem;font-weight:600;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:4px;
+}
+.cin-chip.active {background:var(--accent);border-color:var(--accent);color:#fff;font-weight:700}
+
+/* Rich List Cards (Rank / Search / History / AI) */
+.cin-rich-list {display:flex;flex-direction:column;gap:10px}
+.cin-rich-card {
+  position:relative;display:flex;gap:12px;padding:10px;border-radius:18px;
+  background:var(--paper);border:1px solid var(--stroke);box-shadow:var(--card-shadow);
+  text-align:left;cursor:pointer;width:100%;
+}
+.cin-rich-poster {
+  position:relative;flex:0 0 76px;aspect-ratio:2/3;border-radius:11px;overflow:hidden;
+  background:var(--raise);border:1px solid var(--stroke);
+}
+.cin-rich-poster img {position:relative;z-index:1;width:100%;height:100%;object-fit:cover;display:block}
+.cin-rank-badge {
+  position:absolute;top:5px;left:5px;z-index:2;min-width:22px;height:20px;padding:0 5px;
+  border-radius:6px;background:rgba(38,53,46,.85);color:#fff;font:700 0.68rem var(--mono);display:grid;place-items:center;
+}
+.cin-rank-badge.top-1 {background:linear-gradient(135deg,#f6d27a,#e39b38);color:#2b1702}
+.cin-rank-badge.top-2 {background:linear-gradient(135deg,#dce2ec,#a9b5c9);color:#18202c}
+.cin-rank-badge.top-3 {background:linear-gradient(135deg,#ebc1a1,#c97f4c);color:#2a1304}
+.cin-rich-body {flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;justify-content:center}
+.cin-rich-head {display:flex;align-items:center;justify-content:space-between;gap:8px;padding-right:20px}
+.cin-rich-head strong {font-size:0.92rem;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cin-rich-score {font:700 0.78rem var(--mono);color:#b7791f;flex:none}
+.cin-rich-meta {font-size:0.72rem;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cin-rich-blurb {
+  font-size:0.73rem;color:var(--text-3);line-height:1.5;margin:0;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+.cin-rich-del {
+  position:absolute;top:9px;right:9px;width:26px;height:26px;border-radius:50%;border:0;
+  background:var(--raise);color:var(--text-2);display:grid;place-items:center;cursor:pointer;padding:0;
+}
+
+/* AI Movie Concierge (Warm Light Editorial Gradient) */
+.cin-ai-card {
+  background:linear-gradient(145deg,#ecf3ea,#f8f5ec);
+  border:1px solid var(--stroke-2);border-radius:20px;padding:16px;
+  display:flex;flex-direction:column;gap:11px;box-shadow:var(--card-shadow);
+}
+.cin-ai-head {display:flex;align-items:center;gap:8px}
+.cin-ai-head strong {font-size:1rem;color:var(--text);display:inline-flex;align-items:center;gap:6px}
+.cin-ai-head strong .cin-ico {color:var(--accent)}
+.cin-ai-head span {
+  padding:2px 8px;border-radius:999px;background:var(--paper);
+  border:1px solid var(--stroke-2);color:var(--accent);font-size:0.65rem;font-weight:700;
+}
+.cin-ai-sub {margin:0;font-size:0.77rem;color:var(--text-2);line-height:1.55}
+.cin-ai-form {display:flex;gap:8px}
+#tool-content .cin-ai-form input {
+  flex:1;min-width:0;border:1px solid var(--stroke-2)!important;background:var(--paper)!important;
+  color:var(--text)!important;border-radius:12px!important;padding:9px 12px!important;font-size:0.82rem;
+}
+.cin-ai-btn {
+  padding:0 16px;min-height:40px;border-radius:12px;border:0;
+  background:var(--accent);color:#fff;font-size:0.8rem;font-weight:700;cursor:pointer;flex:none;
+}
+.cin-ai-btn:disabled {opacity:.55}
+.cin-ai-presets {display:flex;flex-wrap:wrap;gap:6px}
+.cin-ai-preset {
+  padding:5px 10px;border-radius:999px;border:1px solid var(--stroke-2);
+  background:var(--paper);color:var(--text-2);font-size:0.72rem;cursor:pointer;
+}
+.cin-ai-intro {
+  padding:11px 13px;border-radius:14px;background:var(--sage);
+  border:1px solid var(--stroke);color:var(--accent);font-size:0.8rem;font-weight:650;line-height:1.5;
+}
+.cin-ai-reason {font-size:0.74rem;color:var(--accent);font-weight:600;line-height:1.45}
+
+.cin-load-more {
+  width:100%;min-height:42px;border-radius:14px;border:1px solid var(--stroke-2);
+  background:var(--paper);color:var(--accent);font-size:0.82rem;font-weight:650;cursor:pointer;box-shadow:var(--card-shadow);
+}
+.cin-empty {
+  padding:30px 16px;text-align:center;color:var(--text-2);font-size:0.82rem;
+  background:var(--paper);border-radius:18px;border:1px dashed var(--stroke-2);
+  display:flex;flex-direction:column;align-items:center;gap:10px;
+}
+.cin-empty p {margin:0}
+
+/* ==========================================================================
+   THEATER PLAYER VIEW (Flush 16:9 Cinema Stage + Warm Light Chengkong Console)
+   ========================================================================== */
+.cin-theater {display:flex;flex-direction:column;min-height:100%;background:var(--bg)}
+.cin-stage-wrap {
+  position:sticky;top:0;z-index:30;
+  padding-top:var(--top);background:#090b10;
+}
+body.cinema-fullscreen .cin-stage-wrap {padding-top:0!important;position:static!important;background:#000!important}
+.cin-stage {
+  position:relative;width:100%;aspect-ratio:16/9;background:#000;overflow:hidden;
+  user-select:none;-webkit-user-select:none;touch-action:manipulation;
+}
+.cin-stage.is-fullscreen {
+  position:fixed!important;inset:0!important;z-index:260!important;
+  width:100vw!important;height:100dvh!important;aspect-ratio:auto!important;
+  border-radius:0!important;margin:0!important;background:#000!important;
+}
+.cin-video {width:100%;height:100%;object-fit:contain;background:#000;display:block}
+
+/* Danmaku Layer */
+.cin-danmaku-layer {position:absolute;inset:8% 0 22% 0;overflow:hidden;pointer-events:none;z-index:4}
+.cin-dm-item {
+  position:absolute;left:100%;white-space:nowrap;font-size:0.84rem;font-weight:700;
+  text-shadow:0 1px 4px rgba(0,0,0,.95),0 0 2px rgba(0,0,0,.95);
+  will-change:transform;animation:cin-dm-fly 8s linear forwards;
+}
+.cin-stage.is-paused .cin-dm-item {animation-play-state:paused}
+@keyframes cin-dm-fly {from{transform:translateX(0)}to{transform:translateX(calc(-100vw - 120%))}}
+
+/* Gesture & Indicators */
+.cin-gesture-hit {position:absolute;inset:0;z-index:5}
+.cin-gesture-badge {
+  position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+  padding:8px 16px;border-radius:999px;background:rgba(12,16,22,.84);color:#fff;
+  font-size:0.84rem;font-weight:700;z-index:9;pointer-events:none;
+  backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.16);
+}
+.cin-speed-pill {
+  position:absolute;top:14px;left:50%;transform:translateX(-50%);
+  padding:5px 14px;border-radius:999px;background:rgba(217,72,95,.92);color:#fff;
+  font-size:0.74rem;font-weight:700;z-index:9;pointer-events:none;
+  box-shadow:0 4px 16px rgba(217,72,95,.45);display:inline-flex;align-items:center;gap:5px;
+}
+.cin-spinner {
+  position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:8px;background:rgba(0,0,0,.5);color:#f1f5f9;font-size:0.76rem;z-index:7;pointer-events:none;
+}
+.cin-spinner i {width:28px;height:28px;border-radius:50%;border:2.5px solid rgba(255,255,255,.22);border-top-color:#fff;animation:cin-spin .75s linear infinite}
+@keyframes cin-spin {to{transform:rotate(360deg)}}
+
+/* Refined Translucent Video HUD + Custom Sleek Scrubber */
+.cin-hud {
+  position:absolute;inset:0;z-index:8;display:flex;flex-direction:column;justify-content:space-between;
+  pointer-events:none;opacity:1;transition:opacity .24s ease;
+}
+.cin-stage.hud-hidden .cin-hud {opacity:0}
+.cin-stage.hud-hidden .cin-hud * {pointer-events:none!important}
+.cin-hud-top {
+  display:flex;align-items:center;gap:8px;padding:10px 12px 20px;
+  background:linear-gradient(180deg,rgba(0,0,0,.78),transparent);pointer-events:auto;
+}
+.cin-stage.is-fullscreen .cin-hud-top {padding:14px max(22px,env(safe-area-inset-left,22px)) 24px max(22px,env(safe-area-inset-right,22px))}
+.cin-stage.is-fullscreen .cin-hud-bottom {padding:20px max(22px,env(safe-area-inset-right,22px)) 16px max(22px,env(safe-area-inset-left,22px))}
+.cin-hud-btn {
+  min-width:34px;height:34px;padding:0 9px;border-radius:999px;border:0;
+  background:rgba(255,255,255,.16);color:#fff;font-size:0.74rem;font-weight:700;
+  display:inline-flex;align-items:center;justify-content:center;gap:4px;
+  cursor:pointer;backdrop-filter:blur(8px);
+}
+.cin-hud-btn:active {background:rgba(255,255,255,.3)}
+.cin-hud-btn.active {background:#405a4f;color:#fff;box-shadow:inset 0 0 0 1px rgba(255,255,255,.28)}
+.cin-hud-title {
+  flex:1;min-width:0;color:#fff;font-size:0.84rem;font-weight:700;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 6px rgba(0,0,0,.85);
+}
+.cin-hud-meta {
+  font:600 0.65rem var(--mono);color:#e2e8f0;background:rgba(0,0,0,.48);
+  border:1px solid rgba(255,255,255,.16);padding:3px 8px;border-radius:999px;flex:none;
+}
+.cin-hud-bottom {
+  display:flex;flex-direction:column;gap:8px;padding:20px 12px 10px;
+  background:linear-gradient(0deg,rgba(0,0,0,.84),transparent);pointer-events:auto;
+}
+.cin-seek-row {display:flex;align-items:center;gap:9px}
+.cin-time {font:600 0.68rem var(--mono);color:rgba(255,255,255,.9);min-width:38px;text-align:center}
+/* Override global style.css thick range slider for sleek thin video scrubber */
+#tool-content .cin-seek {
+  -webkit-appearance:none;appearance:none;flex:1;height:18px;margin:0;padding:0;
+  background:transparent;border:0;cursor:pointer;box-shadow:none;
+}
+#tool-content .cin-seek::-webkit-slider-runnable-track {
+  height:3.5px;border-radius:99px;background:rgba(255,255,255,.32);border:0;box-shadow:none;
+}
+#tool-content .cin-seek::-webkit-slider-thumb {
+  -webkit-appearance:none;appearance:none;width:13px;height:13px;border-radius:50%;
+  background:#fff;border:2px solid #405a4f;margin-top:-4.75px;
+  box-shadow:0 1px 6px rgba(0,0,0,.55);
+}
+.cin-ctrl-row {display:flex;align-items:center;justify-content:space-between;gap:6px}
+.cin-ctrl-left,.cin-ctrl-right {display:flex;align-items:center;gap:6px}
+
+/* Fullscreen Lock Button & Episode Drawer */
+.cin-lock-fab {
+  position:absolute;left:max(18px,env(safe-area-inset-left,18px));top:50%;transform:translateY(-50%);
+  z-index:11;width:40px;height:40px;border-radius:50%;border:1px solid rgba(255,255,255,.22);
+  background:rgba(12,16,22,.68);color:#fff;display:grid;place-items:center;cursor:pointer;
+  backdrop-filter:blur(8px);
+}
+.cin-fs-drawer {
+  position:absolute;top:0;right:0;bottom:0;width:min(300px,74vw);
+  background:rgba(14,18,24,.94);backdrop-filter:blur(16px);z-index:14;
+  padding:16px 14px;display:flex;flex-direction:column;gap:12px;
+  border-left:1px solid rgba(255,255,255,.12);color:#fff;
+}
+.cin-fs-ep-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;overflow-y:auto;padding-bottom:14px}
+.cin-fs-ep-grid button {
+  min-height:36px;border-radius:9px;border:1px solid rgba(255,255,255,.14);
+  background:rgba(255,255,255,.08);color:#e2e8f0;font-size:0.74rem;font-weight:600;cursor:pointer;padding:4px;
+}
+.cin-fs-ep-grid button.active {background:#405a4f;border-color:#6ca088;color:#fff;font-weight:750}
+
+/* Below-Player Light Chengkong Detail Console */
+.cin-theater-body {padding:14px 15px 28px;display:flex;flex-direction:column;gap:14px}
+.cin-detail-card {
+  background:var(--paper);border:1px solid var(--stroke);border-radius:20px;
+  padding:16px;display:flex;flex-direction:column;gap:13px;box-shadow:var(--card-shadow);
+}
+.cin-detail-top {display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.cin-detail-top h2 {margin:0;font-size:1.15rem;font-weight:750;line-height:1.3;color:var(--text)}
+.cin-detail-tags {display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.cin-tag {font-size:0.68rem;padding:2px 8px;border-radius:7px;background:var(--raise);color:var(--text-2);font-weight:600}
+.cin-tag.gold {background:var(--ochre-soft);color:var(--ochre)}
+.cin-tag.ok {background:var(--sage);color:var(--accent)}
+.cin-fav-btn {
+  flex:none;min-height:36px;padding:0 13px;border-radius:999px;
+  border:1px solid var(--stroke-2);background:var(--bg);color:var(--text);
+  font-size:0.76rem;font-weight:650;cursor:pointer;display:inline-flex;align-items:center;gap:5px;
+}
+.cin-fav-btn.active {background:var(--ochre-soft);border-color:#d4a353;color:#885a20}
+
+/* Action Strip */
+.cin-action-bar {display:flex;gap:7px;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
+.cin-action-bar::-webkit-scrollbar {display:none}
+.cin-act-pill {
+  flex:0 0 auto;min-height:34px;padding:5px 11px;border-radius:11px;
+  border:1px solid var(--stroke);background:var(--bg);color:var(--text);
+  font-size:0.74rem;font-weight:600;cursor:pointer;white-space:nowrap;
+  display:inline-flex;align-items:center;gap:5px;
+}
+.cin-act-pill.active {background:var(--sage);border-color:var(--accent);color:var(--accent);font-weight:700}
+
+.cin-dm-composer {display:flex;gap:7px}
+#tool-content .cin-dm-composer input {
+  flex:1;min-width:0;min-height:36px;padding:7px 11px!important;font-size:0.8rem;
+}
+.cin-notice {
+  padding:9px 12px;border-radius:13px;background:var(--ochre-soft);
+  border:1px solid #e2cca2;color:var(--ochre);font-size:0.75rem;line-height:1.45;
+}
+
+/* Line & Episode Selectors */
+.cin-line-strip {display:flex;gap:7px;overflow-x:auto;scrollbar-width:none;padding:2px 0}
+.cin-line-strip::-webkit-scrollbar {display:none}
+.cin-line-pill {
+  flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:5px 12px;
+  border-radius:11px;border:1px solid var(--stroke);background:var(--bg);
+  color:var(--text-2);font-size:0.74rem;font-weight:600;cursor:pointer;
+}
+.cin-line-pill i {width:6px;height:6px;border-radius:50%;background:#437255;display:inline-block}
+.cin-line-pill.is-cloud i {background:#a0aba2}
+.cin-line-pill.active {background:var(--accent);border-color:var(--accent);color:#fff;font-weight:700}
+.cin-line-pill.active i {background:#9ae6b4}
+
+.cin-ep-ranges {display:flex;gap:6px;overflow-x:auto;scrollbar-width:none}
+.cin-ep-ranges::-webkit-scrollbar {display:none}
+.cin-ep-grid {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;max-height:240px;overflow-y:auto;padding-right:2px}
+.cin-ep-btn {
+  min-height:38px;padding:5px 6px;border-radius:11px;border:1px solid var(--stroke);
+  background:var(--bg);color:var(--text);font-size:0.75rem;font-weight:600;
+  cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.cin-ep-btn.active {
+  background:var(--accent);border-color:var(--accent);color:#fff;
+  font-weight:700;box-shadow:0 4px 12px rgba(64,90,79,.24);
+}
+
+.cin-blurb-text {margin:0;font-size:0.79rem;line-height:1.68;color:var(--text-2)}
+.cin-actor-chips {display:flex;flex-wrap:wrap;gap:6px}
+.cin-actor-chip {
+  padding:4px 10px;border-radius:999px;border:1px solid var(--stroke);
+  background:var(--bg);color:var(--text);font-size:0.73rem;cursor:pointer;
+}
+.cin-actor-chip:active {background:var(--sage);border-color:var(--accent);color:var(--accent)}
+
+/* Home Cinema Mini Card Tint */
+.home-tool-symbol.cinema {background:var(--rose-soft);color:var(--rose)}

@@ -1,0 +1,232 @@
+import {createElement,ChevronRight,Palette,Bell,BatteryCharging,ShieldCheck,Database,SlidersHorizontal,Info,
+  Check,ArrowUpFromLine,ArrowDownToLine,Trash2,MessagesSquare,Clapperboard,Activity,CalendarDays,Trophy,LockKeyhole} from 'lucide';
+import {choices,prefs,setPref,onDevice,Device} from './system-preferences.js';
+import {clearRecentTools} from './tool-usage.js';
+import {librarySummary} from './library.js';
+import {attachmentSummary} from './chat-files.js';
+import {confirmAction} from './tool-dialogs.js';
+import {exportData,restoreData} from './settings-backup.js';
+import {APP_VERSION,showChangelogModal} from './release-notes.js';
+import {checkForOtaUpdate,readOtaConfig,saveOtaConfig} from './ota-updater.js';
+
+export const settingsTitles={settings:'设置',appearance:'外观与显示',notices:'通知管理',background:'后台运行',
+  privacy:'隐私与安全',storage:'存储与数据',general:'通用设置',about:'关于应用'};
+const version=APP_VERSION;
+const icon=shape=>createElement(shape,{'aria-hidden':'true','stroke-width':1.7}).outerHTML;
+const bytes=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(1)+' KB':n+' B';
+const size=(key,legacy)=>((localStorage.getItem(key)??(legacy?localStorage.getItem(legacy):''))||'').length*2;
+const state=flag=>flag?'已开启':'已关闭';
+const section=(title,content,note='')=>`<section class="sys-section">${title?`<h3 class="chengkong-section">${title}</h3>`:''}<div class="chengkong-group">${content}</div>${note?`<p class="sys-note">${note}</p>`:''}</section>`;
+const glyph=(symbol,color='blue')=>symbol?`<span class="chengkong-symbol ${color}">${icon(symbol)}</span>`:'';
+const label=(title,note='')=>`<span class="sys-label"><strong>${title}</strong>${note?`<small>${note}</small>`:''}</span>`;
+const row=(title,value='',action='',note='',symbol,color,extra='')=>{
+  const tag=action?'button':'div';
+  return `<${tag} class="sys-item" ${action?`type="button" data-sys="${action}"`:''} ${extra}>${glyph(symbol,color)}${label(title,note)}<span class="sys-value">${value}</span>${action?icon(ChevronRight):''}</${tag}>`;
+};
+const toggle=(key,title,checked,note='',disabled=false)=>`<button type="button" role="switch" aria-checked="${checked}" data-switch="${key}" class="sys-item" ${disabled?'disabled':''}>${label(title,note)}<i class="sys-toggle"></i></button>`;
+const choice=(p,key,title)=>`<div class="sys-option"><strong>${title}</strong><div class="sys-pick" role="group" aria-label="${title}">${Object.entries(choices[key]).map(([id,name])=>`<button type="button" aria-pressed="${p[key]===id}" data-pref-choice="${key}" data-value="${id}">${name}</button>`).join('')}</div></div>`;
+const categories=(name,symbol,color,note)=>row(settingsTitles[name],'','navigate',note,symbol,color,'data-q-tool="'+name+'"');
+const appOnly='请在手机 App 内设置';
+const deviceOnly=(title,note='')=>row(title,'手机端', '',note);
+const home=(p,alerts)=>[
+  section('使用偏好',categories('appearance',Palette,'violet',[choices.theme[p.theme],choices.mode[p.mode],choices.font[p.font]+'字号'].join(' · '))+
+    categories('general',SlidersHorizontal,'teal','启动页为'+choices.start[p.start]+' · 触觉反馈'+state(p.haptics))),
+  section('通知与系统',categories('notices',Bell,'ochre','模型提醒'+state(alerts.ai)+' · 站点提醒'+state(alerts.http))+
+    categories('background',BatteryCharging,'teal','自启动、电池优化与巡检状态')+
+    categories('privacy',ShieldCheck,'blue','应用锁、权限管理与隐私保护')),
+  section('数据与版本',categories('storage',Database,'rose','空间占用、清理缓存与备份恢复')+
+    categories('about',Info,'blue','版本 '+version+' · 在线检查更新'))
+].join('');
+function appearance(p) {
+  return section('主题配色',`<div class="theme-options">${Object.entries(choices.theme).map(([id,name])=>`<button data-pref-choice="theme" data-value="${id}" aria-pressed="${p.theme===id}"><span class="theme-card"><i></i><i></i><i></i></span><span>${name}${p.theme===id?icon(Check):''}</span></button>`).join('')}</div>`)+
+    section('显示',choice(p,'mode','深色模式')+choice(p,'font','字体大小'))+
+    `<div class="sys-sample"><strong>文字预览</strong><p>调整配色或字号后，可在这里查看效果。</p></div>`;
+}
+function general(p) {
+  const otaAuto=readOtaConfig().autoCheck;
+  return section('启动偏好',choice(p,'start','启动后进入')+choice(p,'scope','监控默认打开'),'点开异常通知时，将优先跳转到对应监控页。')+
+    section('操作与更新',toggle('otaAuto','启动时自动检查更新',otaAuto,'发现新版本时自动弹窗提醒升级')+
+      toggle('haptics','触觉反馈',p.haptics,'切换标签、调整设置和计分时轻振')+
+      toggle('history','记录最近使用的工具',p.history,'关闭后停止记录并隐藏首页快捷入口'));
+}
+function privacy(p,d) {
+  const loading=onDevice()?'正在读取系统状态':appOnly;
+  return section('访问保护',(d?toggle('lock','应用锁',d.lock,'启动或从后台返回时验证手机锁屏凭据'):row('应用锁',loading))+
+    (d?toggle('secure','禁止截图与录屏',d.secure||d.lock,d.lock?'开启应用锁后自动保护屏幕':'同时隐藏最近任务中的画面',d.lock):row('禁止截图与录屏',loading))+
+    toggle('preview','首页显示最近对话',p.preview,'关闭后隐藏会话标题和消息摘要'))+
+    section('系统权限',onDevice()?row('权限管理','应用详情','permissions')+row('锁屏凭据','安全设置','security'):deviceOnly('权限管理',appOnly),
+      '仅在你选择文件、相册或拍照时访问相应内容。应用锁使用系统验证，应用不保存锁屏密码。')+
+    section('隐私保护',`<div class="sys-copy"><p>会话、附件和工具记录保存在本机。发送消息时，所选对话服务会收到相关上下文和你附加的内容。</p><p>自动巡检会访问你配置的地址。仅模型请求使用对应密钥，站点检测无需密钥。</p></div>`);
+}
+function notices(p,alerts,status,native) {
+  const channel=native?section('手机通知',row('通知权限',!status?'读取中':status.enabled?'已允许':'未开启','permission')+
+      row('声音',status?.sound==null?'系统设置':state(status.sound),'channel')+
+      row('振动',status?.vibration==null?'系统设置':state(status.vibration),'channel'),
+      '点按声音或振动，在系统的「服务异常提醒」中调整。'):'';
+  return channel+section('异常提醒',toggle('ai','模型异常提醒',alerts.ai,'首字超过 10 秒、检测失败或超时')+
+    toggle('http','站点异常提醒',alerts.http,'站点检测失败或超时')+row('发送测试提醒','','test'),
+    '同一项持续异常只提醒一次，恢复后再出现异常会重新提醒。')+
+    section('应用内提醒',toggle('sound','提示音',p.sound)+toggle('vibration','振动反馈',p.vibration),
+      native?'仅在应用处于前台且系统通知未能送达时使用。':'网页预览仅提供应用内提醒，手机通知权限请在 App 内管理。');
+}
+function background(groups,d) {
+  const explain=kind=>{
+    const group=groups[kind];
+    if(!group.intervalSec)return '手动检测';
+    if(!group.activeCount)return '无启用项目';
+    if(!onDevice())return '仅当前页面';
+    return !d?'正在读取':d[kind]?'已安排 · 约 '+d[kind]+' 分钟':'未安排';
+  };
+  return section('后台运行状态',row('系统限制',!onDevice()?'网页预览':!d?'正在读取':d.restricted?'后台受限':d.saver?'省电模式中':'未检测到限制')+
+    row('模型巡检',explain('ai'))+row('站点巡检',explain('http'))+
+    (onDevice()?row('重新检查','','sync'):''),
+    '后台任务由系统调度，最短周期为 15 分钟，省电或锁屏时可能延迟。前台周期在各自的监控页设置。')+
+    section('系统设置',onDevice()?row('自启动','前往设置','startup','允许应用在需要时启动')+row('电池优化',!d?'查看':d.batteryExempt?'不受优化':'受优化','battery')+
+      row('应用详情','','permissions'):deviceOnly('自启动',appOnly)+deviceOnly('电池优化',appOnly),
+      '部分系统将自启动放在应用管理中，授权状态请以手机设置为准。强行停止应用后需重新打开。');
+}
+function about() {
+  return `<header class="chengkong-profile"><img src="/app-icon.svg" alt=""><div><h2>口袋妖怪</h2><p>版本 ${version}</p></div></header>`+
+    section('',row('当前版本','v'+version)+
+      row('检查更新','在线检测新版','ota-check')+
+      row('更新日志','查看新功能','changelog')+
+      row('作者','yin'),
+      '发现新版本时将自动校验安装包完整性并安全覆盖升级，保留所有数据。')+
+    section('使用说明',[
+      ['AI 对话','进入「对话」，点右上角配置服务地址与密钥；发送前可在输入框下方切换模型与思考强度。'],
+      ['服务监控','在「监控」顶部切换模型或站点监控，右上角可调整自动巡检周期。'],
+      ['通知与后台','在「通知管理」中开启异常提醒；如需锁屏持续巡检，可在「后台运行」中放行电池优化。'],
+      ['备份与恢复','进入「存储与数据」可导出加密备份文件，换机时选择备份文件即可恢复。']
+    ].map(([q,a])=>`<details><summary>${q}${icon(ChevronRight)}</summary><p>${a}</p></details>`).join(''));
+}
+function storage() {
+  return '<div id="storage-details"><p class="sys-note">正在统计本机数据…</p></div>'+
+    section('备份与恢复',row('导出加密备份','','export','',ArrowUpFromLine,'teal')+
+      row('从文件恢复','','restore','',ArrowDownToLine,'blue'),
+      '包含应用偏好、纪念与倒数日、牌局记录。不含密钥、服务配置、巡检、会话、附件、动图或暗盒。恢复前会请你核对内容。')+
+    '<input type="file" hidden id="backup-file" accept=".json,application/json">'+
+    section('清理',onDevice()?row('清理缓存','统计中','cache','清理分享副本、拍照临时文件与旧版更新包',Trash2,'rose'):
+      row('清理缓存','手机端','','网页预览不保存手机临时文件') )+
+    '<button type="button" class="storage-clear" data-sys="recents" id="clear-tool-recents">'+icon(Trash2)+'清空最近工具记录</button>';
+}
+async function storageSummary(container,data) {
+  const [gif,files,cache]=await Promise.allSettled([librarySummary(),attachmentSummary(),onDevice()?Device.cache({clear:false}):null]);
+  if(!container.isConnected)return;
+  const g=gif.value,f=files.value;
+  const days=size('frame_days_v1','frame_days_cards_v1'),score=size('frame_score_v1','frame_scoreboard_v1'),vault=size('frame_aes_vault_v1');
+  const monitors=size('frame_monitor_v1','frame_service_monitor_v1');
+  const mediaTools=size('pocket.douyin.history.v1')+size('pocket.stickerai.history.v1')+size('pocket.docstudio.history.v1')+size('pocket.cinema.v1');
+  const total=(f?.bytes||0)+data.conversationBytes+(g?.bytes||0)+days+score+vault+monitors+mediaTools;
+  container.querySelector('#storage-details').innerHTML=section('本机数据 · '+(g&&f?'约 ':'已统计 ')+bytes(total),
+    row('会话与附件',bytes(data.conversationBytes+(f?.bytes||0)),'chats',data.conversations+' 个会话 · '+(f?f.count+' 个附件':'附件统计失败'),MessagesSquare,'blue','data-manage-chats')+
+    row('动图作品',g?bytes(g.bytes):'统计失败','gallery',g?g.count+' 张':'',Clapperboard,'ochre')+
+    row('影音与创作记录',bytes(mediaTools),'','口袋影院追剧/历史、去水印、表情包与文档历史',Activity,'rose')+
+    row('巡检记录',bytes(monitors),'',data.samples+' 条记录 · 模型与站点合计',Activity,'teal')+
+    row('纪念与倒数日',bytes(days),'days','',CalendarDays,'rose')+
+    row('牌局记录',bytes(score),'score','',Trophy,'violet')+
+    row('加密暗盒',bytes(vault),'vault','',LockKeyhole,'teal'),
+    '大小为已列内容的估算值，不含系统缓存。删除会话会同时清理关联附件。');
+  const target=container.querySelector('[data-sys=cache] .sys-value');
+  if(target)target.textContent=cache.value?bytes(cache.value.bytes):'重新统计';
+}
+export function createSettings({net,life,showToast,navigate,refresh,openGallery}) {
+  const pages={};
+  const render=(root,name,keep=false)=>{
+    const lastScroll=keep?root.scrollTop:0;
+    const p=prefs(),data=net.getHomeData(),mobile=onDevice();
+    const draw=(d,status)=>({
+      settings:()=>home(p,data.alerts),appearance:()=>appearance(p),general:()=>general(p),
+      privacy:()=>privacy(p,d),notices:()=>notices(p,data.alerts,status,net.notices.native()),
+      background:()=>background(net.getBentoSummaries().groups,d),about,storage
+    })[name]();
+    const pane=document.createElement('div');
+    pane.className='tool-pane sys-pane sys-'+name;
+    pane.innerHTML=draw();
+    root.replaceChildren(pane);
+    const active=()=>pane.isConnected;
+    const redraw=()=>{if(active())render(root,name,true);};
+    const fail=e=>showToast(e?.message || '未能完成操作，请重试',true);
+    if(name==='storage') {
+      storageSummary(pane,data.storage).catch(fail);
+      const input=pane.querySelector('#backup-file');
+      input.onchange=async()=>{
+        const file=input.files[0];input.value='';
+        try{await restoreData(file,life,showToast,active);if(active())await storageSummary(pane,net.getHomeData().storage);}
+        catch(e){fail(e);}
+      };
+    }
+    if(mobile && ['privacy','background'].includes(name)) {
+      Device.status().then(d=>{
+        if(active()){
+          const pos=root.scrollTop;
+          pane.innerHTML=draw(d);
+          root.scrollTop=pos;
+        }
+      }).catch(()=>{if(active())showToast('系统状态读取失败，请重新进入页面',true);});
+    }
+    if(name==='notices' && net.notices.native()) net.notices.status().then(s=>{
+      if(!active())return;
+      const values=pane.querySelectorAll('[data-sys=permission] .sys-value,[data-sys=channel] .sys-value');
+      values[0].textContent=!s?'查看系统设置':s.enabled?'已允许':'未开启';
+      if(s?.sound!=null)values[1].textContent=state(s.sound);
+      if(s?.vibration!=null)values[2].textContent=state(s.vibration);
+    });
+    root.scrollTop=lastScroll;
+    pane.onclick=async event=>{
+      const button=event.target.closest('button');
+      if(!button || button.disabled || !active())return;
+      const {sys:action,switch:key,prefChoice,value,qTool}=button.dataset;
+      button.disabled=true;
+      try{
+        if(prefChoice) {
+          setPref(prefChoice,value);redraw();return;
+        }
+        if(key) {
+          const enable=button.getAttribute('aria-checked')!=='true';
+          if(key==='otaAuto') {
+            saveOtaConfig({ autoCheck: enable });
+          } else if(['ai','http'].includes(key)) {
+            if(!net.setAlert(key,enable))return;
+          } else if(['secure','lock'].includes(key)) {
+            await Device.privacy({key,value:enable});
+          } else {setPref(key,enable);refresh();}
+          redraw();return;
+        }
+        switch(action) {
+          case 'navigate': navigate(qTool,button);break;
+          case 'chats': navigate('relay',button,'chat');document.querySelector('#chat-list-btn')?.click();break;
+          case 'days': case 'score': case 'vault': navigate(action,button);break;
+          case 'gallery': openGallery();break;
+          case 'test': await net.notices.test();break;
+          case 'permission': case 'channel': await net.notices.permission(action==='permission');redraw();break;
+          case 'sync': await net.syncSchedules();redraw();break;
+          case 'battery': case 'permissions': case 'startup': case 'security':
+            await Device.open({page:action});break;
+          case 'changelog':
+            showChangelogModal({ auto: false });break;
+          case 'ota-check':
+            await checkForOtaUpdate({ silent: false, showToast });break;
+          case 'export': await exportData(showToast);break;
+          case 'restore': pane.querySelector('#backup-file').click();break;
+          case 'recents':
+            if(await confirmAction('清空最近工具记录？','仅移除首页的工具使用记录','工具中的数据和内容都会保留。','清空')){
+              clearRecentTools();refresh();showToast('最近工具记录已清空');
+            }
+            break;
+          case 'cache': {
+            const {bytes:count}=await Device.cache({clear:false});
+            if(!count){showToast('没有可清理的缓存');break;}
+            if(active() && await confirmAction('清理缓存？','可释放约 '+bytes(count),'仅移除过期的分享和拍照临时文件，保留作品、会话与附件。','清理')) {
+              const cleared=await Device.cache({clear:true});
+              showToast('已清理 '+bytes(cleared.bytes));redraw();
+            }
+            break;
+          }
+        }
+      }catch(error){fail(error);}
+      finally{button.disabled=false;}
+    };
+  };
+  for(const name of Object.keys(settingsTitles)) pages[name]=root=>render(root,name);
+  return {pages,resume(root,name){if(['notices','background','privacy'].includes(name))render(root,name,true);}};
+}

@@ -1,0 +1,67 @@
+[
+  {
+    "id": "01-graphite-mint",
+    "name": "石墨薄荷",
+    "bg": "#F3F6F3",
+    "paper": "#FFFFFF",
+    "text": "#23342D",
+    "muted": "#62736B",
+    "accent": "#28765F",
+    "blue": "#58768B",
+    "site": "#32816B",
+    "amber": "#9D7024",
+    "red": "#BA514A"
+  },
+  {
+    "id": "02-cloud-cobalt",
+    "name": "云雾钴蓝",
+    "bg": "#F3F6FA",
+    "paper": "#FFFFFF",
+    "text": "#26354A",
+    "muted": "#64758A",
+    "accent": "#416FAA",
+    "blue": "#5E7E9C",
+    "site": "#348477",
+    "amber": "#A67227",
+    "red": "#C04F50"
+  },
+  {
+    "id": "03-carbon-sage",
+    "name": "碳墨鼠尾草",
+    "bg": "#F2F5F2",
+    "paper": "#FFFFFF",
+    "text": "#202A27",
+    "muted": "#66746E",
+    "accent": "#355E4E",
+    "blue": "#647E8B",
+    "site": "#3C795F",
+    "amber": "#A2762C",
+    "red": "#B84E49"
+  },
+  {
+    "id": "04-citrus-ink",
+    "name": "柑青墨绿",
+    "bg": "#F5F7F3",
+    "paper": "#FFFFFF",
+    "text": "#29362E",
+    "muted": "#68766B",
+    "accent": "#627F38",
+    "blue": "#5E7B8A",
+    "site": "#2F8069",
+    "amber": "#A97520",
+    "red": "#BF5149"
+  },
+  {
+    "id": "05-steel-orchid",
+    "name": "钢雾兰灰",
+    "bg": "#F5F5F8",
+    "paper": "#FFFFFF",
+    "text": "#302F3B",
+    "muted": "#707181",
+    "accent": "#68678B",
+    "blue": "#647D91",
+    "site": "#3D7C72",
+    "amber": "#A47835",
+    "red": "#B95155"
+  }
+]

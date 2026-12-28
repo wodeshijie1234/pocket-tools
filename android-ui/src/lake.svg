@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 720 448" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="sky" x1=".12" y1="0" x2=".64" y2="1">
+      <stop stop-color="#dae9d9"/><stop offset=".34" stop-color="#ebefdc"/>
+      <stop offset=".65" stop-color="#ffebcc"/><stop offset="1" stop-color="#f9deb3"/>
+    </linearGradient>
+    <radialGradient id="haze">
+      <stop stop-color="#fff4ce"/><stop offset="1" stop-color="#ffefca" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#f6ac70"/><stop offset="1" stop-color="#ffce8c"/>
+    </linearGradient>
+    <linearGradient id="water" x2="1" y2=".2">
+      <stop stop-color="#cfe0ce"/><stop offset=".49" stop-color="#b9d7d2"/>
+      <stop offset=".74" stop-color="#f1e9c8"/><stop offset="1" stop-color="#b3d1c8"/>
+    </linearGradient>
+    <linearGradient id="slope" x2=".16" y2="1">
+      <stop stop-color="#77a48a"/><stop offset="1" stop-color="#46786e"/>
+    </linearGradient>
+    <linearGradient id="bank" x2=".86" y2=".55">
+      <stop stop-color="#98b595"/><stop offset="1" stop-color="#669885"/>
+    </linearGradient>
+    <path id="fir" d="m0 0-4 14 2-1-5 12 4-2-6 15 8-2v5h2v-5l8 2-6-15 4 2-5-12 2 1Z"/>
+    <g id="grove">
+      <use xlink:href="#fir" transform="translate(0 12) scale(.64)"/>
+      <use xlink:href="#fir" transform="translate(9 2) scale(.9)"/>
+      <use xlink:href="#fir" transform="translate(19 8) scale(.78)"/>
+      <use xlink:href="#fir" transform="translate(27 12) scale(.66)"/>
+      <use xlink:href="#fir" transform="translate(36 0) scale(.99)"/>
+      <use xlink:href="#fir" transform="translate(49 7) scale(.8)"/>
+    </g>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h720v448H0z"/>
+  <g transform="translate(0 106) scale(1 .82)">
+  <ellipse fill="url(#haze)" cx="481" cy="204" rx="249" ry="240"/>
+  <ellipse fill="url(#sun)" cx="480" cy="189" rx="30" ry="54"/>
+  <g fill="#fffef1" opacity=".69">
+    <path d="M374 204q22-3 29-8 17-13 41-1 14 1 22 6l23 3zM346 210h90q-23 5-90 0"/>
+    <path d="M560 87q22-1 37-8 22-12 44-7 16-13 44-13l35 1v27zM636 94h65l-8 3h-57z"/>
+    <path d="M0 181q30 1 59 12 29-1 46 7l72 8H0z"/>
+  </g>
+  <g transform="translate(4 21)" fill="none" stroke="#526e65" stroke-width="2.7" stroke-linecap="round" opacity=".86">
+    <path d="M351 163q8-2 13 5 3-8 11-9m-63 24q6-1 10 4 2-6 8-7m62-37q5-1 8 3 3-5 7-5"/>
+  </g>
+  <!-- Distant ridgelines, then the lake and its reflection. -->
+  <path fill="#b4c6c4" d="M0 201q38-12 85 7l154 29c47-6 79-32 110-25l34 7q18 4 48 14 26-5 55-15c36-11 68 11 97-11l98-53 39-12v188H0z"/>
+  <path fill="#99b6b9" d="M125 290c60-16 113-28 165-44 45-15 64-23 110-9l45 11c57 13 74 4 124-14 68-28 89-45 151-44v135H125z"/>
+  <path fill="#a6c2ac" d="M0 182c64 6 100 26 145 40 60 17 100 18 163 38 54 17 110 8 179 36H0z"/>
+  <path fill="#7fa7a2" d="M720 219c-47-1-68 11-120 26-46 13-70 3-118 20l-83 20-106 14h427z"/>
+  <path fill="url(#water)" d="M0 285h720v163H0z"/>
+  <path fill="#fff3d8" opacity=".9" d="m443 289 65-1-26 3zm-20 6 94-1-9 3h-76zm48 7 64-1-22 3h-59zm-40 7h83l-14 3zm29 9h57l-32 3zm-44 9 107-1-30 3zm51 12 45-1-15 3zm-39 10h71l-23 3z"/>
+  <path fill="none" stroke="#f7f4dc" stroke-width="2" opacity=".85" d="M191 302h80m96-3h33m-77 18h97m85 34h49m-92 21h41m-158-31h33m32 58h79m-92-10h143"/>
+  <!-- A small radio mast, its utility hut and receiving arcs. -->
+  <g transform="translate(210 83) scale(.65 .7)">
+  <g stroke-linecap="round" fill="none" stroke="#456962">
+    <path stroke-width="3.4" d="M583 270l17-104 17 104m-27-19 19-18-15-14 11-12-8-9 6-9m7 62-19-18 15-14-11-12 8-9-6-9m3-25v-22"/>
+    <path stroke-width="4.4" d="M588 219h24m-20-27h16m-14-20h12"/>
+    <path stroke-width="3.7" d="M586 128a20 20 0 0 0 0 28m28-28a20 20 0 0 1 0 28"/>
+    <path stroke-width="3.7" opacity=".72" d="M574 116a37 37 0 0 0 0 52m52-52a37 37 0 0 1 0 52"/>
+    <path stroke-width="3.7" opacity=".45" d="M562 104a54 54 0 0 0 0 76m76-76a54 54 0 0 1 0 76"/>
+  </g>
+  <circle fill="#dc8053" cx="600" cy="142" r="7"/>
+  </g>
+  <path fill="#ffefd0" d="M621 240h36v25h-36z"/>
+  <path fill="#bd7150" d="M615 242l14-15h25l10 15z"/>
+  <path fill="#536e64" d="M629 248h6v14h-6zm13 0h8v7h-8z"/>
+  <g fill="#659183">
+    <use xlink:href="#grove" transform="translate(543 239) scale(.57)"/>
+    <use xlink:href="#grove" transform="translate(667 207) scale(1.2)"/>
+    <use xlink:href="#grove" transform="translate(512 257) scale(.46)"/>
+  </g>
+  <path fill="url(#slope)" d="M720 229q-16 0-59 23c-29 11-48-6-91 6q-26 6-55 18l-68 12 114 6 159 1z"/>
+  <path fill="url(#bank)" d="M0 232c57-8 84 7 130 17 79 17 138 19 192 46l55 9H0z"/>
+  <g fill="#608f80">
+    <use xlink:href="#grove" transform="translate(81 218) scale(1.25)"/>
+    <use xlink:href="#grove" transform="translate(148 244) scale(.8)"/>
+    <use xlink:href="#grove" transform="translate(189 254) scale(.69)"/>
+    <use xlink:href="#grove" transform="translate(233 270) scale(.46)"/>
+  </g>
+  <path fill="#5b897a" d="M0 236q48 0 102 21c93 32 100 3 210 54l-107 7H0z"/>
+  <path fill="#679280" d="M720 266c-80 2-95 31-170 45l-36 5 206 2z"/>
+  <path fill="#456f67" d="M720 284q-72 28-140 41l-38 4 178 6z"/>
+  <g fill="#456f67">
+    <use xlink:href="#grove" transform="translate(644 246) scale(1.59)"/>
+    <use xlink:href="#grove" transform="translate(605 285) scale(.86)"/>
+    <use xlink:href="#grove" transform="translate(575 306) scale(.51)"/>
+  </g>
+  <path fill="#759e80" d="M0 319q143 50 282 67 74 9 151 36l60 26H0z"/>
+  <path fill="#456e5b" d="M0 321c81 9 100 28 182 38 82 12 184 52 240 62l124 27H0z"/>
+  <g fill="#3d6657">
+    <use xlink:href="#grove" transform="translate(4 247) scale(2)"/>
+    <use xlink:href="#grove" transform="translate(99 306) scale(1.4)"/>
+    <use xlink:href="#grove" transform="translate(151 337) scale(.94)"/>
+    <path d="M0 307c64 28 143 37 239 77l102 64H0z"/>
+  </g>
+  <path fill="#89a27a" d="m720 338-70 22q-90 25-158 64l-100 24h328z"/>
+  <path fill="#416958" d="M720 351c-74 11-100 1-174 58l-114 39h288z"/>
+  <g fill="#31594f">
+    <use xlink:href="#grove" transform="translate(594 341) scale(1.73)"/>
+    <use xlink:href="#fir" transform="translate(689 250) scale(3.55)"/>
+    <use xlink:href="#fir" transform="translate(647 293) scale(2.46)"/>
+    <use xlink:href="#grove" transform="translate(534 396) scale(1.1)"/>
+    <path d="M720 323q-88 52-117 75l-102 50h219z"/>
+  </g>
+  </g>
+</svg>

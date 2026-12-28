@@ -1,0 +1,251 @@
+package com.framegif.studio;
+
+import android.os.Bundle;
+import androidx.activity.result.PickVisualMediaRequest;
+import androidx.core.content.FileProvider;
+import java.io.File;
+import android.database.Cursor;
+import android.provider.DocumentsContract;
+import android.provider.DocumentsContract.Document;
+import android.widget.Toast;
+import android.content.Intent;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import java.util.ArrayList;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.ValueCallback;
+import android.net.Uri;
+import com.getcapacitor.BridgeWebChromeClient;
+import androidx.activity.EdgeToEdge;
+import androidx.activity.OnBackPressedCallback;
+import androidx.core.view.WindowCompat;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+
+    final AppGuard guard=new AppGuard(this);
+    volatile Uri[] selection = new Uri[0];
+    private ValueCallback<Uri[]> pickerReply;
+    private final ActivityResultLauncher<Intent> videoPicker=registerForActivityResult(
+        new ActivityResultContracts.StartActivityForResult(), result -> {
+            ValueCallback<Uri[]> reply=pickerReply; pickerReply=null;
+            if(reply==null) return;
+            ArrayList<Uri> files=new ArrayList<>();
+            Intent data=result.getData();
+            if(result.getResultCode()==RESULT_OK && data!=null) {
+                if(data.getClipData()!=null) for(int i=0;i<data.getClipData().getItemCount();i++) files.add(data.getClipData().getItemAt(i).getUri());
+                else if(data.getData()!=null) files.add(data.getData());
+                for(Uri uri:files) try { getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch(SecurityException ignored) {}
+            }
+            if(!files.isEmpty()) {
+                selection=files.toArray(new Uri[0]);
+                GifService.pruneGrants(this,selection);
+                reply.onReceiveValue(selection.clone());
+            } else reply.onReceiveValue(null);
+        });
+
+    private ValueCallback<Uri[]> mediaReply;
+    private File captureFile;
+    private Uri captureUri;
+
+    private void finishMedia(Uri[] files) {
+        ValueCallback<Uri[]> reply=mediaReply;
+        mediaReply=null;
+        if (reply!=null) reply.onReceiveValue(files);
+    }
+
+    private final ActivityResultLauncher<PickVisualMediaRequest> albumPicker=registerForActivityResult(
+        new ActivityResultContracts.PickMultipleVisualMedia(30),
+        files -> finishMedia(files.isEmpty()?null:files.toArray(new Uri[0]))
+    );
+
+    private final ActivityResultLauncher<Uri> takePhoto=registerForActivityResult(
+        new ActivityResultContracts.TakePicture(), saved -> {
+            boolean ready=saved && captureFile!=null && captureFile.length()>0;
+            if (!ready && captureFile!=null) captureFile.delete();
+            finishMedia(ready?new Uri[]{captureUri}:null);
+            captureUri=null;
+            captureFile=null;
+        }
+    );
+
+    private void choosePhoto(ValueCallback<Uri[]> reply, boolean camera) {
+        finishMedia(null);
+        mediaReply=reply;
+        try {
+            if (camera) {
+                // Camera apps write a full-size photo into the private cache. No broad storage permission.
+                File dir=new File(getCacheDir(),"chat-camera");
+                if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException();
+                File[] older=dir.listFiles();
+                if (older!=null) for (File photo:older) {
+                    if (photo.getName().startsWith("snap-") && photo.lastModified()<System.currentTimeMillis()-3600000L) photo.delete();
+                }
+                captureFile=File.createTempFile("snap-",".jpg",dir);
+                captureUri=FileProvider.getUriForFile(this,getPackageName()+".fileprovider",captureFile);
+                takePhoto.launch(captureUri);
+            } else {
+                albumPicker.launch(new PickVisualMediaRequest.Builder()
+                    .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE).build());
+            }
+        } catch (Exception e) {
+            if (captureFile!=null) captureFile.delete();
+            captureFile=null;
+            captureUri=null;
+            finishMedia(null);
+            Toast.makeText(this,camera?"无法打开相机，请从相册选择":"无法打开相册，请从文件选择",Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    // A temporary, read-only grant for the folder chosen in the chat composer.
+    private ValueCallback<Uri[]> folderReply;
+    private final ActivityResultLauncher<Uri> folderPicker=registerForActivityResult(
+        new ActivityResultContracts.OpenDocumentTree(), tree -> {
+            ValueCallback<Uri[]> reply=folderReply;
+            folderReply=null;
+            if (reply==null) return;
+            if (tree==null) { reply.onReceiveValue(null); return; }
+            getBridge().execute(() -> {
+                ArrayList<Uri> files=new ArrayList<>();
+                try {
+                    String parent=DocumentsContract.getTreeDocumentId(tree);
+                    Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,parent);
+                    String[] columns={Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE};
+                    try (Cursor rows=getContentResolver().query(children,columns,null,null,null)) {
+                        // Include one extra match so the composer can report its six-item limit.
+                        while (rows!=null && files.size()<7 && rows.moveToNext()) {
+                            String name=rows.getString(1), type=rows.getString(2);
+                            if (name==null || name.startsWith(".") || Document.MIME_TYPE_DIR.equals(type)) continue;
+                            if (type!=null && (type.startsWith("image/") || type.startsWith("text/")) ||
+                                name.matches("(?i).+\\.(png|jpe?g|gif|webp|avif|heic|bmp|pdf|docx|xlsx|pptx|txt|md|markdown|csv|tsv|jsonl?|xml|html|css|js|cjs|mjs|jsx|ts|tsx|py|java|kt|go|swift|rb|rs|php|c|cpp|h|sh|sql|yaml|yml|ini|toml|log|srt|vtt)")) {
+                                files.add(DocumentsContract.buildDocumentUriUsingTree(tree,rows.getString(0)));
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    files.clear();
+                }
+                runOnUiThread(() -> {
+                    if (files.isEmpty()) Toast.makeText(this,"未能读取文件夹中的图片或文件",Toast.LENGTH_SHORT).show();
+                    reply.onReceiveValue(files.isEmpty()?null:files.toArray(new Uri[0]));
+                });
+            });
+        });
+
+    @Override public void onStart() {
+        super.onStart();
+        MonitorJobService.setForeground(true);
+        guard.started();
+    }
+
+    @Override public void onPause() {
+        super.onPause();
+        // Keep WebView JS engine running smoothly in background while Voice Agent is actively controlling another app!
+        if (PhoneAgentAccessibilityService.isAgentBusy() && bridge != null && bridge.getWebView() != null) {
+            try {
+                bridge.getWebView().onResume();
+                bridge.getWebView().resumeTimers();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @Override public void onStop() {
+        guard.stopped();
+        MonitorJobService.setForeground(false);
+        if (bridge != null) bridge.getWebView().evaluateJavascript(
+            "window.dispatchEvent(new Event('frame-background'))", null);
+        super.onStop();
+        if (PhoneAgentAccessibilityService.isAgentBusy() && bridge != null && bridge.getWebView() != null) {
+            try {
+                bridge.getWebView().onResume();
+                bridge.getWebView().resumeTimers();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @Override public void onResume() {
+        super.onResume();
+        if (bridge != null) bridge.getWebView().evaluateJavascript(
+            "window.dispatchEvent(new Event('frame-resume'))", null);
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        registerPlugin(GifQueuePlugin.class);
+        registerPlugin(GifFileSharePlugin.class);
+        registerPlugin(NetProbePlugin.class);
+        registerPlugin(DouyinMediaPlugin.class);
+        registerPlugin(DocStudioPlugin.class);
+        registerPlugin(MonitorAlertsPlugin.class);
+        registerPlugin(MonitorBackgroundPlugin.class);
+        registerPlugin(QrImagePlugin.class);
+        registerPlugin(PocketSettingsPlugin.class);
+        registerPlugin(OtaUpdaterPlugin.class);
+        registerPlugin(PhoneAgentPlugin.class);
+        registerPlugin(CinemaPlayerPlugin.class);
+        super.onCreate(savedInstanceState);
+        if (bridge == null) return;
+        guard.create();
+        try {
+            WebSettings ws = bridge.getWebView().getSettings();
+            ws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+            ws.setMediaPlaybackRequiresUserGesture(false);
+        } catch (Throwable ignored) {}
+        // The WebView previews the first file. The service reads the same picker
+        // grants directly, without passing video bytes through the JS bridge.
+        bridge.getWebView().setWebChromeClient(new BridgeWebChromeClient(bridge) {
+            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> reply, FileChooserParams params) {
+                // Only video jobs need persistent grants and the native encoder's selection.
+                String[] types = params.getAcceptTypes();
+                if (types.length==1 && "image/*".equalsIgnoreCase(types[0])) {
+                    choosePhoto(reply, params.isCaptureEnabled());
+                    return true;
+                }
+                if (types.length==1 && "application/x-pocket-folder".equalsIgnoreCase(types[0])) {
+                    if (folderReply!=null) folderReply.onReceiveValue(null);
+                    folderReply=reply;
+                    try { folderPicker.launch(null); }
+                    catch (RuntimeException e) {
+                        folderReply=null;
+                        reply.onReceiveValue(null);
+                        Toast.makeText(MainActivity.this,"无法打开文件夹选择器",Toast.LENGTH_SHORT).show();
+                    }
+                    return true;
+                }
+                if (types.length != 1 || !"video/*".equalsIgnoreCase(types[0])) {
+                    return super.onShowFileChooser(view, reply, params);
+                }
+                if(pickerReply!=null) pickerReply.onReceiveValue(null);
+                pickerReply=reply;
+                Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("video/*")
+                    .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                try { videoPicker.launch(picker); } catch(RuntimeException error) { pickerReply=null; reply.onReceiveValue(null); }
+                return true;
+            }
+        });
+        EdgeToEdge.enable(this);
+        // Match the launch poster even on WebViews with native inset padding.
+        // SystemBars restores the home theme's background when the poster fades.
+        bridge.executeOnMainThread(() -> getWindow().getDecorView().setBackgroundColor(0xff08090f));
+        WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
+                .setAppearanceLightStatusBars(false);
+        WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
+                .setAppearanceLightNavigationBars(false);
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (guard.locked()) { moveTaskToBack(true); return; }
+                bridge.getWebView().evaluateJavascript(
+                    "typeof window.frameBack === 'function' && window.frameBack()", handled -> {
+                        if (!"true".equals(handled)) {
+                            setEnabled(false);
+                            getOnBackPressedDispatcher().onBackPressed();
+                            setEnabled(true);
+                        }
+                    });
+            }
+        });
+    }
+}

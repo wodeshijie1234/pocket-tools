@@ -1,0 +1,48 @@
+/* Match editor controls and overlays to the tool pages. Keep the launch art and media unobstructed. */
+#app {isolation:isolate}
+#editor-reveal,#tasks,#library,#app > .tabs,#app > dialog {
+  --accent:var(--apricot);--accent-lo:#874426;--champagne:var(--accent);
+  --accent-grad:linear-gradient(110deg,#b35930,#994924);
+  --raise:#f7f4ef;--selected:inset 0 0 0 1px #bc794e90;
+}
+#library,#tasks,#viewer {background:var(--bg)}
+#app .glass-icon,#app .glass-pill,.studio-tools,.timeline-console,.export-pod,.library-filters,
+#library-count,.job,.history-card,#finished-list,.viewer-footer {background:var(--paper);box-shadow:var(--card-shadow)}
+#empty-state .brand img {box-shadow:var(--card-shadow)}
+#app .glass-icon {color:var(--accent-lo)}
+#app .tabs,#selection-bar {background:#fffffff5;box-shadow:var(--float)}
+.tabs > button[aria-current],.library-filters .selected,.studio-tools button.is-active,.chip-grid button.selected,
+#viewer-favorite[aria-pressed=true],.job-info b,#finished-list button>span:last-child,#quality-status,
+#preview-toggle,#clip-duration,.empty-icon,.toggle-icon,.method-icon,.item-share {
+  background:var(--apricot-soft);color:var(--accent);box-shadow:var(--edge)
+}
+#preview-stage,.viewer-image,.crop-stage,.quality-image {background:#e6e8df;box-shadow:var(--card-shadow)}
+#result-badge,#preview-stage #batch-note,.runtime {color:#fff;background:#203027c9;box-shadow:none}
+#play-button,#result-strip svg {color:#fff}
+#play-button {box-shadow:var(--edge)}
+#progress-track,.job-track,.studio-tools > i {background:#ebded3}
+#play-range,#fps-range,#crop-zoom {--track:#ebded3}
+.trim-fill {box-shadow:0 0 0 1px #ffffff77}
+.time-field,.time-field:focus-within,.scene-presets,.seg-mini,.crop-switch,.chip-grid button,#viewer-details,
+.loading-source #preview-stage::after,.job-line button,.dialog-close-pill,#crop-dimensions,#crop-reset,
+#share-close,#selection-bar button {background:var(--raise);box-shadow:var(--edge)}
+.time-field:focus-within {box-shadow:var(--selected)}
+.scene-pill.selected,.seg-mini button.selected,.crop-switch .selected {background:var(--paper);box-shadow:var(--edge)}
+.scene-pill.selected::before,.job-track i {box-shadow:none}
+#crop-button svg {color:var(--blue)}
+#quality-button svg {color:var(--violet)}
+#clip-duration {background:var(--blue-soft);color:var(--blue)}
+.action-dock {background:linear-gradient(180deg,#f7f7f2e0,var(--bg))}
+.action-dock::before {background:linear-gradient(transparent,#f7f7f2e0)}
+.accent-button,#make-button,#share-button,#viewer-share,#confirm-remove {box-shadow:0 4px 12px -6px #29362e70}
+.has-result #make-button,#viewer-favorite {background:var(--paper);box-shadow:var(--edge)}
+#batch-remove {color:var(--danger)!important}
+#viewer-remove,.job-actions .job-remove,.job[data-state=failed] .job-info,.job[data-state=import-error] .job-info {color:var(--danger)}
+#viewer-favorite[aria-pressed=true],.item-favorite[aria-pressed=true] {background:var(--sand)!important;color:#8b6a27!important;box-shadow:var(--edge)!important}
+.selecting .is-selected {box-shadow:0 0 0 2px var(--accent)}
+dialog::backdrop {background:#18291f52}
+#remove-dialog,#share-dialog,.editor-dialog {background:var(--paper);box-shadow:var(--float)}
+.share-method,.share-method.preferred {background:var(--raise);box-shadow:var(--edge)}
+.share-method.recommended {background:var(--sage);box-shadow:var(--selected)}
+.toast {background:#2e4438ed;color:#fff;box-shadow:var(--float)}
+.toast.error {background:#913b33f5}

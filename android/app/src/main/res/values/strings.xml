@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">口袋妖怪</string>
+    <string name="title_activity_main">@string/app_name</string>
+    <string name="package_name">com.framegif.studio</string>
+    <string name="custom_url_scheme">com.framegif.studio</string>
+    <string name="phone_agent_accessibility_desc">用于「口袋妖怪」语音控机助手：读取当前屏幕控件、执行语音指令点击/输入/滑动，并显示可随时中止的悬浮状态条。</string>
+</resources>

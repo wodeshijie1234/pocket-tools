@@ -1,0 +1,17 @@
+{
+  "appId": "com.framegif.studio",
+  "appName": "口袋妖怪",
+  "webDir": "android/build/frame-ui",
+  "android": {
+    "backgroundColor": "#08090F"
+  },
+  "plugins": {
+    "SystemBars": {
+      "style": "DARK",
+      "initialViewportFitValueHint": "cover"
+    }
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

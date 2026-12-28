@@ -1,0 +1,2223 @@
+package com.framegif.studio;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.accessibilityservice.GestureDescription;
+import android.accessibilityservice.InputMethod;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.util.Base64;
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
+import android.view.Display;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityManager;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+import android.provider.Settings;
+import android.widget.LinearLayout;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import androidx.annotation.NonNull;
+import java.io.ByteArrayOutputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public class PhoneAgentAccessibilityService extends AccessibilityService {
+    public interface ConfirmCallback {
+        void onConfirm(boolean allowed);
+    }
+
+    private static volatile PhoneAgentAccessibilityService INSTANCE = null;
+    private static volatile Runnable onStopCallback = null;
+    private static volatile Runnable onInterruptCallback = null;
+    private static volatile Runnable onFinishSpeakCallback = null;
+    private static volatile ConfirmCallback onConfirmCallback = null;
+    private static volatile boolean agentBusy = false;
+    private static volatile boolean sessionActive = false;
+
+    private static final String PILL_PREFS = "pocket_voice_pill_prefs";
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private WindowManager wm;
+    private LinearLayout overlayView;
+    private WindowManager.LayoutParams overlayLp;
+    private LinearLayout customizerView;
+    private TextView overlayLabel;
+    private TextView overlaySubLabel;
+    private View overlayDot;
+    private TextView overlaySendBtn;
+    private TextView overlayInterruptBtn;
+    private TextView overlayStopBtn;
+    private TextView overlayYesBtn;
+    private TextView overlayNoBtn;
+    private boolean pillPrefsLoaded = false;
+    private int savedOverlayX = 0;
+    private int savedOverlayY = -1;
+    private float pillAlpha = 0.94f;
+    private float pillScale = 1.00f;
+    private volatile Rect overlayScreenRect = new Rect();
+    private volatile String currentOverlayMode = "running";
+    private volatile long lastDotPulseMs = 0L;
+    private volatile long lastUiEventMs = 0L;
+    private volatile long lastWindowStateMs = 0L;
+    private volatile String lastWindowPkg = "";
+    private volatile String lastTypeDebug = "";
+    private volatile long lastScreenshotMs = 0L;
+
+    public String getLastTypeDebug() {
+        return lastTypeDebug == null ? "" : lastTypeDebug;
+    }
+
+    public String getCurrentPackageName() {
+        return lastWindowPkg == null ? "" : lastWindowPkg;
+    }
+
+    private void loadPillPrefs() {
+        if (pillPrefsLoaded) return;
+        pillPrefsLoaded = true;
+        try {
+            SharedPreferences sp = getSharedPreferences(PILL_PREFS, MODE_PRIVATE);
+            pillAlpha = Math.max(0.30f, Math.min(1.00f, sp.getFloat("alpha", 0.94f)));
+            pillScale = Math.max(0.72f, Math.min(1.28f, sp.getFloat("scale", 1.00f)));
+            savedOverlayX = sp.getInt("x", 0);
+            savedOverlayY = sp.getInt("y", -1);
+        } catch (Throwable ignored) {}
+    }
+
+    private void savePillPrefs() {
+        try {
+            getSharedPreferences(PILL_PREFS, MODE_PRIVATE).edit()
+                    .putFloat("alpha", pillAlpha)
+                    .putFloat("scale", pillScale)
+                    .putInt("x", savedOverlayX)
+                    .putInt("y", savedOverlayY)
+                    .apply();
+        } catch (Throwable ignored) {}
+    }
+
+    private void applyPillStyle() {
+        if (overlayView == null || overlayLp == null) return;
+        float s = Math.max(0.72f, Math.min(1.28f, pillScale));
+        float a = Math.max(0.30f, Math.min(1.00f, pillAlpha));
+        overlayView.setAlpha(a);
+        int padH = dp(Math.max(6, Math.round(10 * s)));
+        int padV = dp(Math.max(4, Math.round(7 * s)));
+        overlayView.setPadding(padH, padV, padH, padV);
+        if (overlayDot != null && overlayDot.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams dlp = (LinearLayout.LayoutParams) overlayDot.getLayoutParams();
+            int dotPx = dp(Math.max(7, Math.round(10 * s)));
+            dlp.width = dotPx;
+            dlp.height = dotPx;
+            dlp.setMarginEnd(dp(Math.max(5, Math.round(8 * s))));
+            overlayDot.setLayoutParams(dlp);
+        }
+        if (overlayLabel != null) overlayLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * s);
+        if (overlaySubLabel != null) overlaySubLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f * s);
+        TextView[] btns = new TextView[] { overlayYesBtn, overlayNoBtn, overlaySendBtn, overlayInterruptBtn, overlayStopBtn };
+        int bpH = dp(Math.max(7, Math.round(10 * s)));
+        int bpV = dp(Math.max(3, Math.round(5 * s)));
+        for (TextView b : btns) {
+            if (b != null) {
+                b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f * s);
+                b.setPadding(bpH, bpV, bpH, bpV);
+            }
+        }
+        int[] sz = getRealScreenSize();
+        int baseW = Math.min(dp(348), Math.max(dp(260), sz[0] - dp(24)));
+        overlayLp.width = Math.min(sz[0] - dp(12), Math.max(dp(200), Math.round(baseW * s)));
+        if (wm != null && overlayView.isAttachedToWindow()) {
+            try { wm.updateViewLayout(overlayView, overlayLp); } catch (Throwable ignored) {}
+        }
+        overlayView.post(this::refreshOverlayBounds);
+    }
+
+    private void hidePillCustomizer() {
+        if (customizerView != null && wm != null) {
+            try { wm.removeViewImmediate(customizerView); } catch (Throwable ignored) {}
+        }
+        customizerView = null;
+    }
+
+    private void showPillCustomizer() {
+        mainHandler.post(() -> {
+            if (!sessionActive || wm == null || overlayView == null) return;
+            hidePillCustomizer();
+            try {
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setPadding(dp(16), dp(14), dp(16), dp(14));
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(0xF2121826);
+                bg.setCornerRadius(dp(18));
+                bg.setStroke(dp(1), 0x6638BDF8);
+                card.setBackground(bg);
+                card.setElevation(dp(12));
+
+                // Title row
+                LinearLayout head = new LinearLayout(this);
+                head.setOrientation(LinearLayout.HORIZONTAL);
+                head.setGravity(Gravity.CENTER_VERTICAL);
+                TextView title = new TextView(this);
+                title.setText("胶囊外观设置");
+                title.setTextColor(Color.WHITE);
+                title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+                title.setTypeface(Typeface.DEFAULT_BOLD);
+                head.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView closeX = new TextView(this);
+                closeX.setText("×");
+                closeX.setTextColor(0xFF94A3B8);
+                closeX.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f);
+                closeX.setPadding(dp(8), dp(2), dp(4), dp(2));
+                closeX.setOnClickListener(v -> hidePillCustomizer());
+                head.addView(closeX);
+                card.addView(head);
+
+                // Alpha row (30% ~ 100%)
+                final TextView alphaLbl = new TextView(this);
+                alphaLbl.setText("透明度：" + Math.round(pillAlpha * 100) + "%");
+                alphaLbl.setTextColor(0xFFE2E8F0);
+                alphaLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+                LinearLayout.LayoutParams lblLp1 = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                lblLp1.topMargin = dp(10);
+                card.addView(alphaLbl, lblLp1);
+
+                final SeekBar alphaBar = new SeekBar(this);
+                alphaBar.setMax(70); // 30..100
+                alphaBar.setProgress(Math.max(0, Math.min(70, Math.round(pillAlpha * 100) - 30)));
+                alphaBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                    @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                        pillAlpha = (30 + p) / 100f;
+                        alphaLbl.setText("透明度：" + (30 + p) + "%");
+                        applyPillStyle();
+                    }
+                    @Override public void onStartTrackingTouch(SeekBar sb) {}
+                    @Override public void onStopTrackingTouch(SeekBar sb) { savePillPrefs(); }
+                });
+                card.addView(alphaBar, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                // Scale row (72% ~ 128%)
+                final TextView scaleLbl = new TextView(this);
+                scaleLbl.setText("胶囊大小：" + Math.round(pillScale * 100) + "%");
+                scaleLbl.setTextColor(0xFFE2E8F0);
+                scaleLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+                LinearLayout.LayoutParams lblLp2 = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                lblLp2.topMargin = dp(8);
+                card.addView(scaleLbl, lblLp2);
+
+                final SeekBar scaleBar = new SeekBar(this);
+                scaleBar.setMax(56); // 72..128
+                scaleBar.setProgress(Math.max(0, Math.min(56, Math.round(pillScale * 100) - 72)));
+                scaleBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                    @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                        pillScale = (72 + p) / 100f;
+                        scaleLbl.setText("胶囊大小：" + (72 + p) + "%");
+                        applyPillStyle();
+                    }
+                    @Override public void onStartTrackingTouch(SeekBar sb) {}
+                    @Override public void onStopTrackingTouch(SeekBar sb) { savePillPrefs(); }
+                });
+                card.addView(scaleBar, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                // Action buttons row
+                LinearLayout actions = new LinearLayout(this);
+                actions.setOrientation(LinearLayout.HORIZONTAL);
+                actions.setGravity(Gravity.END);
+                LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                actLp.topMargin = dp(12);
+
+                TextView resetBtn = new TextView(this);
+                resetBtn.setText("恢复默认");
+                resetBtn.setTextColor(0xFFCBD5E1);
+                resetBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                resetBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+                GradientDrawable resetBg = new GradientDrawable();
+                resetBg.setColor(0xFF334155);
+                resetBg.setCornerRadius(dp(999));
+                resetBtn.setBackground(resetBg);
+                resetBtn.setOnClickListener(v -> {
+                    pillAlpha = 0.94f;
+                    pillScale = 1.00f;
+                    savedOverlayX = 0;
+                    savedOverlayY = getStatusBarHeight() + dp(10);
+                    if (overlayLp != null) {
+                        overlayLp.x = savedOverlayX;
+                        overlayLp.y = savedOverlayY;
+                    }
+                    alphaBar.setProgress(64);
+                    scaleBar.setProgress(28);
+                    applyPillStyle();
+                    savePillPrefs();
+                });
+                actions.addView(resetBtn);
+
+                TextView doneBtn = new TextView(this);
+                doneBtn.setText("完成");
+                doneBtn.setTextColor(Color.WHITE);
+                doneBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                doneBtn.setPadding(dp(16), dp(6), dp(16), dp(6));
+                GradientDrawable doneBg = new GradientDrawable();
+                doneBg.setColor(0xFF2563EB);
+                doneBg.setCornerRadius(dp(999));
+                doneBtn.setBackground(doneBg);
+                LinearLayout.LayoutParams doneLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                doneLp.setMarginStart(dp(8));
+                doneBtn.setOnClickListener(v -> {
+                    savePillPrefs();
+                    hidePillCustomizer();
+                });
+                actions.addView(doneBtn, doneLp);
+                card.addView(actions, actLp);
+
+                int[] sz = getRealScreenSize();
+                int cardW = Math.min(dp(300), Math.max(dp(240), sz[0] - dp(48)));
+                WindowManager.LayoutParams clp = new WindowManager.LayoutParams(
+                        cardW,
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        PixelFormat.TRANSLUCENT);
+                clp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                int pillBottom = overlayScreenRect.bottom > 0 ? overlayScreenRect.bottom : (getStatusBarHeight() + dp(72));
+                int targetY = pillBottom + dp(10);
+                if (targetY > sz[1] - dp(230)) {
+                    targetY = Math.max(getStatusBarHeight() + dp(16), (overlayScreenRect.top > 0 ? overlayScreenRect.top : sz[1] / 2) - dp(210));
+                }
+                clp.y = targetY;
+
+                card.setOnTouchListener((v, ev) -> {
+                    if (ev.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                        savePillPrefs();
+                        hidePillCustomizer();
+                        return true;
+                    }
+                    return false;
+                });
+
+                wm.addView(card, clp);
+                customizerView = card;
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    /** Returns the physical screen Rect of the active soft keyboard (26-key or 9-key IME), or null if no keyboard is visible. */
+    public Rect getActiveImeBounds() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return null;
+        try {
+            List<AccessibilityWindowInfo> wins = getWindows();
+            if (wins != null) {
+                for (AccessibilityWindowInfo w : wins) {
+                    if (w == null || w.getType() != AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
+                    Rect r = new Rect();
+                    w.getBoundsInScreen(r);
+                    if (r.width() > dp(120) && r.height() > dp(120)) {
+                        return r;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /** Returns full physical display width & height (including status/nav bars) matching getBoundsInScreen & takeScreenshot! */
+    public int[] getRealScreenSize() {
+        try {
+            WindowManager w = wm != null ? wm : (WindowManager) getSystemService(WINDOW_SERVICE);
+            if (w != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Rect b = w.getCurrentWindowMetrics().getBounds();
+                    if (b.width() > 0 && b.height() > 0) {
+                        return new int[] { b.width(), b.height() };
+                    }
+                } else {
+                    Display d = w.getDefaultDisplay();
+                    if (d != null) {
+                        DisplayMetrics rm = new DisplayMetrics();
+                        d.getRealMetrics(rm);
+                        if (rm.widthPixels > 0 && rm.heightPixels > 0) {
+                            return new int[] { rm.widthPixels, rm.heightPixels };
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        return new int[] { Math.max(1, dm.widthPixels), Math.max(1, dm.heightPixels) };
+    }
+
+    public static PhoneAgentAccessibilityService getInstance() {
+        return INSTANCE;
+    }
+
+    public static boolean isRunning() {
+        return INSTANCE != null;
+    }
+
+    /** True if the user has already enabled our AccessibilityService in Android System Settings (even if OEM killed/suspended the process). */
+    public static boolean isEnabledInSettings(Context ctx) {
+        if (ctx == null) return false;
+        String pkg = ctx.getPackageName();
+        String cls = PhoneAgentAccessibilityService.class.getName();
+        String shortCls = PhoneAgentAccessibilityService.class.getSimpleName();
+        try {
+            AccessibilityManager am = (AccessibilityManager) ctx.getSystemService(Context.ACCESSIBILITY_SERVICE);
+            if (am != null) {
+                List<AccessibilityServiceInfo> list = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
+                if (list != null) {
+                    for (AccessibilityServiceInfo info : list) {
+                        String id = info == null ? null : info.getId();
+                        if (id != null && id.contains(pkg) && (id.contains(cls) || id.contains(shortCls))) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            String enabled = Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (enabled != null && enabled.contains(pkg) && (enabled.contains(cls) || enabled.contains(shortCls))) {
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    public static boolean isAgentBusy() {
+        return agentBusy || sessionActive;
+    }
+
+    public static void setSessionActive(boolean active) {
+        sessionActive = active;
+    }
+
+    public static void setOnStopCallback(Runnable cb) {
+        onStopCallback = cb;
+    }
+
+    public static void setOnInterruptCallback(Runnable cb) {
+        onInterruptCallback = cb;
+    }
+
+    public static void setOnFinishSpeakCallback(Runnable cb) {
+        onFinishSpeakCallback = cb;
+    }
+
+    public static void setOnConfirmCallback(ConfirmCallback cb) {
+        onConfirmCallback = cb;
+    }
+
+    @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+        INSTANCE = this;
+        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                AccessibilityServiceInfo info = getServiceInfo();
+                if (info != null) {
+                    info.flags |= AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR;
+                    setServiceInfo(info);
+                }
+            } catch (Throwable ignored) {}
+        }
+        // Pre-warm installed app/game index in background so the very first "打开XX" takes 0ms!
+        new Thread(() -> getInstalledApps(true), "PocketAppPrewarm").start();
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (event == null) return;
+        long now = System.currentTimeMillis();
+        lastUiEventMs = now;
+        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            lastWindowStateMs = now;
+            CharSequence p = event.getPackageName();
+            if (p != null && p.length() > 0) {
+                lastWindowPkg = p.toString();
+            }
+        }
+    }
+
+    public void waitForUiSettle(String waitLeavePkg, int minMs, int maxMs) {
+        long start = System.currentTimeMillis();
+        int safeMin = Math.max(60, Math.min(1800, minMs));
+        int safeMax = Math.max(safeMin, Math.min(3000, maxMs));
+        try {
+            if (waitLeavePkg != null && !waitLeavePkg.isEmpty()) {
+                // Wait until foreground switches away from previous app, then let first frame render cleanly
+                while (System.currentTimeMillis() - start < safeMax) {
+                    String cur = lastWindowPkg;
+                    if (!cur.isEmpty() && !cur.equals(waitLeavePkg)) {
+                        Thread.sleep(280L);
+                        return;
+                    }
+                    Thread.sleep(40L);
+                }
+                return;
+            }
+            Thread.sleep(safeMin);
+            while (System.currentTimeMillis() - start < safeMax) {
+                if (System.currentTimeMillis() - lastUiEventMs >= 90L) {
+                    return;
+                }
+                Thread.sleep(40L);
+            }
+        } catch (InterruptedException ignored) {}
+    }
+
+    private int getStatusBarHeight() {
+        int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        if (resId > 0) return getResources().getDimensionPixelSize(resId);
+        return dp(32);
+    }
+
+    @Override
+    public void onInterrupt() {
+        hideOverlay();
+    }
+
+    @Override
+    public void onDestroy() {
+        boolean wasActive = sessionActive;
+        sessionActive = false;
+        hideOverlay();
+        if (INSTANCE == this) INSTANCE = null;
+        if (wasActive) {
+            Runnable cb = onStopCallback;
+            if (cb != null) {
+                try { cb.run(); } catch (Throwable ignored) {}
+            }
+        }
+        super.onDestroy();
+    }
+
+    public void showOverlay(final String text) {
+        showOverlay(text, "", "running");
+    }
+
+    public void showOverlay(final String text, final String thought) {
+        showOverlay(text, thought, "running");
+    }
+
+    public void showOverlay(final String text, final String thought, final String mode) {
+        if (!sessionActive) return;
+        agentBusy = true;
+        final String safeMode = mode == null ? "running" : mode.toLowerCase(Locale.ROOT);
+        mainHandler.post(() -> {
+            if (!sessionActive) return;
+            if (wm == null) wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+            if (wm == null) return;
+            try {
+                if (overlayView != null && !overlayView.isAttachedToWindow()) {
+                    try { wm.removeViewImmediate(overlayView); } catch (Throwable ignored) {}
+                    overlayView = null;
+                    overlayLabel = null;
+                    overlaySubLabel = null;
+                    overlayDot = null;
+                    overlaySendBtn = null;
+                    overlayInterruptBtn = null;
+                    overlayStopBtn = null;
+                    overlayYesBtn = null;
+                    overlayNoBtn = null;
+                    overlayScreenRect = new Rect();
+                }
+                if (overlayView == null) {
+                    loadPillPrefs();
+                    LinearLayout pill = new LinearLayout(this);
+                    pill.setOrientation(LinearLayout.HORIZONTAL);
+                    pill.setGravity(Gravity.CENTER_VERTICAL);
+                    pill.setPadding(dp(12), dp(8), dp(8), dp(8));
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setColor(0xF0101624);
+                    bg.setCornerRadius(dp(22));
+                    bg.setStroke(dp(1), 0x8838BDF8);
+                    pill.setBackground(bg);
+                    pill.setElevation(dp(12));
+
+                    View dot = new View(this);
+                    GradientDrawable dotBg = new GradientDrawable();
+                    dotBg.setShape(GradientDrawable.OVAL);
+                    dotBg.setColor(0xFF38BDF8);
+                    dot.setBackground(dotBg);
+                    LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(9), dp(9));
+                    dotLp.setMarginEnd(dp(8));
+                    pill.addView(dot, dotLp);
+
+                    LinearLayout textCol = new LinearLayout(this);
+                    textCol.setOrientation(LinearLayout.VERTICAL);
+                    LinearLayout.LayoutParams textColLp = new LinearLayout.LayoutParams(
+                            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+
+                    TextView label = new TextView(this);
+                    label.setTextColor(Color.WHITE);
+                    label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+                    label.setTypeface(null, android.graphics.Typeface.BOLD);
+                    label.setMaxLines(1);
+                    label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    textCol.addView(label);
+
+                    TextView sub = new TextView(this);
+                    sub.setTextColor(0xFF93C5FD);
+                    sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f);
+                    sub.setMaxLines(3);
+                    sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    sub.setVisibility(View.GONE);
+                    textCol.addView(sub);
+
+                    pill.addView(textCol, textColLp);
+
+                    TextView yesBtn = new TextView(this);
+                    yesBtn.setText("继续");
+                    yesBtn.setSingleLine(true);
+                    yesBtn.setTextColor(Color.WHITE);
+                    yesBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+                    yesBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+                    GradientDrawable yesBg = new GradientDrawable();
+                    yesBg.setColor(0xFF10B981);
+                    yesBg.setCornerRadius(dp(999));
+                    yesBtn.setBackground(yesBg);
+                    LinearLayout.LayoutParams yesLp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    yesLp.setMarginStart(dp(6));
+                    yesBtn.setVisibility(View.GONE);
+                    yesBtn.setOnClickListener(v -> {
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        ConfirmCallback cb = onConfirmCallback;
+                        if (cb != null) cb.onConfirm(true);
+                    });
+                    pill.addView(yesBtn, yesLp);
+
+                    TextView noBtn = new TextView(this);
+                    noBtn.setText("取消");
+                    noBtn.setSingleLine(true);
+                    noBtn.setTextColor(Color.WHITE);
+                    noBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+                    noBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+                    GradientDrawable noBg = new GradientDrawable();
+                    noBg.setColor(0xFF64748B);
+                    noBg.setCornerRadius(dp(999));
+                    noBtn.setBackground(noBg);
+                    LinearLayout.LayoutParams noLp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    noLp.setMarginStart(dp(5));
+                    noBtn.setVisibility(View.GONE);
+                    noBtn.setOnClickListener(v -> {
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        ConfirmCallback cb = onConfirmCallback;
+                        if (cb != null) cb.onConfirm(false);
+                    });
+                    pill.addView(noBtn, noLp);
+
+                    TextView sendBtn = new TextView(this);
+                    sendBtn.setText("完成");
+                    sendBtn.setSingleLine(true);
+                    sendBtn.setTextColor(Color.WHITE);
+                    sendBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+                    sendBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+                    GradientDrawable sendBg = new GradientDrawable();
+                    sendBg.setColor(0xFF10B981);
+                    sendBg.setCornerRadius(dp(999));
+                    sendBtn.setBackground(sendBg);
+                    LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    sendLp.setMarginStart(dp(6));
+                    sendBtn.setVisibility(View.GONE);
+                    sendBtn.setOnClickListener(v -> {
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        Runnable cb = onFinishSpeakCallback;
+                        if (cb != null) cb.run();
+                    });
+                    pill.addView(sendBtn, sendLp);
+
+                    TextView interruptBtn = new TextView(this);
+                    interruptBtn.setText("打断");
+                    interruptBtn.setSingleLine(true);
+                    interruptBtn.setTextColor(Color.WHITE);
+                    interruptBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+                    interruptBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+                    GradientDrawable intBg = new GradientDrawable();
+                    intBg.setColor(0xFF0284C7);
+                    intBg.setCornerRadius(dp(999));
+                    interruptBtn.setBackground(intBg);
+                    LinearLayout.LayoutParams intLp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    intLp.setMarginStart(dp(6));
+                    interruptBtn.setOnClickListener(v -> {
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        Runnable cb = onInterruptCallback;
+                        if (cb != null) cb.run();
+                    });
+                    pill.addView(interruptBtn, intLp);
+
+                    TextView stopBtn = new TextView(this);
+                    stopBtn.setText("停止");
+                    stopBtn.setSingleLine(true);
+                    stopBtn.setTextColor(Color.WHITE);
+                    stopBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+                    stopBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+                    GradientDrawable stopBg = new GradientDrawable();
+                    stopBg.setColor(0xFFEF4444);
+                    stopBg.setCornerRadius(dp(999));
+                    stopBtn.setBackground(stopBg);
+                    LinearLayout.LayoutParams stopLp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    stopLp.setMarginStart(dp(5));
+                    stopBtn.setOnClickListener(v -> {
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        hideOverlay();
+                        Runnable cb = onStopCallback;
+                        if (cb != null) cb.run();
+                    });
+                    pill.addView(stopBtn, stopLp);
+
+                    int[] initSz = getRealScreenSize();
+                    int pillWidth = Math.min(dp(348), Math.max(dp(260), initSz[0] - dp(24)));
+                    WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                            pillWidth,
+                            WindowManager.LayoutParams.WRAP_CONTENT,
+                            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                    | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                            PixelFormat.TRANSLUCENT);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                    }
+                    lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                    lp.x = savedOverlayX;
+                    lp.y = savedOverlayY >= 0 ? savedOverlayY : (getStatusBarHeight() + dp(10));
+
+                    // Allow user to smoothly drag the floating pill AND long-press (~450ms) to customize alpha & size!
+                    pill.setClickable(true);
+                    pill.setOnTouchListener(new View.OnTouchListener() {
+                        private float downRawX, downRawY;
+                        private int startX, startY;
+                        private boolean dragging = false;
+                        private boolean longPressed = false;
+                        private final Runnable longPressTask = () -> {
+                            if (!dragging && overlayView != null) {
+                                longPressed = true;
+                                hapticTick(false);
+                                showPillCustomizer();
+                            }
+                        };
+                        @Override
+                        public boolean onTouch(View v, MotionEvent event) {
+                            if (overlayLp == null || wm == null || overlayView == null) return false;
+                            switch (event.getActionMasked()) {
+                                case MotionEvent.ACTION_DOWN:
+                                    downRawX = event.getRawX();
+                                    downRawY = event.getRawY();
+                                    startX = overlayLp.x;
+                                    startY = overlayLp.y;
+                                    dragging = false;
+                                    longPressed = false;
+                                    mainHandler.removeCallbacks(longPressTask);
+                                    mainHandler.postDelayed(longPressTask, 450L);
+                                    return true;
+                                case MotionEvent.ACTION_MOVE: {
+                                    if (longPressed) return true;
+                                    float dx = event.getRawX() - downRawX;
+                                    float dy = event.getRawY() - downRawY;
+                                    if (!dragging && (Math.abs(dx) > dp(6) || Math.abs(dy) > dp(6))) {
+                                        dragging = true;
+                                        mainHandler.removeCallbacks(longPressTask);
+                                        hidePillCustomizer();
+                                    }
+                                    if (dragging) {
+                                        int[] sz = getRealScreenSize();
+                                        int maxX = Math.max(dp(40), sz[0] / 2 - dp(60));
+                                        int maxY = Math.max(dp(120), sz[1] - dp(120));
+                                        overlayLp.x = Math.max(-maxX, Math.min(maxX, startX + Math.round(dx)));
+                                        overlayLp.y = Math.max(getStatusBarHeight(), Math.min(maxY, startY + Math.round(dy)));
+                                        savedOverlayX = overlayLp.x;
+                                        savedOverlayY = overlayLp.y;
+                                        try { wm.updateViewLayout(overlayView, overlayLp); } catch (Throwable ignored) {}
+                                        refreshOverlayBounds();
+                                        return true;
+                                    }
+                                    return true;
+                                }
+                                case MotionEvent.ACTION_UP:
+                                case MotionEvent.ACTION_CANCEL:
+                                    mainHandler.removeCallbacks(longPressTask);
+                                    if (dragging) {
+                                        refreshOverlayBounds();
+                                        savePillPrefs();
+                                    }
+                                    return true;
+                            }
+                            return false;
+                        }
+                    });
+
+                    wm.addView(pill, lp);
+                    overlayView = pill;
+                    overlayLp = lp;
+                    overlayLabel = label;
+                    overlaySubLabel = sub;
+                    overlayDot = dot;
+                    overlaySendBtn = sendBtn;
+                    overlayInterruptBtn = interruptBtn;
+                    overlayStopBtn = stopBtn;
+                    overlayYesBtn = yesBtn;
+                    overlayNoBtn = noBtn;
+                    applyPillStyle();
+                    pill.post(this::refreshOverlayBounds);
+                }
+                currentOverlayMode = safeMode;
+                if (overlayLabel != null) {
+                    overlayLabel.setText(text == null || text.isEmpty() ? "语音控机运行中…" : text);
+                }
+                if (overlaySubLabel != null) {
+                    String subTxt = thought == null ? "" : thought.trim();
+                    if (subTxt.isEmpty()) {
+                        overlaySubLabel.setVisibility(View.GONE);
+                    } else {
+                        String prefix = "running".equals(safeMode) ? "思考：" : "";
+                        overlaySubLabel.setText(prefix + subTxt);
+                        overlaySubLabel.setVisibility(View.VISIBLE);
+                    }
+                }
+                boolean isConfirm = "confirm".equals(safeMode);
+                boolean isRunningMode = "running".equals(safeMode);
+                boolean isSpeakingMode = "speaking".equals(safeMode);
+                if (overlayYesBtn != null) overlayYesBtn.setVisibility(isConfirm ? View.VISIBLE : View.GONE);
+                if (overlayNoBtn != null) overlayNoBtn.setVisibility(isConfirm ? View.VISIBLE : View.GONE);
+                if (overlaySendBtn != null) overlaySendBtn.setVisibility(isSpeakingMode ? View.VISIBLE : View.GONE);
+                if (overlayInterruptBtn != null) overlayInterruptBtn.setVisibility(isRunningMode ? View.VISIBLE : View.GONE);
+                if (overlayStopBtn != null) overlayStopBtn.setVisibility(isConfirm ? View.GONE : View.VISIBLE);
+                if (overlayDot != null) {
+                    int dotColor = 0xFF38BDF8;
+                    if (isSpeakingMode) dotColor = 0xFF10B981;
+                    else if (isConfirm) dotColor = 0xFFF59E0B;
+                    else if ("listening".equals(safeMode)) dotColor = 0xFF22D3EE;
+                    GradientDrawable d = new GradientDrawable();
+                    d.setShape(GradientDrawable.OVAL);
+                    d.setColor(dotColor);
+                    overlayDot.setBackground(d);
+                    overlayDot.setScaleX(1f);
+                    overlayDot.setScaleY(1f);
+                    overlayDot.animate().alpha(0.35f).setDuration(200).withEndAction(() -> {
+                        if (overlayDot != null) overlayDot.animate().alpha(1f).setDuration(200).start();
+                    }).start();
+                }
+                if (overlayView != null) overlayView.post(this::refreshOverlayBounds);
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    /** Dynamic Island live microphone level pulse on the cross-app floating pill! */
+    public void updateOverlayAudioLevel(final float norm) {
+        String mode = currentOverlayMode;
+        if (!"listening".equals(mode) && !"speaking".equals(mode)) return;
+        long now = System.currentTimeMillis();
+        if (now - lastDotPulseMs < 80L) return;
+        lastDotPulseMs = now;
+        final float scale = 1.0f + Math.max(0f, Math.min(1f, norm)) * 0.65f;
+        mainHandler.post(() -> {
+            if (overlayDot != null && overlayView != null && overlayView.isAttachedToWindow()) {
+                overlayDot.setScaleX(scale);
+                overlayDot.setScaleY(scale);
+            }
+        });
+    }
+
+    /** Crisp micro-haptic confirmation (zero speaker audio leak into mic!). */
+    public void hapticTick(boolean doubleTick) {
+        try {
+            Vibrator vib = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            if (vib == null || !vib.hasVibrator()) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (doubleTick) {
+                    vib.vibrate(VibrationEffect.createWaveform(new long[] { 0, 16, 48, 22 }, new int[] { 0, 95, 0, 120 }, -1));
+                } else {
+                    vib.vibrate(VibrationEffect.createOneShot(18, 95));
+                }
+            } else {
+                vib.vibrate(doubleTick ? 35 : 16);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void refreshOverlayBounds() {
+        View v = overlayView;
+        if (v == null || !v.isAttachedToWindow()) {
+            overlayScreenRect = new Rect();
+            return;
+        }
+        int[] loc = new int[2];
+        v.getLocationOnScreen(loc);
+        int pad = dp(16);
+        overlayScreenRect = new Rect(
+                loc[0] - pad,
+                loc[1] - pad,
+                loc[0] + v.getWidth() + pad,
+                loc[1] + v.getHeight() + pad);
+    }
+
+    private boolean isPointNearOverlay(float x, float y) {
+        Rect r = overlayScreenRect;
+        return r != null && !r.isEmpty() && r.contains(Math.round(x), Math.round(y));
+    }
+
+    private boolean setOverlayTemporarilyHidden(final boolean hide) {
+        if (overlayView == null) return false;
+        final CountDownLatch latch = new CountDownLatch(1);
+        mainHandler.post(() -> {
+            try {
+                if (overlayView != null && overlayView.isAttachedToWindow() && wm != null && overlayLp != null) {
+                    overlayView.setVisibility(hide ? View.INVISIBLE : View.VISIBLE);
+                    if (hide) {
+                        overlayLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                    } else {
+                        overlayLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                    }
+                    wm.updateViewLayout(overlayView, overlayLp);
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                latch.countDown();
+            }
+        });
+        try { latch.await(150, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+        if (hide) {
+            try { Thread.sleep(24); } catch (InterruptedException ignored) {}
+        }
+        return true;
+    }
+
+    public void hideOverlay() {
+        agentBusy = false;
+        overlayScreenRect = new Rect();
+        mainHandler.post(() -> {
+            hidePillCustomizer();
+            if (overlayView != null && wm != null) {
+                try { wm.removeView(overlayView); } catch (Throwable ignored) {}
+            }
+            overlayView = null;
+            overlayLabel = null;
+            overlaySubLabel = null;
+            overlayDot = null;
+            overlaySendBtn = null;
+            overlayInterruptBtn = null;
+            overlayStopBtn = null;
+            overlayYesBtn = null;
+            overlayNoBtn = null;
+        });
+    }
+
+    public JSONObject captureScreenState(boolean withScreenshot) {
+        JSONObject out = new JSONObject();
+        int[] realSize = getRealScreenSize();
+        int screenW = realSize[0];
+        int screenH = realSize[1];
+        try {
+            out.put("screenWidth", screenW);
+            out.put("screenHeight", screenH);
+            AccessibilityNodeInfo root = findPrimaryAppRoot();
+            String pkg = "";
+            JSONArray nodes = new JSONArray();
+            if (root != null) {
+                CharSequence p = root.getPackageName();
+                pkg = p == null ? "" : p.toString();
+                collectNodes(root, nodes, screenW, screenH, 0);
+                try { root.recycle(); } catch (Throwable ignored) {}
+            }
+            // Always guarantee any currently focused EditText (e.g. WeChat MMEditText deep in ChatFooter) is included!
+            ensureFocusedEditableInNodes(nodes, screenW, screenH);
+            out.put("packageName", pkg);
+            out.put("nodes", nodes);
+            if (withScreenshot && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                String b64 = takeScaledScreenshotBase64(nodes, screenW, screenH);
+                if (b64 != null && !b64.isEmpty()) {
+                    out.put("screenshotBase64", b64);
+                }
+            }
+        } catch (Throwable t) {
+            try { out.put("error", t.getMessage()); } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    /** Picks the active application window root, avoiding null/IME/system overlay windows via getWindows(). */
+    private AccessibilityNodeInfo findPrimaryAppRoot() {
+        AccessibilityNodeInfo active = null;
+        try { active = getRootInActiveWindow(); } catch (Throwable ignored) {}
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            boolean activeIsGood = false;
+            if (active != null && active.getChildCount() > 0 && !isImePackage(active.getPackageName())) {
+                activeIsGood = true;
+            }
+            if (!activeIsGood) {
+                try {
+                    List<AccessibilityWindowInfo> wins = getWindows();
+                    if (wins != null) {
+                        AccessibilityNodeInfo best = null;
+                        int bestLayer = Integer.MIN_VALUE;
+                        for (AccessibilityWindowInfo w : wins) {
+                            if (w == null || w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                            AccessibilityNodeInfo r = w.getRoot();
+                            if (r == null) continue;
+                            if (w.getLayer() >= bestLayer) {
+                                if (best != null) try { best.recycle(); } catch (Throwable ignored) {}
+                                best = r;
+                                bestLayer = w.getLayer();
+                            } else {
+                                try { r.recycle(); } catch (Throwable ignored) {}
+                            }
+                        }
+                        if (best != null) {
+                            if (active != null) try { active.recycle(); } catch (Throwable ignored) {}
+                            return best;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        return active;
+    }
+
+    private boolean hasInteractiveDescendant(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 4) return false;
+        int n = node.getChildCount();
+        for (int i = 0; i < n; i++) {
+            AccessibilityNodeInfo c = null;
+            try {
+                c = node.getChild(i);
+                if (c == null || !c.isVisibleToUser()) continue;
+                if (c.isClickable() || c.isEditable() || c.isCheckable()) return true;
+                if (hasInteractiveDescendant(c, depth + 1)) return true;
+            } finally {
+                if (c != null) try { c.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+        return false;
+    }
+
+    private static boolean isNodeEditable(AccessibilityNodeInfo node) {
+        if (node == null) return false;
+        if (node.isEditable()) return true;
+        CharSequence cls = node.getClassName();
+        if (cls != null) {
+            String c = cls.toString().toLowerCase(Locale.ROOT);
+            if (c.contains("edittext") || c.contains("autocomplete") || c.contains("searchview") || c.contains("richedit")) {
+                return true;
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            try {
+                List<AccessibilityNodeInfo.AccessibilityAction> acts = node.getActionList();
+                if (acts != null) {
+                    for (AccessibilityNodeInfo.AccessibilityAction a : acts) {
+                        int id = a.getId();
+                        if (id == AccessibilityNodeInfo.ACTION_SET_TEXT || id == AccessibilityNodeInfo.ACTION_PASTE) {
+                            return true;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return false;
+    }
+
+    private static boolean isImePackage(CharSequence pkg) {
+        if (pkg == null) return false;
+        String ps = pkg.toString().toLowerCase(Locale.ROOT);
+        return ps.contains("inputmethod") || ps.contains("ime") || ps.contains("keyboard")
+                || ps.contains("honeyboard") || ps.contains("smartinput")
+                || ps.contains("sogou") || ps.contains("wetype") || ps.contains("baidu.input")
+                || ps.contains("iflytek") || ps.contains("qqpinyin") || "com.android.systemui".equals(ps);
+    }
+
+    private void ensureFocusedEditableInNodes(JSONArray nodes, int sw, int sh) {
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n != null && n.optInt("e", 0) == 1) return;
+        }
+        AccessibilityNodeInfo f = null;
+        try {
+            f = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (f != null && isNodeEditable(f) && f.isVisibleToUser()) {
+                Rect r = new Rect();
+                f.getBoundsInScreen(r);
+                if (r.width() > 6 && r.height() > 6) {
+                    JSONObject item = new JSONObject();
+                    item.put("id", nodes.length() + 1);
+                    item.put("x", Math.max(0, Math.min(sw, (r.left + r.right) / 2)));
+                    item.put("y", Math.max(0, Math.min(sh, (r.top + r.bottom) / 2)));
+                    CharSequence t = f.getText();
+                    String txt = (t != null && t.length() > 0) ? t.toString().trim() : "当前输入框";
+                    item.put("t", txt.length() > 48 ? txt.substring(0, 48) : txt);
+                    item.put("e", 1);
+                    nodes.put(item);
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (f != null) try { f.recycle(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void collectNodes(AccessibilityNodeInfo node, JSONArray out, int sw, int sh, int depth) {
+        if (node == null || depth > 45 || out.length() >= 380) return;
+        if (!node.isVisibleToUser()) return;
+
+        Rect r = new Rect();
+        node.getBoundsInScreen(r);
+        boolean validBounds = r.width() > 6 && r.height() > 6 && r.right > 0 && r.bottom > 0 && r.left < sw && r.top < sh;
+        String ownText = node.getText() == null ? "" : node.getText().toString().trim();
+        String ownDesc = node.getContentDescription() == null ? "" : node.getContentDescription().toString().trim();
+        boolean editable = isNodeEditable(node);
+        boolean interactive = node.isClickable() || editable || node.isCheckable();
+        boolean scrollable = node.isScrollable();
+
+        if (validBounds && interactive) {
+            // Merge descendant text into clickable/editable container so WeChat/Douyin/Taobao buttons carry their real label!
+            String merged = collectSubtreeLabel(node, 0);
+            String label = !ownText.isEmpty() ? ownText : (!ownDesc.isEmpty() ? ownDesc : merged);
+            // Also keep unlabeled clickable icons (magnifying glass, +, close X, heart, back arrow) for Set-of-Mark vision!
+            boolean isIconBtn = label.isEmpty() && !editable && !scrollable
+                    && r.width() >= dp(14) && r.height() >= dp(14)
+                    && r.width() <= sw * 0.42f && r.height() <= sh * 0.25f;
+            if (!label.isEmpty() || editable || isIconBtn) {
+                try {
+                    JSONObject item = new JSONObject();
+                    item.put("id", out.length() + 1);
+                    item.put("x", Math.max(0, Math.min(sw, (r.left + r.right) / 2)));
+                    item.put("y", Math.max(0, Math.min(sh, (r.top + r.bottom) / 2)));
+                    if (!label.isEmpty()) item.put("t", label.length() > 48 ? label.substring(0, 48) : label);
+                    else if (isIconBtn) {
+                        item.put("t", "图标");
+                        item.put("ico", 1);
+                    }
+                    if (editable) item.put("e", 1);
+                    else item.put("c", 1);
+                    if (scrollable) item.put("s", 1);
+                    out.put(item);
+                } catch (Throwable ignored) {}
+                // Only stop recursing into a clickable container when it has NO interactive children (e.g. don't hide search EditTexts, cart +, or heart buttons!)
+                if (!scrollable && !editable && r.width() < sw * 0.92f && r.height() < sh * 0.35f
+                        && !hasInteractiveDescendant(node, 0)) {
+                    return;
+                }
+            }
+        } else if (validBounds && (!ownText.isEmpty() || !ownDesc.isEmpty())) {
+            String label = !ownText.isEmpty() ? ownText : ownDesc;
+            try {
+                JSONObject item = new JSONObject();
+                item.put("id", out.length() + 1);
+                item.put("x", Math.max(0, Math.min(sw, (r.left + r.right) / 2)));
+                item.put("y", Math.max(0, Math.min(sh, (r.top + r.bottom) / 2)));
+                item.put("t", label.length() > 48 ? label.substring(0, 48) : label);
+                out.put(item);
+            } catch (Throwable ignored) {}
+        }
+
+        int count = node.getChildCount();
+        for (int i = 0; i < count && out.length() < 380; i++) {
+            AccessibilityNodeInfo child = null;
+            try {
+                child = node.getChild(i);
+                if (child != null) collectNodes(child, out, sw, sh, depth + 1);
+            } finally {
+                if (child != null) try { child.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private String collectSubtreeLabel(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 4) return "";
+        StringBuilder sb = new StringBuilder();
+        int count = node.getChildCount();
+        for (int i = 0; i < count && sb.length() < 48; i++) {
+            AccessibilityNodeInfo c = null;
+            try {
+                c = node.getChild(i);
+                if (c == null || !c.isVisibleToUser()) continue;
+                String t = c.getText() == null ? "" : c.getText().toString().trim();
+                String d = c.getContentDescription() == null ? "" : c.getContentDescription().toString().trim();
+                String part = !t.isEmpty() ? t : d;
+                if (!part.isEmpty()) {
+                    if (sb.length() > 0) sb.append(' ');
+                    sb.append(part);
+                } else {
+                    String sub = collectSubtreeLabel(c, depth + 1);
+                    if (!sub.isEmpty()) {
+                        if (sb.length() > 0) sb.append(' ');
+                        sb.append(sub);
+                    }
+                }
+            } finally {
+                if (c != null) try { c.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    /**
+     * Captures a crisp 640px screenshot with Set-of-Mark (SoM) red [id] badges stamped directly over
+     * interactive elements + subtle 0..1000 grid ticks so DeepSeek Vision achieves 98%+ pixel accuracy!
+     */
+    private String takeScaledScreenshotBase64(final JSONArray nodes, final int screenW, final int screenH) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return "";
+        // Respect AOSP/Samsung/OPPO/vivo/Honor 1-second AccessibilityService.takeScreenshot() cooldown
+        long sinceLast = System.currentTimeMillis() - lastScreenshotMs;
+        if (sinceLast >= 0 && sinceLast < 1060L) {
+            try { Thread.sleep(1060L - sinceLast); } catch (InterruptedException ignored) {}
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<String> ref = new AtomicReference<>("");
+        // Briefly hide our own floating pill so it NEVER blocks top search/nav bars in vision screenshots!
+        boolean hidPill = setOverlayTemporarilyHidden(true);
+        try {
+            lastScreenshotMs = System.currentTimeMillis();
+            takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
+                @Override
+                public void onSuccess(@NonNull ScreenshotResult result) {
+                    Bitmap hw = null;
+                    Bitmap soft = null;
+                    Bitmap scaled = null;
+                    Bitmap annotated = null;
+                    try {
+                        hw = Bitmap.wrapHardwareBuffer(result.getHardwareBuffer(), result.getColorSpace());
+                        if (hw != null) {
+                            soft = hw.copy(Bitmap.Config.ARGB_8888, false);
+                            int w = soft.getWidth();
+                            int h = soft.getHeight();
+                            int maxH = 640;
+                            if (h > maxH) {
+                                float ratio = (float) maxH / (float) h;
+                                scaled = Bitmap.createScaledBitmap(soft, Math.max(1, Math.round(w * ratio)), maxH, true);
+                            } else {
+                                scaled = soft;
+                            }
+                            annotated = scaled.copy(Bitmap.Config.ARGB_8888, true);
+                            drawSetOfMarkOverlay(annotated, nodes, Math.max(1, screenW), Math.max(1, screenH));
+                            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                            annotated.compress(Bitmap.CompressFormat.JPEG, 56, baos);
+                            ref.set(Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP));
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        try { result.getHardwareBuffer().close(); } catch (Throwable ignored) {}
+                        if (annotated != null) annotated.recycle();
+                        if (scaled != null && scaled != soft) scaled.recycle();
+                        if (soft != null) soft.recycle();
+                        if (hw != null) hw.recycle();
+                        latch.countDown();
+                    }
+                }
+
+                @Override
+                public void onFailure(int errorCode) {
+                    latch.countDown();
+                }
+            });
+            latch.await(2200, TimeUnit.MILLISECONDS);
+        } catch (Throwable ignored) {
+        } finally {
+            if (hidPill) setOverlayTemporarilyHidden(false);
+        }
+        return ref.get();
+    }
+
+    private void drawSetOfMarkOverlay(Bitmap bmp, JSONArray nodes, int screenW, int screenH) {
+        if (bmp == null) return;
+        Canvas c = new Canvas(bmp);
+        int bw = bmp.getWidth();
+        int bh = bmp.getHeight();
+
+        // 1. Subtle 200/400/600/800 edge coordinate ticks for sub-1% coordinate reading
+        Paint tickPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        tickPaint.setColor(0x8822D3EE);
+        tickPaint.setStrokeWidth(1.2f);
+        Paint tickTxt = new Paint(Paint.ANTI_ALIAS_FLAG);
+        tickTxt.setColor(0xDD38BDF8);
+        tickTxt.setTextSize(9.5f);
+        tickTxt.setTypeface(Typeface.MONOSPACE);
+        for (int g = 200; g <= 800; g += 200) {
+            float gx = bw * (g / 1000f);
+            float gy = bh * (g / 1000f);
+            c.drawLine(gx, 0, gx, 8, tickPaint);
+            c.drawText(String.valueOf(g), gx + 2, 10, tickTxt);
+            c.drawLine(0, gy, 8, gy, tickPaint);
+            c.drawText(String.valueOf(g), 2, gy - 2, tickTxt);
+        }
+
+        if (nodes == null || nodes.length() == 0) return;
+        // 2. High-contrast compact red Set-of-Mark badges on interactive controls (collision-free)
+        Paint boxBg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        boxBg.setColor(0xDCE11D48);
+        Paint boxBorder = new Paint(Paint.ANTI_ALIAS_FLAG);
+        boxBorder.setStyle(Paint.Style.STROKE);
+        boxBorder.setColor(0xFFFFFFFF);
+        boxBorder.setStrokeWidth(1.2f);
+        Paint idTxt = new Paint(Paint.ANTI_ALIAS_FLAG);
+        idTxt.setColor(0xFFFFFFFF);
+        idTxt.setTextSize(10.5f);
+        idTxt.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        idTxt.setTextAlign(Paint.Align.CENTER);
+
+        List<float[]> placed = new ArrayList<>();
+        int count = 0;
+        for (int i = 0; i < nodes.length() && count < 36; i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null) continue;
+            if (n.optInt("c", 0) != 1 && n.optInt("e", 0) != 1) continue;
+            int id = n.optInt("id", i + 1);
+            float cx = n.optInt("x", 0) * (bw / (float) screenW);
+            float cy = n.optInt("y", 0) * (bh / (float) screenH);
+            if (cx < 4 || cy < 4 || cx > bw - 4 || cy > bh - 4) continue;
+            boolean clash = false;
+            for (float[] p : placed) {
+                if (Math.abs(p[0] - cx) < 18f && Math.abs(p[1] - cy) < 15f) {
+                    clash = true;
+                    break;
+                }
+            }
+            if (clash) continue;
+            placed.add(new float[] { cx, cy });
+            count++;
+
+            String txt = String.valueOf(id);
+            float halfW = Math.max(8.5f, idTxt.measureText(txt) * 0.5f + 3.5f);
+            float halfH = 7.2f;
+            float rx = Math.max(halfW + 1f, Math.min(bw - halfW - 1f, cx));
+            float ry = Math.max(halfH + 1f, Math.min(bh - halfH - 1f, cy));
+            RectF rf = new RectF(rx - halfW, ry - halfH, rx + halfW, ry + halfH);
+            c.drawRoundRect(rf, 4f, 4f, boxBg);
+            c.drawRoundRect(rf, 4f, 4f, boxBorder);
+            c.drawText(txt, rx, ry + 3.6f, idTxt);
+        }
+    }
+
+    public void showTapRipple(final float x, final float y) {
+        mainHandler.post(() -> {
+            if (wm == null) wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+            if (wm == null) return;
+            try {
+                final int size = dp(56);
+                final View ring = new View(this);
+                GradientDrawable bg = new GradientDrawable();
+                bg.setShape(GradientDrawable.OVAL);
+                bg.setColor(0x3338BDF8);
+                bg.setStroke(dp(3), 0xFF38BDF8);
+                ring.setBackground(bg);
+                ring.setScaleX(0.28f);
+                ring.setScaleY(0.28f);
+                ring.setAlpha(0.95f);
+
+                WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                        size,
+                        size,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        PixelFormat.TRANSLUCENT);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                }
+                lp.gravity = Gravity.TOP | Gravity.START;
+                lp.x = Math.round(x - size / 2f);
+                lp.y = Math.round(y - size / 2f);
+                wm.addView(ring, lp);
+
+                ring.animate()
+                        .scaleX(1.25f)
+                        .scaleY(1.25f)
+                        .alpha(0f)
+                        .setDuration(420L)
+                        .withEndAction(() -> {
+                            try { wm.removeViewImmediate(ring); } catch (Throwable ignored) {}
+                        })
+                        .start();
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    public boolean tap(float x, float y, long durationMs) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false;
+        // Auto-passthrough if target sits underneath our own top floating pill (e.g. WeChat/Douyin search bars!)
+        boolean hidPill = isPointNearOverlay(x, y) && setOverlayTemporarilyHidden(true);
+        try {
+            showTapRipple(x, y);
+            Path path = new Path();
+            path.moveTo(x, y);
+            GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(
+                    path, 0, Math.max(40, durationMs));
+            return dispatchSync(new GestureDescription.Builder().addStroke(stroke).build());
+        } finally {
+            if (hidPill) setOverlayTemporarilyHidden(false);
+        }
+    }
+
+    public boolean doubleTap(float x, float y) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false;
+        boolean ok1 = tap(x, y, 42L);
+        try { Thread.sleep(75); } catch (InterruptedException ignored) {}
+        boolean ok2 = tap(x, y, 42L);
+        return ok1 || ok2;
+    }
+
+    public boolean swipe(float x1, float y1, float x2, float y2, long durationMs) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false;
+        boolean hidPill = (isPointNearOverlay(x1, y1) || isPointNearOverlay(x2, y2)) && setOverlayTemporarilyHidden(true);
+        try {
+            showTapRipple(x1, y1);
+            Path path = new Path();
+            path.moveTo(x1, y1);
+            path.lineTo(x2, y2);
+            GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(
+                    path, 0, Math.max(120, Math.min(2000, durationMs)));
+            return dispatchSync(new GestureDescription.Builder().addStroke(stroke).build());
+        } finally {
+            if (hidPill) setOverlayTemporarilyHidden(false);
+        }
+    }
+
+    private boolean dispatchSync(GestureDescription gesture) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicBoolean ok = new AtomicBoolean(false);
+        mainHandler.post(() -> {
+            try {
+                boolean started = dispatchGesture(gesture, new GestureResultCallback() {
+                    @Override public void onCompleted(GestureDescription d) { ok.set(true); latch.countDown(); }
+                    @Override public void onCancelled(GestureDescription d) { ok.set(false); latch.countDown(); }
+                }, null);
+                if (!started) latch.countDown();
+            } catch (Throwable t) {
+                latch.countDown();
+            }
+        });
+        try { latch.await(3000, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+        return ok.get();
+    }
+
+    private boolean setClipboardOnMainThread(final String text) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicBoolean ok = new AtomicBoolean(false);
+        mainHandler.post(() -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("agent_input", text));
+                    ok.set(true);
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                latch.countDown();
+            }
+        });
+        try { latch.await(1200, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+        return ok.get();
+    }
+
+    private static boolean didTextLand(AccessibilityNodeInfo node, String expected) {
+        if (node == null || expected == null || expected.isEmpty()) return true;
+        try {
+            node.refresh();
+            if (node.isPassword()) return true; // password fields mask text
+            CharSequence cur = node.getText();
+            if (cur == null) return false;
+            String actual = cur.toString();
+            if (actual.isEmpty()) return false;
+            if (actual.contains(expected)) return true;
+            // Some apps strip spaces/newlines or show hint text when empty
+            CharSequence hint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? node.getHintText() : null;
+            if (hint != null && actual.equals(hint.toString())) return false;
+            String aTrim = actual.replaceAll("\\s+", "");
+            String eTrim = expected.replaceAll("\\s+", "");
+            return !eTrim.isEmpty() && aTrim.contains(eTrim);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private AccessibilityNodeInfo findEditableAcrossWindows(float tapX, float tapY, boolean focusedOnly) {
+        // 0. Service-level findFocus(FOCUS_INPUT) queries WindowManager directly with ZERO tree-depth limit!
+        //    Accept ANY non-IME focused input node even if WeChat/obfuscated views report isEditable() == false!
+        try {
+            AccessibilityNodeInfo directFocus = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (directFocus != null) {
+                if (!isImePackage(directFocus.getPackageName()) && directFocus.isVisibleToUser()) {
+                    return directFocus;
+                }
+                try { directFocus.recycle(); } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+
+        List<AccessibilityNodeInfo> roots = new ArrayList<>();
+        try {
+            AccessibilityNodeInfo active = getRootInActiveWindow();
+            if (active != null) roots.add(active);
+        } catch (Throwable ignored) {}
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            try {
+                List<AccessibilityWindowInfo> wins = getWindows();
+                if (wins != null) {
+                    for (AccessibilityWindowInfo w : wins) {
+                        if (w == null) continue;
+                        int type = w.getType();
+                        if (type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                                || type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+                                || type == AccessibilityWindowInfo.TYPE_SYSTEM) {
+                            continue;
+                        }
+                        AccessibilityNodeInfo r = w.getRoot();
+                        if (r != null) roots.add(r);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        AccessibilityNodeInfo best = null;
+        try {
+            // 1. Prefer already-focused input node (even if custom/obfuscated View reports isEditable() == false!)
+            for (AccessibilityNodeInfo r : roots) {
+                AccessibilityNodeInfo f = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                if (f != null) {
+                    if (!isImePackage(f.getPackageName()) && f.isVisibleToUser()) {
+                        best = f;
+                        break;
+                    }
+                    try { f.recycle(); } catch (Throwable ignored) {}
+                }
+            }
+            if (best != null || focusedOnly) {
+                return best;
+            }
+            // 2. If tap coordinates given, prefer visible editable node containing or nearest to (tapX, tapY)
+            if (tapX > 0 && tapY > 0) {
+                for (AccessibilityNodeInfo r : roots) {
+                    AccessibilityNodeInfo hit = findEditableNearPoint(r, tapX, tapY, 0);
+                    if (hit != null) {
+                        best = hit;
+                        break;
+                    }
+                }
+            }
+            // 3. Fallback: first visible editable node in app windows
+            if (best == null) {
+                for (AccessibilityNodeInfo r : roots) {
+                    AccessibilityNodeInfo hit = findFirstEditable(r, 0);
+                    if (hit != null) {
+                        best = hit;
+                        break;
+                    }
+                }
+            }
+            // 4. Last-resort node-at-point fallback for obfuscated search bars (e.g. WeChat FTSMainUI!)
+            if (best == null && tapX > 0 && tapY > 0) {
+                for (AccessibilityNodeInfo r : roots) {
+                    AccessibilityNodeInfo hit = findSmallestNodeAtPoint(r, tapX, tapY, 0);
+                    if (hit != null) {
+                        best = hit;
+                        break;
+                    }
+                }
+            }
+            return best;
+        } finally {
+            for (AccessibilityNodeInfo r : roots) {
+                try { r.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private AccessibilityNodeInfo findSmallestNodeAtPoint(AccessibilityNodeInfo node, float x, float y, int depth) {
+        if (node == null || depth > 48 || !node.isVisibleToUser()) return null;
+        Rect r = new Rect();
+        node.getBoundsInScreen(r);
+        if (x < r.left || x > r.right || y < r.top || y > r.bottom) return null;
+        AccessibilityNodeInfo bestChild = null;
+        int n = node.getChildCount();
+        for (int i = 0; i < n; i++) {
+            AccessibilityNodeInfo c = node.getChild(i);
+            if (c == null) continue;
+            try {
+                AccessibilityNodeInfo sub = findSmallestNodeAtPoint(c, x, y, depth + 1);
+                if (sub != null) {
+                    if (bestChild != null) try { bestChild.recycle(); } catch (Throwable ignored) {}
+                    bestChild = sub;
+                }
+            } finally {
+                try { c.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+        if (bestChild != null) return bestChild;
+        if (node.isClickable() || node.isFocusable() || isNodeEditable(node)) {
+            return AccessibilityNodeInfo.obtain(node);
+        }
+        return null;
+    }
+
+    /**
+     * Universal Tier-4 fallback for obfuscated inputs (WeChat FTS search / custom XWeb / Flutter):
+     * copies text to clipboard on main thread, long-presses the input box to open Android/WeChat's
+     * native floating menu, and taps "粘贴" / "Paste"!
+     */
+    private boolean tryLongPressAndPaste(String text, float x, float y) {
+        if (x <= 0f || y <= 0f) return false;
+        if (!setClipboardOnMainThread(text)) return false;
+        try { Thread.sleep(60); } catch (InterruptedException ignored) {}
+        tap(x, y, 680L);
+        try { Thread.sleep(380); } catch (InterruptedException ignored) {}
+        return clickPastePopupButton();
+    }
+
+    private boolean clickPastePopupButton() {
+        List<AccessibilityNodeInfo> roots = new ArrayList<>();
+        try {
+            AccessibilityNodeInfo active = getRootInActiveWindow();
+            if (active != null) roots.add(active);
+        } catch (Throwable ignored) {}
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            try {
+                List<AccessibilityWindowInfo> wins = getWindows();
+                if (wins != null) {
+                    for (AccessibilityWindowInfo w : wins) {
+                        if (w == null || w.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue;
+                        AccessibilityNodeInfo r = w.getRoot();
+                        if (r != null) roots.add(r);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        try {
+            for (AccessibilityNodeInfo r : roots) {
+                AccessibilityNodeInfo pasteNode = findPasteNode(r, 0);
+                if (pasteNode != null) {
+                    try {
+                        Rect b = new Rect();
+                        pasteNode.getBoundsInScreen(b);
+                        boolean clicked = pasteNode.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                        if (!clicked && b.width() > 4 && b.height() > 4) {
+                            clicked = tap((b.left + b.right) / 2f, (b.top + b.bottom) / 2f, 50L);
+                        }
+                        if (clicked) {
+                            try { Thread.sleep(140); } catch (InterruptedException ignored) {}
+                            return true;
+                        }
+                    } finally {
+                        try { pasteNode.recycle(); } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        } finally {
+            for (AccessibilityNodeInfo r : roots) {
+                try { r.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+        return false;
+    }
+
+    private AccessibilityNodeInfo findPasteNode(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 24 || !node.isVisibleToUser()) return null;
+        CharSequence t = node.getText();
+        CharSequence d = node.getContentDescription();
+        String s = (t != null && t.length() > 0 ? t.toString() : (d != null ? d.toString() : "")).replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
+        if ("粘贴".equals(s) || "黏贴".equals(s) || "paste".equals(s)) {
+            return AccessibilityNodeInfo.obtain(node);
+        }
+        int n = node.getChildCount();
+        for (int i = 0; i < n; i++) {
+            AccessibilityNodeInfo c = node.getChild(i);
+            if (c == null) continue;
+            try {
+                AccessibilityNodeInfo found = findPasteNode(c, depth + 1);
+                if (found != null) return found;
+            } finally {
+                try { c.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findEditableNearPoint(AccessibilityNodeInfo node, float x, float y, int depth) {
+        if (node == null || depth > 48) return null;
+        if (node.isVisibleToUser() && isNodeEditable(node)) {
+            Rect r = new Rect();
+            node.getBoundsInScreen(r);
+            int pad = dp(36);
+            if (x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad) {
+                return AccessibilityNodeInfo.obtain(node);
+            }
+        }
+        int n = node.getChildCount();
+        for (int i = 0; i < n; i++) {
+            AccessibilityNodeInfo c = node.getChild(i);
+            if (c == null) continue;
+            try {
+                AccessibilityNodeInfo found = findEditableNearPoint(c, x, y, depth + 1);
+                if (found != null) return found;
+            } finally {
+                try { c.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Tier-0 (Android 13+ / API 33+): System-level AccessibilityInputConnection.commitText()!
+     * Writes directly into ANY focused input box (even WeChat FTSMainUI / MMEditText that exposes 0 Accessibility nodes!)
+     * without needing EditText nodes, clipboard, or tapping soft keyboard keys!
+     */
+    private boolean tryCommitTextViaIme(final String text, final boolean submit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false;
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicBoolean ok = new AtomicBoolean(false);
+        final int[] editorActionHolder = new int[] { 0 };
+        mainHandler.post(() -> {
+            try {
+                InputMethod ime = getInputMethod();
+                if (ime != null) {
+                    InputMethod.AccessibilityInputConnection ic = ime.getCurrentInputConnection();
+                    if (ic != null) {
+                        ic.commitText(text, 1, null);
+                        android.view.inputmethod.EditorInfo ei = ime.getCurrentInputEditorInfo();
+                        if (ei != null) {
+                            editorActionHolder[0] = ei.imeOptions & android.view.inputmethod.EditorInfo.IME_MASK_ACTION;
+                        }
+                        ok.set(true);
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                latch.countDown();
+            }
+        });
+        try { latch.await(1500, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+        if (!ok.get()) return false;
+
+        if (submit) {
+            try { Thread.sleep(220); } catch (InterruptedException ignored) {}
+            final int actId = editorActionHolder[0];
+            boolean hasExplicitImeAction = actId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                    || actId == android.view.inputmethod.EditorInfo.IME_ACTION_GO
+                    || actId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND
+                    || actId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE;
+            if (hasExplicitImeAction) {
+                final CountDownLatch actLatch = new CountDownLatch(1);
+                mainHandler.post(() -> {
+                    try {
+                        InputMethod ime = getInputMethod();
+                        InputMethod.AccessibilityInputConnection ic = ime == null ? null : ime.getCurrentInputConnection();
+                        if (ic != null) ic.performEditorAction(actId);
+                    } catch (Throwable ignored) {
+                    } finally {
+                        actLatch.countDown();
+                    }
+                });
+                try { actLatch.await(800, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+            } else {
+                // Chat boxes (e.g. WeChat chat where IME action is NONE): try tapping green "发送" button
+                clickNearbySubmitButton(0);
+            }
+        }
+        return true;
+    }
+
+    public boolean typeText(String text, float tapX, float tapY, boolean submit) {
+        if (text == null) return false;
+        AccessibilityNodeInfo target = null;
+        try {
+            // Tier 0 (Android 13+): System AccessibilityInputConnection works even when WeChat hides 100% of its UI tree!
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                boolean imeVisible = getActiveImeBounds() != null;
+                if (!imeVisible && tapX > 0 && tapY > 0) {
+                    tap(tapX, tapY, 50L);
+                    try { Thread.sleep(360); } catch (InterruptedException ignored) {}
+                }
+                if (tryCommitTextViaIme(text, submit)) {
+                    lastTypeDebug = "imeCommitOK";
+                    return true;
+                }
+                // If first commit had no InputConnection yet (e.g. box wasn't focused), tap once and retry IME commit!
+                if (imeVisible && tapX > 0 && tapY > 0) {
+                    tap(tapX, tapY, 50L);
+                    try { Thread.sleep(320); } catch (InterruptedException ignored) {}
+                    if (tryCommitTextViaIme(text, submit)) {
+                        lastTypeDebug = "imeCommitRetryOK";
+                        return true;
+                    }
+                }
+            }
+
+            // Check if an editable field is ALREADY focused (avoid redundant tap that pops up WeChat's paste toolbar!)
+            AccessibilityNodeInfo focused = findEditableAcrossWindows(tapX, tapY, true);
+            boolean needTap = (tapX > 0 && tapY > 0);
+            if (focused != null) {
+                if (!needTap) {
+                    target = focused;
+                } else {
+                    Rect r = new Rect();
+                    focused.getBoundsInScreen(r);
+                    int pad = dp(48);
+                    if (tapX >= r.left - pad && tapX <= r.right + pad && tapY >= r.top - pad && tapY <= r.bottom + pad) {
+                        target = focused;
+                        needTap = false;
+                    } else {
+                        try { focused.recycle(); } catch (Throwable ignored) {}
+                    }
+                }
+            }
+
+            if (needTap) {
+                tap(tapX, tapY, 50L);
+                try { Thread.sleep(280); } catch (InterruptedException ignored) {}
+            }
+            if (target == null) {
+                target = findEditableAcrossWindows(tapX, tapY, false);
+            }
+            // In WeChat/QQ chat voice-input mode ("按住 说话"), no EditText exists until tapping "切换到键盘"!
+            if (target == null && trySwitchChatVoiceToKeyboard()) {
+                try { Thread.sleep(320); } catch (InterruptedException ignored) {}
+                target = findEditableAcrossWindows(0, 0, false);
+            }
+            if (target == null) {
+                // Even if Accessibility exposes ZERO nodes for the input box, try universal long-press -> "粘贴"!
+                if (tapX > 0 && tapY > 0 && tryLongPressAndPaste(text, tapX, tapY)) {
+                    lastTypeDebug = "longPressPasteOK";
+                    okSubmitIfNeeded(text, tapY, submit, null);
+                    return true;
+                }
+                lastTypeDebug = "noEditableFound";
+                return false;
+            }
+
+            Rect targetBounds = new Rect();
+            target.getBoundsInScreen(targetBounds);
+            float boxX = tapX > 0 ? tapX : (targetBounds.left + targetBounds.right) / 2f;
+            float boxY = tapY > 0 ? tapY : (targetBounds.top + targetBounds.bottom) / 2f;
+
+            if (!target.isFocused()) {
+                target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                try { Thread.sleep(60); } catch (InterruptedException ignored) {}
+            }
+
+            // 1. Try standard ACTION_SET_TEXT and VERIFY text actually landed (WeChat MMEditText often ignores it!)
+            Bundle args = new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+            boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+            if (ok && !text.isEmpty()) {
+                try { Thread.sleep(70); } catch (InterruptedException ignored) {}
+                if (!didTextLand(target, text)) {
+                    ok = false;
+                } else {
+                    lastTypeDebug = "setTextOK";
+                }
+            } else if (ok) {
+                lastTypeDebug = "setTextOK";
+            }
+
+            // 2. Reliable Clipboard + ACTION_PASTE fallback (runs ClipboardManager on Main Looper!)
+            if (!ok) {
+                if (setClipboardOnMainThread(text)) {
+                    try { Thread.sleep(55); } catch (InterruptedException ignored) {}
+                    if (!target.isFocused()) {
+                        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                        try { Thread.sleep(50); } catch (InterruptedException ignored) {}
+                    }
+                    CharSequence existing = target.getText();
+                    CharSequence hint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? target.getHintText() : null;
+                    if (existing != null && existing.length() > 0 && (hint == null || !existing.toString().equals(hint.toString()))) {
+                        Bundle sel = new Bundle();
+                        sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0);
+                        sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, existing.length());
+                        target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel);
+                    }
+                    boolean pasted = target.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+                    try { Thread.sleep(85); } catch (InterruptedException ignored) {}
+                    ok = didTextLand(target, text) || pasted;
+                    if (ok) lastTypeDebug = "pasteOK";
+                    // 3. Retry with ACTION_CLICK + focus + SET_TEXT/PASTE
+                    if (!ok) {
+                        target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                        try { Thread.sleep(100); } catch (InterruptedException ignored) {}
+                        target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+                        try { Thread.sleep(70); } catch (InterruptedException ignored) {}
+                        if (!didTextLand(target, text)) {
+                            target.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+                            try { Thread.sleep(85); } catch (InterruptedException ignored) {}
+                        }
+                        ok = didTextLand(target, text);
+                        if (ok) lastTypeDebug = "retryOK";
+                    }
+                } else {
+                    lastTypeDebug = "clipboardBlocked";
+                }
+            }
+
+            // 4. Universal Long-Press -> Tap "粘贴" fallback when WeChat/obfuscated View blocks both SET_TEXT & ACTION_PASTE!
+            if (!ok && boxX > 0 && boxY > 0) {
+                if (tryLongPressAndPaste(text, boxX, boxY)) {
+                    ok = true;
+                    lastTypeDebug = "longPressPasteOK";
+                } else if (lastTypeDebug.isEmpty()) {
+                    lastTypeDebug = "allInputMethodsFailed";
+                }
+            }
+
+            if (ok && submit) {
+                okSubmitIfNeeded(text, boxY, true, target);
+            }
+            return ok;
+        } catch (Throwable t) {
+            lastTypeDebug = "err:" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+            return false;
+        } finally {
+            if (target != null) try { target.recycle(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void okSubmitIfNeeded(String text, float boxY, boolean submit, AccessibilityNodeInfo target) {
+        if (!submit) return;
+        String curPkg = getCurrentPackageName();
+        boolean isChatApp = "com.tencent.mm".equals(curPkg)
+                || "com.tencent.mobileqq".equals(curPkg)
+                || "com.alibaba.android.rimet".equals(curPkg)
+                || "com.ss.android.lark".equals(curPkg);
+        if (isChatApp) {
+            try { Thread.sleep(260); } catch (InterruptedException ignored) {}
+            if (!clickNearbySubmitButton(boxY)) {
+                if (target != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
+                }
+            }
+        } else {
+            long beforeWinState = lastWindowStateMs;
+            boolean imeSubmitted = false;
+            if (target != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try { Thread.sleep(85); } catch (InterruptedException ignored) {}
+                imeSubmitted = target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
+            }
+            try { Thread.sleep(200); } catch (InterruptedException ignored) {}
+            boolean windowChanged = lastWindowStateMs > beforeWinState;
+            boolean stillHoldingText = target != null && !text.isEmpty() && didTextLand(target, text);
+            if (!windowChanged && (!imeSubmitted || stillHoldingText)) {
+                clickNearbySubmitButton(boxY);
+            }
+        }
+    }
+
+    private boolean trySwitchChatVoiceToKeyboard() {
+        try {
+            JSONObject st = captureScreenState(false);
+            JSONArray nodes = st.optJSONArray("nodes");
+            if (nodes == null) return false;
+            for (int i = 0; i < nodes.length(); i++) {
+                JSONObject n = nodes.optJSONObject(i);
+                if (n == null || n.optInt("c", 0) != 1) continue;
+                String t = n.optString("t", "").replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
+                if (t.contains("切换到键盘") || t.equals("键盘") || t.contains("文字输入")) {
+                    return tap((float) n.optDouble("x", 0), (float) n.optDouble("y", 0), 50L);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private boolean clickNearbySubmitButton(float inputY) {
+        try {
+            JSONObject st = captureScreenState(false);
+            JSONArray nodes = st.optJSONArray("nodes");
+            if (nodes == null) return false;
+            String[] submitLabels = { "发送", "发送消息", "搜索", "查找", "确定", "前往", "search", "send" };
+            JSONObject best = null;
+            int bestScore = -1;
+            int sw = st.optInt("screenWidth", 1080);
+            for (int i = 0; i < nodes.length(); i++) {
+                JSONObject n = nodes.optJSONObject(i);
+                if (n == null) continue;
+                boolean isClickable = n.optInt("c", 0) == 1;
+                String t = n.optString("t", "").replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
+                int nx = n.optInt("x", 0);
+                // Allow non-clickable text node only for exact send/search labels on the right edge (cross-OEM chat bars)
+                if (!isClickable && !(nx > sw * 0.70f && ("发送".equals(t) || "发送消息".equals(t) || "搜索".equals(t)))) {
+                    continue;
+                }
+                for (int k = 0; k < submitLabels.length; k++) {
+                    if (t.equals(submitLabels[k])) {
+                        int score = (isClickable ? 100 : 75) - k * 5;
+                        int ny = n.optInt("y", 0);
+                        if (inputY > 0 && Math.abs(ny - inputY) < 220) score += 30;
+                        if (nx > sw * 0.65f) score += 15;
+                        if (score > bestScore) {
+                            bestScore = score;
+                            best = n;
+                        }
+                    }
+                }
+            }
+            if (best != null) {
+                return tap((float) best.optDouble("x", 0), (float) best.optDouble("y", 0), 50L);
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private AccessibilityNodeInfo findFirstEditable(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 48) return null;
+        if (node.isVisibleToUser() && isNodeEditable(node)) return AccessibilityNodeInfo.obtain(node);
+        int n = node.getChildCount();
+        for (int i = 0; i < n; i++) {
+            AccessibilityNodeInfo c = node.getChild(i);
+            if (c == null) continue;
+            try {
+                AccessibilityNodeInfo found = findFirstEditable(c, depth + 1);
+                if (found != null) return found;
+            } finally {
+                try { c.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    public boolean performSystemAction(String name) {
+        if (name == null) return false;
+        switch (name.toLowerCase(Locale.ROOT)) {
+            case "back": return performGlobalAction(GLOBAL_ACTION_BACK);
+            case "home": return performGlobalAction(GLOBAL_ACTION_HOME);
+            case "recents": return performGlobalAction(GLOBAL_ACTION_RECENTS);
+            case "notifications": return performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
+            case "lock_screen":
+                return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
+            case "screenshot":
+                return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT);
+            default: return false;
+        }
+    }
+
+    private static class InstalledApp {
+        final String label;
+        final String lower;
+        final String pkg;
+        InstalledApp(String label, String pkg) {
+            this.label = label;
+            this.lower = label.toLowerCase(Locale.ROOT);
+            this.pkg = pkg;
+        }
+    }
+
+    private static volatile List<InstalledApp> cachedApps = new ArrayList<>();
+    private static volatile long lastAppScanMs = 0L;
+
+    private static List<InstalledApp> getInstalledApps(Context ctx, boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && !cachedApps.isEmpty() && now - lastAppScanMs < 60000L) {
+            return cachedApps;
+        }
+        List<InstalledApp> list = new ArrayList<>();
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            Intent main = new Intent(Intent.ACTION_MAIN, null);
+            main.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> apps = pm.queryIntentActivities(main, 0);
+            for (ResolveInfo ri : apps) {
+                CharSequence lbl = ri.loadLabel(pm);
+                String label = lbl == null ? "" : lbl.toString().trim();
+                String pkg = ri.activityInfo == null ? "" : ri.activityInfo.packageName;
+                if (!label.isEmpty() && !pkg.isEmpty()) {
+                    list.add(new InstalledApp(label, pkg));
+                }
+            }
+            cachedApps = list;
+            lastAppScanMs = now;
+        } catch (Throwable ignored) {}
+        return list;
+    }
+
+    private List<InstalledApp> getInstalledApps(boolean force) {
+        return getInstalledApps(this, force);
+    }
+
+    /**
+     * Dynamically matches ANY installed app or game on the phone (e.g. "三角洲" -> "三角洲行动", "王者" -> "王者荣耀")
+     * when the user starts a compound command like "打开三角洲行动..." or "打开小红书搜穿搭".
+     */
+    public String matchInstalledAppAtStart(String restText) {
+        if (restText == null || restText.trim().isEmpty()) return "";
+        String r = restText.trim().replaceFirst("^[，,\\s]+", "").toLowerCase(Locale.ROOT);
+        // Never mis-trigger app launch on common in-app phrases like "打开我的收藏/第一个/这个"
+        if (r.startsWith("我的") || r.startsWith("这个") || r.startsWith("那个")
+                || r.startsWith("第一") || r.startsWith("第二") || r.startsWith("第三")
+                || r.startsWith("全部") || r.startsWith("更多") || r.startsWith("上面") || r.startsWith("下面")) {
+            return "";
+        }
+        String[] knownAliases = {
+                "三角洲行动", "王者荣耀", "网易云音乐", "哔哩哔哩", "高德地图", "百度地图", "滴滴出行", "抖音极速版",
+                "小红书", "支付宝", "拼多多", "qq音乐", "饿了么", "三角洲",
+                "微信", "抖音", "淘宝", "美团", "京东", "微博", "知乎", "快手", "高德", "钉钉", "飞书", "b站", "王者", "设置", "qq"
+        };
+        for (String alias : knownAliases) {
+            if (r.startsWith(alias) && r.length() > alias.length()) {
+                return alias;
+            }
+        }
+        List<InstalledApp> apps = getInstalledApps(false);
+        String bestLabel = "";
+        int bestLen = 0;
+        for (InstalledApp app : apps) {
+            if (app.lower.length() >= 2 && r.startsWith(app.lower) && r.length() > app.lower.length() && app.lower.length() > bestLen) {
+                bestLabel = app.label;
+                bestLen = app.lower.length();
+            }
+        }
+        if (!bestLabel.isEmpty()) return bestLabel;
+        // Try 3-4 char prefix match (e.g. "三角洲" matching installed "三角洲行动")
+        for (int len = Math.min(4, r.length() - 1); len >= 3; len--) {
+            String prefix = r.substring(0, len);
+            for (InstalledApp app : apps) {
+                if (app.lower.startsWith(prefix)) {
+                    return app.label;
+                }
+            }
+        }
+        return "";
+    }
+
+    private static String resolveKnownAppPackage(String q) {
+        if (q == null) return "";
+        switch (q) {
+            case "微信": case "wechat": return "com.tencent.mm";
+            case "抖音": case "douyin": return "com.ss.android.ugc.aweme";
+            case "抖音极速版": return "com.ss.android.ugc.aweme.lite";
+            case "b站": case "哔哩哔哩": case "bilibili": return "tv.danmaku.bili";
+            case "淘宝": return "com.taobao.taobao";
+            case "美团": return "com.sankuai.meituan";
+            case "支付宝": return "com.eg.android.AlipayGphone";
+            case "小红书": return "com.xingin.xhs";
+            case "京东": return "com.jingdong.app.mall";
+            case "拼多多": return "com.xunmeng.pinduoduo";
+            case "高德": case "高德地图": return "com.autonavi.minimap";
+            case "百度地图": return "com.baidu.BaiduMap";
+            case "qq": return "com.tencent.mobileqq";
+            case "网易云": case "网易云音乐": return "com.netease.cloudmusic";
+            case "qq音乐": return "com.tencent.qqmusic";
+            case "微博": return "com.sina.weibo";
+            case "知乎": return "com.zhihu.android";
+            case "快手": return "com.smile.gifmaker";
+            case "饿了么": return "me.ele";
+            case "滴滴": case "滴滴出行": return "com.sdu.didi.psnger";
+            case "钉钉": return "com.alibaba.android.rimet";
+            case "飞书": return "com.ss.android.lark";
+            case "设置": case "系统设置": return "com.android.settings";
+            case "三角洲": case "三角洲行动": return "com.tencent.tmgp.dfm";
+            case "王者": case "王者荣耀": return "com.tencent.tmgp.sgame";
+            default: return "";
+        }
+    }
+
+    public String launchAppByName(String query) {
+        return launchAppByName(this, query);
+    }
+
+    /** Launches any installed app/game by name or alias without requiring AccessibilityService. */
+    public static String launchAppByName(Context ctx, String query) {
+        if (ctx == null || query == null || query.trim().isEmpty()) return "";
+        String q = query.trim().toLowerCase(Locale.ROOT);
+        PackageManager pm = ctx.getPackageManager();
+        // 1. Direct package name or well-known Chinese app alias (works across all OEMs & locales!)
+        String knownPkg = resolveKnownAppPackage(q);
+        Intent direct = pm.getLaunchIntentForPackage(knownPkg.isEmpty() ? query.trim() : knownPkg);
+        if (direct != null) {
+            try {
+                direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                ctx.startActivity(direct);
+                return query.trim();
+            } catch (Throwable ignored) {}
+        }
+        // 2. Normalize common OEM app name synonyms across Xiaomi, Huawei/HarmonyOS, Honor, OPPO, vivo, Samsung
+        String[] alts;
+        if ("相册".equals(q) || "图库".equals(q)) alts = new String[] { "相册", "图库" };
+        else if ("闹钟".equals(q) || "时钟".equals(q)) alts = new String[] { "闹钟", "时钟" };
+        else if ("短信".equals(q) || "信息".equals(q)) alts = new String[] { "短信", "信息" };
+        else if ("电话".equals(q) || "拨号".equals(q)) alts = new String[] { "电话", "拨号" };
+        else if ("备忘录".equals(q) || "笔记".equals(q) || "便签".equals(q)) alts = new String[] { "备忘录", "笔记", "便签", "原子笔记", "三星笔记" };
+        else if ("应用商店".equals(q) || "应用市场".equals(q) || "软件商店".equals(q)) alts = new String[] { "应用商店", "应用市场", "软件商店" };
+        else if ("文件管理".equals(q) || "我的文件".equals(q)) alts = new String[] { "文件管理", "我的文件" };
+        else if ("浏览器".equals(q)) alts = new String[] { "浏览器", "三星浏览器", "chrome" };
+        else alts = new String[] { q };
+
+        List<InstalledApp> apps = getInstalledApps(ctx, false);
+        String bestPkg = "";
+        String bestLabel = "";
+        int bestScore = 0;
+        for (InstalledApp app : apps) {
+            int score = 0;
+            for (String alt : alts) {
+                int s = 0;
+                if (app.lower.equals(alt) || app.pkg.toLowerCase(Locale.ROOT).equals(alt)) s = 100;
+                else if (app.lower.startsWith(alt)) s = 85;
+                else if (alt.length() >= 3 && app.lower.contains(alt)) s = 70 - Math.min(20, app.lower.length() - alt.length());
+                if (s > score) score = s;
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                bestPkg = app.pkg;
+                bestLabel = app.label;
+            }
+        }
+        // Require high confidence (exact/prefix, or >= 3-char substring) so in-app "打开视频/进入商城" doesn't hijack unrelated apps!
+        if (!bestPkg.isEmpty() && bestScore >= 60) {
+            Intent launch = pm.getLaunchIntentForPackage(bestPkg);
+            if (launch != null) {
+                try {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                    ctx.startActivity(launch);
+                    return bestLabel.isEmpty() ? bestPkg : bestLabel;
+                } catch (Throwable ignored) {}
+            }
+        }
+        return "";
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+}

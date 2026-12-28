@@ -1,0 +1,1449 @@
+package com.framegif.studio;
+
+import android.content.Context;
+import android.media.AudioManager;
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Pocket Voice Agent v5.0 — Final Ultimate Native Java Engine.
+ * - HTTP/TLS Keep-Alive socket pool + async connection pre-warming on session/speech onset
+ * - Speculative parallel screen capture (UI tree + SoM screenshot) overlapped with Qwen3-ASR STT (0ms capture wait!)
+ * - Adaptive DeepSeek-V4.1-Flash: fast non-thinking mode (~570ms text / ~1.2s SoM vision) + live SSE streaming escalation
+ * - Set-of-Mark (SoM) red [id] visual overlays on 640p screenshots + 0..1000 spatial grid + multi-step macro batching
+ * - Full-scenario 0~20ms local fast paths (App/Game launch, direct tap, direct type/search, like, swipe, skip-ad, screenshot)
+ */
+public class NativePhoneAgentRunner {
+    static {
+        System.setProperty("http.keepAlive", "true");
+        System.setProperty("http.maxConnections", "8");
+    }
+
+    public interface Listener {
+        void onStatus(String caption, String state);
+        void onTrace(String line);
+        void onRequestListen();
+        void onStopListen();
+        void onSessionEnded(String reason);
+    }
+
+    private static class RecentTurn {
+        final String goal;
+        final String summary;
+        final String pkg;
+        final long ts;
+
+        RecentTurn(String goal, String summary, String pkg) {
+            this.goal = goal;
+            this.summary = summary;
+            this.pkg = pkg == null ? "" : pkg;
+            this.ts = System.currentTimeMillis();
+        }
+    }
+
+    private static final String STT_URL = "https://api.siliconflow.cn/v1/audio/transcriptions";
+    private static final String STT_WARM_URL = "https://api.siliconflow.cn/";
+    private static final String STT_PRIMARY_MODEL = "Qwen/Qwen3-ASR-1.7B";
+    private static final String STT_FALLBACK_MODEL = "FunAudioLLM/SenseVoiceSmall";
+    private static final String STT_KEY = BuildConfig.SILICONFLOW_KEY;
+
+    private static final String DS_URL = "https://api.deepseek.com/chat/completions";
+    private static final String DS_WARM_URL = "https://api.deepseek.com/";
+    private static final String DS_MODEL = "deepseek-flash";
+    private static final String DS_KEY = BuildConfig.DEEPSEEK_KEY;
+
+    private static final String FALLBACK_URL = "https://fast.poolcode.top/v1/chat/completions";
+    private static final String FALLBACK_MODEL = "gpt-6.3-astra";
+    private static final String FALLBACK_KEY = BuildConfig.RELAY_KEY;
+
+    private static final Pattern SENSITIVE_RE = Pattern.compile(
+            "支付|付款|立即支付|确认支付|转账|发红包|删除|卸载|清空记录|清空聊天|清空数据|清空缓存|清除数据|注销|格式化|提交订单|退出登录");
+    private static final Pattern FILLER_RE = Pattern.compile(
+            "^[嗯哦啊哈呃额唉呵哎哟呀呢嘛吧哇啦喔噢]+$");
+    private static final Pattern EXIT_RE = Pattern.compile(
+            "^(退出语音|关闭语音|停止控机|结束控机|关闭助手|退出助手|退下|拜拜|再见)$");
+    private static final Pattern CANCEL_RE = Pattern.compile(
+            "^(停止|别动|停一下|暂停|算了|取消|不要点|等等)$");
+    private static final Pattern OPEN_ONLY_RE = Pattern.compile(
+            "^(?:帮我|请)?(?:打开|启动|玩一下|玩|进入|去|到)\\s*([^\\s，,。]{1,14})$");
+    private static final Pattern OPEN_COMPOUND_RE = Pattern.compile(
+            "^(?:帮我|请)?(?:打开|启动|进入|去|到)\\s*(.+)$");
+    private static final Pattern TAP_ONLY_RE = Pattern.compile(
+            "^(?:帮我|请)?(?:点击|点一下|点开|按一下|点)\\s*([^\\s，,。]{1,14})$");
+    private static final Pattern TYPE_ONLY_RE = Pattern.compile(
+            "^(?:帮我|请)?(?:输入|打字)\\s*(.+)$");
+    private static final Pattern SEARCH_ONLY_RE = Pattern.compile(
+            "^(?:帮我|请)?(?:搜索一下|搜一下|搜索|搜)\\s*(.+)$");
+
+    private final Context appCtx;
+    private final Listener listener;
+    private final ExecutorService worker = Executors.newCachedThreadPool();
+    private final AtomicBoolean sessionActive = new AtomicBoolean(false);
+    private final AtomicBoolean runningTask = new AtomicBoolean(false);
+    private final AtomicBoolean transcribing = new AtomicBoolean(false);
+    private final AtomicInteger runGen = new AtomicInteger(0);
+    private final List<RecentTurn> recentTurns = new ArrayList<>();
+
+    private volatile CountDownLatch confirmLatch = null;
+    private volatile boolean confirmResult = false;
+    private volatile long qwenSttDisabledUntilMs = 0L;
+    private volatile String lastSttTag = "Qwen3";
+    private volatile long lastPrewarmMs = 0L;
+
+    public NativePhoneAgentRunner(Context ctx, Listener listener) {
+        this.appCtx = ctx.getApplicationContext();
+        this.listener = listener;
+    }
+
+    public boolean isSessionActive() {
+        return sessionActive.get();
+    }
+
+    public boolean isRunningTask() {
+        return runningTask.get();
+    }
+
+    /** True while either executing an action loop OR waiting for network STT transcription. */
+    public boolean isBusy() {
+        return runningTask.get() || transcribing.get();
+    }
+
+    public void notifyMicOccupied() {
+        if (!sessionActive.get() || isBusy()) return;
+        trace("⚠ 麦克风暂被其他应用占用，自动等待释放…");
+        showOverlay("麦克风被占用", "等待释放或点此处重试", "listening");
+        notifyStatus("麦克风被其他应用占用，释放后将自动续听…", "listening");
+    }
+
+    public void notifyMicRestored() {
+        if (!sessionActive.get() || isBusy()) return;
+        trace("🔄 麦克风已恢复，继续聆听");
+        showOverlay("持续聆听中…", "请直接说指令（可拖拽 · 长按调大小/透明）", "listening");
+        notifyStatus("持续聆听中，请直接说话…", "listening");
+    }
+
+    /** Async TLS 1.3 socket pool warmup (throttled to every 25s, zero billing). */
+    public void prewarmConnections() {
+        long now = System.currentTimeMillis();
+        if (now - lastPrewarmMs < 25_000L) return;
+        lastPrewarmMs = now;
+        worker.execute(() -> warmUrl(STT_WARM_URL));
+        worker.execute(() -> warmUrl(DS_WARM_URL));
+    }
+
+    private static void warmUrl(String urlStr) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("HEAD");
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(3000);
+            conn.setRequestProperty("Connection", "keep-alive");
+            int code = conn.getResponseCode();
+            InputStream is = code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream();
+            if (is != null) {
+                byte[] buf = new byte[256];
+                while (is.read(buf) != -1) { /* drain so socket returns to keep-alive pool */ }
+                is.close();
+            }
+        } catch (Throwable ignored) {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    public void startSession() {
+        boolean alreadyActive = sessionActive.getAndSet(true);
+        PhoneAgentAccessibilityService.setSessionActive(true);
+        if (!VoiceAgentForegroundService.isRunning()) {
+            VoiceAgentForegroundService.start(appCtx);
+        }
+        prewarmConnections();
+        if (alreadyActive && isBusy()) {
+            return;
+        }
+        runningTask.set(false);
+        transcribing.set(false);
+        showOverlay("持续聆听中…", "请直接说指令（可拖拽 · 长按调大小/透明）", "listening");
+        notifyStatus("持续聆听中，请直接说话…", "listening");
+        if (!alreadyActive) {
+            trace("⚡ 语音控机引擎已就绪");
+        }
+        listener.onRequestListen();
+    }
+
+    /** Called when returning to our App foreground or tapping the wave pill to guarantee a live mic. */
+    public void resumeListeningOnForeground(String reason) {
+        if (!sessionActive.get() || isBusy()) return;
+        PhoneAgentAccessibilityService.setSessionActive(true);
+        if (!VoiceAgentForegroundService.isRunning()) {
+            VoiceAgentForegroundService.start(appCtx);
+        }
+        prewarmConnections();
+        trace("🔄 已重新唤醒麦克风(" + (reason == null ? "resume" : reason) + ")");
+        showOverlay("持续聆听中…", "请直接说指令（可拖拽 · 长按调大小/透明）", "listening");
+        notifyStatus("持续聆听中，请直接说话…", "listening");
+        listener.onRequestListen();
+    }
+
+    public void stopSession(String reason) {
+        boolean wasActive = sessionActive.getAndSet(false);
+        runGen.incrementAndGet();
+        runningTask.set(false);
+        transcribing.set(false);
+        resolveConfirm(false);
+        listener.onStopListen();
+        PhoneAgentAccessibilityService.setSessionActive(false);
+        VoiceAgentForegroundService.stop(appCtx);
+        PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+        if (svc != null) svc.hideOverlay();
+        if (wasActive && !"user_close".equals(reason)) {
+            listener.onSessionEnded(reason == null ? "" : reason);
+        }
+    }
+
+    public void interruptCurrentTask(boolean restartListen) {
+        runGen.incrementAndGet();
+        runningTask.set(false);
+        transcribing.set(false);
+        resolveConfirm(false);
+        listener.onStopListen();
+        if (!sessionActive.get()) return;
+        trace("⏹ 已手动打断，重新开麦");
+        showOverlay("已打断 · 请说出新指令", "持续聆听中", "listening");
+        notifyStatus("已打断 · 请说出新指令…", "listening");
+        if (restartListen) {
+            listener.onRequestListen();
+        }
+    }
+
+    public void resolveConfirm(boolean allowed) {
+        confirmResult = allowed;
+        CountDownLatch latch = confirmLatch;
+        confirmLatch = null;
+        if (latch != null) latch.countDown();
+    }
+
+    public void onAudioWavCaptured(final byte[] wavBytes, final long recMs) {
+        onAudioWavCaptured(wavBytes, recMs, false);
+    }
+
+    public void onAudioWavCaptured(final byte[] wavBytes, final long recMs, final boolean mediaDuring) {
+        if (!sessionActive.get() || isBusy()) return;
+        if (wavBytes == null || wavBytes.length < 44) {
+            final int emptyGen = runGen.get();
+            worker.execute(() -> {
+                sleepQuiet(650);
+                if (sessionActive.get() && !isBusy() && emptyGen == runGen.get()) {
+                    listener.onRequestListen();
+                }
+            });
+            return;
+        }
+        transcribing.set(true);
+        final int myGen = runGen.get();
+        worker.execute(() -> {
+            showOverlay("正在极速识别…", "", "running");
+            notifyStatus("正在识别语音…", "running");
+
+            // Speculative Parallel Screen Capture: capture current UI tree (and SoM screenshot if sparse)
+            // IN PARALLEL with network STT so Turn 1 screen-capture wait drops to ~0ms!
+            final PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+            final Future<JSONObject> specScreenFuture = (svc == null) ? null : worker.submit(() -> {
+                try {
+                    JSONObject st = svc.captureScreenState(false);
+                    JSONArray nds = st.optJSONArray("nodes");
+                    if (countInteractive(nds) < 5) {
+                        st = svc.captureScreenState(true);
+                    }
+                    return st;
+                } catch (Throwable ignored) {
+                    return null;
+                }
+            });
+
+            long t0 = System.currentTimeMillis();
+            try {
+                String text = transcribeWavSmart(wavBytes);
+                long sttMs = System.currentTimeMillis() - t0;
+                if (!sessionActive.get() || myGen != runGen.get()) {
+                    if (specScreenFuture != null) specScreenFuture.cancel(true);
+                    return;
+                }
+                if (isFillerNoise(text)) {
+                    if (specScreenFuture != null) specScreenFuture.cancel(true);
+                    transcribing.set(false);
+                    trace("🔇 过滤杂音(" + sttMs + "ms): " + (text.isEmpty() ? "(空)" : text));
+                    showOverlay("持续聆听中…", "请直接说指令（可拖拽 · 长按调大小/透明）", "listening");
+                    notifyStatus("持续聆听中，请直接说话…", "listening");
+                    listener.onRequestListen();
+                    return;
+                }
+                if (mediaDuring) {
+                    String validated = validateSpeakerMediaCommand(text);
+                    if (validated == null) {
+                        // Phone speaker was playing Douyin/video/music: reject video dialogue/lyrics!
+                        if (specScreenFuture != null) specScreenFuture.cancel(true);
+                        transcribing.set(false);
+                        trace("🔇 已屏蔽外放视频声(" + sttMs + "ms): " + text);
+                        showOverlay("持续聆听中…", "外放中：说「小袋/帮我+指令」或「打开XX/下一个/返回」", "listening");
+                        notifyStatus("持续聆听中（已屏蔽外放声音）…", "listening");
+                        listener.onRequestListen();
+                        return;
+                    }
+                    text = validated;
+                }
+                trace("🎙 录" + recMs + "ms → 识" + sttMs + "ms：「" + text + "」");
+                showOverlay("听到：「" + text + "」", "准备执行…", "running");
+                notifyStatus(text, "running");
+                runGoalInternal(text, specScreenFuture);
+            } catch (Throwable t) {
+                if (specScreenFuture != null) specScreenFuture.cancel(true);
+                if (!sessionActive.get() || myGen != runGen.get()) return;
+                transcribing.set(false);
+                String msg = t.getMessage() == null ? "识别波动" : t.getMessage();
+                trace("⚠ 识别异常: " + msg);
+                showOverlay("识别波动 · 自动续听", msg, "listening");
+                notifyStatus(msg + " · 自动续听中…", "listening");
+                sleepQuiet(550);
+                if (sessionActive.get() && myGen == runGen.get()) {
+                    listener.onRequestListen();
+                }
+            } finally {
+                if (myGen == runGen.get() && !runningTask.get()) {
+                    transcribing.set(false);
+                }
+            }
+        });
+    }
+
+    public void runGoal(final String rawGoal) {
+        runGoalInternal(rawGoal, null);
+    }
+
+    private void runGoalInternal(final String rawGoal, final Future<JSONObject> specScreenFuture) {
+        final String goal = rawGoal == null ? "" : rawGoal.trim();
+        if (goal.isEmpty()) {
+            if (specScreenFuture != null) specScreenFuture.cancel(true);
+            return;
+        }
+        if (!sessionActive.get()) {
+            sessionActive.set(true);
+            PhoneAgentAccessibilityService.setSessionActive(true);
+            if (!VoiceAgentForegroundService.isRunning()) {
+                VoiceAgentForegroundService.start(appCtx);
+            }
+        }
+        // Always stop mic while executing so Douyin/Game/WeChat speaker audio NEVER triggers false commands!
+        listener.onStopListen();
+        final int myGen = runGen.incrementAndGet();
+        transcribing.set(false);
+        runningTask.set(true);
+
+        worker.execute(() -> {
+            try {
+                executeGoalLoop(goal, myGen, specScreenFuture);
+            } catch (Throwable t) {
+                if (myGen == runGen.get() && sessionActive.get()) {
+                    runningTask.set(false);
+                    String err = t.getMessage() == null ? "执行波动" : t.getMessage();
+                    trace("⚠ 执行异常: " + err);
+                    showOverlay("执行波动 · 自动续听", err, "listening");
+                    notifyStatus(err + " · 继续说下一句", "listening");
+                    sleepQuiet(550);
+                    if (myGen == runGen.get() && sessionActive.get()) {
+                        listener.onRequestListen();
+                    }
+                }
+            }
+        });
+    }
+
+    private JSONObject consumeSpecScreen(Future<JSONObject> specFuture) {
+        if (specFuture == null) return null;
+        try {
+            return specFuture.get(1200L, TimeUnit.MILLISECONDS);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void executeGoalLoop(String goal, int myGen, Future<JSONObject> specScreenFuture) {
+        PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+        if (svc == null) {
+            stopSession("a11y_disabled");
+            notifyStatus("无障碍服务已关闭，请重新开启", "idle");
+            return;
+        }
+
+        String clean = goal.replaceAll("[。！!？?，,]+$", "").trim();
+
+        // 0ms Voice Exit / Cancel
+        if (EXIT_RE.matcher(clean).matches()) {
+            stopSession("已退出语音控机");
+            return;
+        }
+        if (CANCEL_RE.matcher(clean).matches()) {
+            runningTask.set(false);
+            showOverlay("已停手 · 持续聆听中", "请直接说新指令", "listening");
+            notifyStatus("已停手 · 请说新指令", "listening");
+            sleepQuiet(200);
+            if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
+            return;
+        }
+
+        // 0~20ms Full-Scenario Local Fast Paths (App/Game launch, tap, direct type/search, gestures, like, skip-ad, screenshot)
+        if (handleInstantShortcut(svc, clean, myGen, specScreenFuture)) {
+            return;
+        }
+
+        List<String> history = new ArrayList<>();
+        String lastThought = goal;
+        boolean userConfirmedSensitive = false;
+        String lastActionSig = "";
+        int repeatCount = 0;
+        boolean launchedPreApp = false;
+
+        // 0ms Dynamic Compound Pre-Launch (matches ANY installed app or game on the phone!)
+        String preApp = extractCompoundPreLaunch(svc, clean);
+        if (!preApp.isEmpty()) {
+            String prevPkg = svc.getCurrentPackageName();
+            if (prevPkg.isEmpty()) prevPkg = appCtx.getPackageName();
+            showOverlay("秒开「" + preApp + "」", "目标：" + goal, "running");
+            notifyStatus("正在秒开「" + preApp + "」…", "running");
+            String launched = svc.launchAppByName(preApp);
+            if (myGen != runGen.get() || !sessionActive.get()) return;
+            if (!launched.isEmpty()) {
+                launchedPreApp = true;
+                trace("⚡ 0ms 抢先启动「" + launched + "」");
+                history.add("#0 已打开「" + launched + "」");
+                svc.waitForUiSettle(prevPkg, 220, 1200);
+            }
+        }
+
+        for (int turn = 1; turn <= 10; turn++) {
+            if (myGen != runGen.get() || !sessionActive.get()) return;
+            showOverlay("第 " + turn + " 步 · 思考中…", lastThought, "running");
+            notifyStatus("第 " + turn + " 步 · 思考中…", "running");
+
+            long capT0 = System.currentTimeMillis();
+            boolean needVision = repeatCount >= 1;
+            JSONObject screen = null;
+            boolean usedSpec = false;
+            if (turn == 1 && !launchedPreApp && !needVision && specScreenFuture != null) {
+                screen = consumeSpecScreen(specScreenFuture);
+                if (screen != null) usedSpec = true;
+            }
+            if (screen == null) {
+                screen = svc.captureScreenState(needVision);
+            }
+            if (myGen != runGen.get() || !sessionActive.get()) return;
+            JSONArray nodes = screen.optJSONArray("nodes");
+            if (nodes == null) nodes = new JSONArray();
+            if (!needVision && screen.optString("screenshotBase64", "").isEmpty() && countInteractive(nodes) < 5) {
+                screen = svc.captureScreenState(true);
+                if (myGen != runGen.get() || !sessionActive.get()) return;
+                nodes = screen.optJSONArray("nodes");
+                if (nodes == null) nodes = new JSONArray();
+            }
+            long capMs = System.currentTimeMillis() - capT0;
+
+            String stuckHint = repeatCount >= 1
+                    ? "上一动作重复执行且画面未变化，请仔细查看带红色[id]标号的截图，换其他按钮、滑动或直接 finish/reply！"
+                    : "";
+
+            final int turnNum = turn;
+            long llmT0 = System.currentTimeMillis();
+            JSONObject plan = askNextPlanNative(
+                    goal, screen, nodes, history, userConfirmedSensitive, stuckHint,
+                    liveThought -> {
+                        if (myGen == runGen.get() && sessionActive.get() && liveThought != null && !liveThought.isEmpty()) {
+                            showOverlay("第 " + turnNum + " 步 · 深度思考中…", liveThought, "running");
+                        }
+                    });
+            long llmMs = System.currentTimeMillis() - llmT0;
+            if (myGen != runGen.get() || !sessionActive.get()) return;
+            if (plan == null) {
+                throw new RuntimeException("模型未返回有效动作");
+            }
+
+            String topThought = plan.optString("thought", "").trim();
+            if (!topThought.isEmpty()) lastThought = topThought;
+
+            // Support BOTH multi-step macro batching (`steps: [...]`) and single action!
+            List<JSONObject> batch = new ArrayList<>();
+            JSONArray stepsArr = plan.optJSONArray("steps");
+            if (stepsArr != null && stepsArr.length() > 0) {
+                int maxBatch = Math.min(3, stepsArr.length());
+                for (int k = 0; k < maxBatch; k++) {
+                    JSONObject sObj = stepsArr.optJSONObject(k);
+                    if (sObj != null && !sObj.optString("action", "").isEmpty()) batch.add(sObj);
+                }
+            }
+            if (batch.isEmpty() && !plan.optString("action", "").isEmpty()) {
+                batch.add(plan);
+            }
+            if (batch.isEmpty()) {
+                throw new RuntimeException("未解析到可执行动作");
+            }
+
+            int sw = screen.optInt("screenWidth", 1080);
+            int sh = screen.optInt("screenHeight", 2400);
+            String curPkg = screen.optString("packageName", "");
+
+            for (int bIdx = 0; bIdx < batch.size(); bIdx++) {
+                if (myGen != runGen.get() || !sessionActive.get()) return;
+                JSONObject act = batch.get(bIdx);
+                String action = act.optString("action", "").trim().toLowerCase(Locale.ROOT);
+                if ("click".equals(action)) action = "tap";
+                String thought = act.optString("thought", topThought).trim();
+                if (!thought.isEmpty()) lastThought = thought;
+
+                // Resolve node id -> exact pixels; otherwise convert 0..1000 normalized coordinates -> pixels!
+                int nodeId = act.optInt("id", 0);
+                float x = 0f;
+                float y = 0f;
+                String hitLabel = "";
+                if (nodeId > 0) {
+                    JSONObject hit = findNodeById(nodes, nodeId);
+                    if (hit != null) {
+                        x = (float) hit.optDouble("x", 0.0);
+                        y = (float) hit.optDouble("y", 0.0);
+                        hitLabel = hit.optString("t", "");
+                    }
+                }
+                if (x <= 0f && y <= 0f) {
+                    double rawX = act.optDouble("x", 0.0);
+                    double rawY = act.optDouble("y", 0.0);
+                    if (rawX > 0 && rawY > 0) {
+                        x = (rawX <= 1000.0 && rawY <= 1000.0) ? (float) (rawX / 1000.0 * sw) : (float) rawX;
+                        y = (rawX <= 1000.0 && rawY <= 1000.0) ? (float) (rawY / 1000.0 * sh) : (float) rawY;
+                    }
+                }
+
+                // Loop detection (only on first step of batch; include top-nodes signature so multi-page scrolls/backs succeed!)
+                if (bIdx == 0) {
+                    boolean isNavRepeatable = "scroll_down".equals(action) || "scroll_up".equals(action)
+                            || "swipe_left".equals(action) || "swipe_right".equals(action)
+                            || "back".equals(action) || "wait".equals(action);
+                    String sig = curPkg + "|" + action + "|" + nodeId + "|"
+                            + Math.round(x) + "|" + Math.round(y) + "|" + act.optString("text", "")
+                            + (isNavRepeatable ? "|" + computeNodesFingerprint(nodes) : "");
+                    if (sig.equals(lastActionSig) && !"finish".equals(action) && !"reply".equals(action) && !"ask_confirm".equals(action)) {
+                        repeatCount++;
+                        if (repeatCount >= 2) {
+                            action = "reply";
+                            try { act.put("summary", "当前页面未能继续推进，请换个说法或手动点一下"); } catch (Throwable ignored) {}
+                        }
+                    } else {
+                        lastActionSig = sig;
+                        repeatCount = 0;
+                    }
+                }
+
+                // Sensitive confirmation gate (once per task, 15s auto-cancel).
+                // If LLM misused ask_confirm for an ordinary A/B clarification question (not financial/destructive),
+                // convert it to a normal voice `reply` so the user can simply speak their answer!
+                String reason = act.optString("reason", "");
+                boolean looksTrulySensitive = SENSITIVE_RE.matcher(thought + " " + reason + " " + hitLabel).find();
+                if ("ask_confirm".equals(action) && !looksTrulySensitive) {
+                    action = "reply";
+                    String q = !reason.isEmpty() ? reason : (!thought.isEmpty() ? thought : "请再说清楚具体操作");
+                    try { act.put("summary", q); } catch (Throwable ignored) {}
+                }
+                boolean isSensitive = !userConfirmedSensitive && (
+                        "ask_confirm".equals(action)
+                        || ("tap".equals(action) && looksTrulySensitive));
+                if (isSensitive) {
+                    String prompt = !reason.isEmpty() ? reason : (!thought.isEmpty() ? thought : "敏感操作需确认");
+                    showOverlay("⚠ 敏感操作确认", prompt, "confirm");
+                    notifyStatus("等待确认：" + prompt, "confirm");
+                    CountDownLatch latch = new CountDownLatch(1);
+                    confirmResult = false;
+                    confirmLatch = latch;
+                    try {
+                        latch.await(15000L, TimeUnit.MILLISECONDS);
+                    } catch (InterruptedException ignored) {}
+                    confirmLatch = null;
+                    if (myGen != runGen.get() || !sessionActive.get()) return;
+                    if (!confirmResult) {
+                        runningTask.set(false);
+                        showOverlay("已取消该操作", "请继续说下一句", "listening");
+                        notifyStatus("已取消 · 继续说下一句", "listening");
+                        sleepQuiet(300);
+                        if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
+                        return;
+                    }
+                    userConfirmedSensitive = true;
+                    showOverlay("已确认 · 继续执行…", thought, "running");
+                    if ("ask_confirm".equals(action)) {
+                        history.add("#" + turn + " 用户已确认同意，禁止再 ask_confirm，请直接执行具体 tap/type");
+                        break;
+                    }
+                } else if ("ask_confirm".equals(action) && userConfirmedSensitive) {
+                    history.add("#" + turn + " 禁止重复 ask_confirm，请直接输出 tap 或 finish");
+                    break;
+                }
+
+                if ("finish".equals(action) || "reply".equals(action)) {
+                    runningTask.set(false);
+                    String summary = act.optString("summary", plan.optString("summary", "已完成")).trim();
+                    if (summary.isEmpty()) summary = "已完成";
+                    recordRecentTurn(goal, summary, curPkg);
+                    svc.hapticTick(true);
+                    trace("✅ 完成(读" + (usedSpec ? "0ms预" : capMs + "ms") + "/思" + llmMs + "ms)：" + summary);
+                    if ("reply".equals(action)) {
+                        showOverlay("持续聆听中…", summary, "listening");
+                    } else {
+                        showOverlay("✓ " + summary, "继续说下一句指令", "listening");
+                    }
+                    notifyStatus(summary + " · 继续说下一句", "listening");
+                    sleepQuiet("reply".equals(action) ? 800 : 300);
+                    if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
+                    return;
+                }
+
+                // Hard keyboard-tap guard: NEVER allow the agent to tap keys on a 26-key or 9-key soft keyboard!
+                if (("tap".equals(action) || "double_tap".equals(action)) && x > 0f && y > 0f) {
+                    android.graphics.Rect imeRect = svc.getActiveImeBounds();
+                    boolean isExplicitSubmitKey = hitLabel.matches(".*(发送|搜索|完成|前往|确认|确定).*");
+                    if (imeRect != null && !isExplicitSubmitKey && imeRect.contains(Math.round(x), Math.round(y))) {
+                        trace("🛡 已拦截软键盘误触(" + Math.round(x) + "," + Math.round(y) + ")，强制改用整句输入");
+                        history.add("#" + turn + " 已拦截错误点击：严禁点击26键/9键软键盘按键！请直接用 type 动作整句填入文字并设 submit:true！");
+                        break;
+                    }
+                }
+
+                String label = formatActionLabel(action, act, hitLabel, x, y);
+                if (bIdx == 0) {
+                    trace("🧠 #" + turn + "(读" + (usedSpec ? "0ms预" : capMs + "ms") + "/思" + llmMs + "ms) " + label + (batch.size() > 1 ? " [连招x" + batch.size() + "]" : ""));
+                }
+                showOverlay("#" + turn + " " + label, thought, "running");
+                notifyStatus("#" + turn + " " + label, "running");
+
+                if ("wait".equals(action)) {
+                    svc.waitForUiSettle("", 340, 650);
+                } else {
+                    boolean ok = performNativeAction(svc, action, act, x, y, sw, sh);
+                    if (myGen != runGen.get() || !sessionActive.get()) return;
+                    history.add("#" + turn + " " + label + " -> " + (ok ? "成功" : "未生效"));
+                    if ("launch".equals(action)) {
+                        svc.waitForUiSettle(curPkg, 180, 1100);
+                    } else {
+                        svc.waitForUiSettle("", 110, 280);
+                    }
+                }
+            }
+        }
+
+        if (myGen == runGen.get() && sessionActive.get()) {
+            runningTask.set(false);
+            recordRecentTurn(goal, "本轮已完成", "");
+            svc.hapticTick(true);
+            showOverlay("本轮已完成", "继续说下一句指令", "listening");
+            notifyStatus("本轮已完成 · 继续说下一句", "listening");
+            sleepQuiet(300);
+            if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
+        }
+    }
+
+    private boolean handleInstantShortcut(
+            PhoneAgentAccessibilityService svc, String g, int myGen, Future<JSONObject> specFuture) {
+        String action = null;
+        String label = null;
+        String app = null;
+
+        if (g.matches("^(回到桌面|返回桌面|回桌面|去桌面|主屏幕)$")) { action = "home"; label = "回到桌面"; }
+        else if (g.matches("^(返回|返回上一页|退回|后退)$")) { action = "back"; label = "返回上一页"; }
+        else if (g.matches("^(打开最近任务|最近任务|切换应用)$")) { action = "recents"; label = "打开最近任务"; }
+        else if (g.matches("^(下拉通知栏|打开通知栏|看通知)$")) { action = "notifications"; label = "打开通知栏"; }
+        else if (g.matches("^(锁屏|熄屏|关屏)$")) { action = "lock_screen"; label = "锁屏"; }
+        else if (g.matches("^(截屏|截图|帮我截屏|帮我截图)$")) { action = "screenshot"; label = "截屏"; }
+        else if (g.matches("^(音量大一点|调大音量|声音大点|大声点|加大音量)$")) { action = "volume_up"; label = "调大音量"; }
+        else if (g.matches("^(音量小一点|调小音量|声音小点|小声点|减小音量)$")) { action = "volume_down"; label = "调小音量"; }
+        else if (g.matches("^(静音|关闭声音|关掉声音)$")) { action = "volume_mute"; label = "静音"; }
+        else if (g.matches("^(往下滑|向下滑|下滑|下一条|下一个|刷下一个|往下翻)$")) { action = "scroll_down"; label = "向下滑动"; }
+        else if (g.matches("^(往上滑|向上滑|上滑|上一条|上一个|往上翻)$")) { action = "scroll_up"; label = "向上滑动"; }
+        else if (g.matches("^(往左滑|向左滑|左滑|下一张)$")) { action = "swipe_left"; label = "向左滑动"; }
+        else if (g.matches("^(往右滑|向右滑|右滑|上一张)$")) { action = "swipe_right"; label = "向右滑动"; }
+        else if (g.matches("^(滑到底|多往下滑一点|多滑一点|快速下滑)$")) { action = "scroll_bottom"; label = "大幅下滑"; }
+        else if (g.matches("^(回到顶部|滑到顶|回到最上面)$")) { action = "scroll_top"; label = "回到顶部"; }
+        else if (g.matches("^(点赞|点个赞|双击点赞|双击|点红心)$")) {
+            // Instant 20ms like: click explicit "赞/喜欢" node or double-tap video center!
+            JSONObject screen = consumeSpecScreen(specFuture);
+            if (screen == null) screen = svc.captureScreenState(false);
+            JSONArray nodes = screen.optJSONArray("nodes");
+            JSONObject hit = findNodeByAnyKeyword(nodes, new String[] { "点赞", "未点赞", "喜欢", "赞" });
+            int sw = screen.optInt("screenWidth", appCtx.getResources().getDisplayMetrics().widthPixels);
+            int sh = screen.optInt("screenHeight", appCtx.getResources().getDisplayMetrics().heightPixels);
+            boolean ok;
+            if (hit != null) {
+                ok = svc.tap((float) hit.optDouble("x", 0), (float) hit.optDouble("y", 0), 50L);
+            } else {
+                ok = svc.doubleTap(sw * 0.5f, sh * 0.48f);
+            }
+            finishLocalShortcut(svc, g, "点赞", ok, myGen, screen.optString("packageName", ""));
+            return true;
+        } else if (g.matches("^(跳过广告|点跳过|跳过|关闭弹窗|关掉弹窗)$")) {
+            JSONObject screen = consumeSpecScreen(specFuture);
+            if (screen == null) screen = svc.captureScreenState(false);
+            JSONArray nodes = screen.optJSONArray("nodes");
+            JSONObject hit = findNodeByAnyKeyword(nodes, new String[] { "跳过广告", "跳过", "关闭", "知道了", "暂不" });
+            if (hit != null) {
+                String lbl = hit.optString("t", "跳过");
+                boolean ok = svc.tap((float) hit.optDouble("x", 0), (float) hit.optDouble("y", 0), 50L);
+                finishLocalShortcut(svc, g, "点击「" + lbl + "」", ok, myGen, screen.optString("packageName", ""));
+                return true;
+            }
+            return false;
+        } else {
+            // Direct open installed app / game (0ms)
+            Matcher om = OPEN_ONLY_RE.matcher(g);
+            if (om.matches()) {
+                String candidate = om.group(1);
+                if (candidate != null && !candidate.matches(".*(然后|并|给|搜|发|看|点|买|查|找).*")) {
+                    action = "launch";
+                    app = candidate;
+                    label = "打开「" + candidate + "」";
+                }
+            }
+            // Direct type or search into an ALREADY-visible input box on screen (20ms!)
+            if (action == null) {
+                Matcher sm = SEARCH_ONLY_RE.matcher(g);
+                Matcher tm = !sm.matches() ? TYPE_ONLY_RE.matcher(g) : null;
+                boolean isSearch = sm.matches();
+                String payloadTxt = isSearch ? sm.group(1) : (tm != null && tm.matches() ? tm.group(1) : null);
+                if (payloadTxt != null && !payloadTxt.trim().isEmpty()) {
+                    JSONObject screen = consumeSpecScreen(specFuture);
+                    if (screen == null) screen = svc.captureScreenState(false);
+                    JSONArray nodes = screen.optJSONArray("nodes");
+                    JSONObject editNode = findFirstEditableNode(nodes);
+                    if (editNode != null) {
+                        String val = payloadTxt.trim();
+                        showOverlay((isSearch ? "秒搜" : "输入") + "「" + val + "」", "20ms 直达输入", "running");
+                        boolean ok = svc.typeText(val, (float) editNode.optDouble("x", 0), (float) editNode.optDouble("y", 0), isSearch);
+                        finishLocalShortcut(svc, g, (isSearch ? "搜索「" : "输入「") + val + "」", ok, myGen, screen.optString("packageName", ""));
+                        return true;
+                    }
+                    // No editable box currently visible -> fall through to DeepSeek so it taps search icon first!
+                    return false;
+                }
+            }
+            // Direct tap by visible button text (20ms, reusing speculative UI tree!)
+            if (action == null) {
+                Matcher tm = TAP_ONLY_RE.matcher(g);
+                if (tm.matches()) {
+                    String rawTarget = tm.group(1);
+                    if (rawTarget != null && !rawTarget.matches(".*(然后|并|输入|搜|发).*")) {
+                        String q = rawTarget.replaceAll("(?:按钮|图标|选项|菜单)$", "");
+                        JSONObject screen = consumeSpecScreen(specFuture);
+                        if (screen == null) screen = svc.captureScreenState(false);
+                        JSONArray nodes = screen.optJSONArray("nodes");
+                        JSONObject hit = findNodeByText(nodes, q);
+                        if (hit != null) {
+                            String hitLabel = hit.optString("t", q);
+                            showOverlay("秒点「" + hitLabel + "」", "20ms 本地控件直击", "running");
+                            boolean ok = svc.tap((float) hit.optDouble("x", 0), (float) hit.optDouble("y", 0), 55L);
+                            finishLocalShortcut(svc, g, "点击「" + hitLabel + "」", ok, myGen, screen.optString("packageName", ""));
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (action == null) return false;
+        showOverlay("正在" + label + "…", "0ms 直达指令", "running");
+        JSONObject dummy = new JSONObject();
+        try { if (app != null) dummy.put("app", app); } catch (Throwable ignored) {}
+        int[] realSz = svc.getRealScreenSize();
+        int sw = realSz[0];
+        int sh = realSz[1];
+        boolean ok = performNativeAction(svc, action, dummy, 0f, 0f, sw, sh);
+        if ("launch".equals(action) && !ok) {
+            // Not an installed App -> let DeepSeek tap the matching in-app item!
+            return false;
+        }
+        finishLocalShortcut(svc, g, label, ok, myGen, "");
+        return true;
+    }
+
+    private void finishLocalShortcut(
+            PhoneAgentAccessibilityService svc, String g, String label, boolean ok, int myGen, String pkg) {
+        trace("⚡ 快控：" + label + (ok ? " ✓" : " ✗"));
+        runningTask.set(false);
+        recordRecentTurn(g, "已" + label, pkg);
+        if (ok) svc.hapticTick(true);
+        showOverlay(ok ? "✓ 已" + label : "未生效：" + label, "继续说下一句指令", "listening");
+        notifyStatus(ok ? "已" + label : "未生效：" + label, "listening");
+        sleepQuiet(280);
+        if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
+    }
+
+    private boolean performNativeAction(
+            PhoneAgentAccessibilityService svc, String action, JSONObject act,
+            float x, float y, int sw, int sh) {
+        switch (action) {
+            case "tap":
+                if (x <= 0f && y <= 0f) return false;
+                return svc.tap(x, y, 55L);
+            case "double_tap":
+                return svc.doubleTap(x > 0 ? x : sw * 0.5f, y > 0 ? y : sh * 0.5f);
+            case "long_press":
+                if (x <= 0f && y <= 0f) return false;
+                return svc.tap(x, y, Math.max(500L, act.optLong("durationMs", 700L)));
+            case "swipe": {
+                double rx1 = act.optDouble("x1", 500), ry1 = act.optDouble("y1", 720);
+                double rx2 = act.optDouble("x2", 500), ry2 = act.optDouble("y2", 280);
+                float fx1 = (rx1 <= 1000 && ry1 <= 1000) ? (float) (rx1 / 1000.0 * sw) : (float) rx1;
+                float fy1 = (rx1 <= 1000 && ry1 <= 1000) ? (float) (ry1 / 1000.0 * sh) : (float) ry1;
+                float fx2 = (rx2 <= 1000 && ry2 <= 1000) ? (float) (rx2 / 1000.0 * sw) : (float) rx2;
+                float fy2 = (rx2 <= 1000 && ry2 <= 1000) ? (float) (ry2 / 1000.0 * sh) : (float) ry2;
+                return svc.swipe(fx1, fy1, fx2, fy2, Math.max(120L, act.optLong("durationMs", 180L)));
+            }
+            case "scroll_down":
+                return svc.swipe(sw * 0.5f, sh * 0.72f, sw * 0.5f, sh * 0.28f, 170L);
+            case "scroll_up":
+                return svc.swipe(sw * 0.5f, sh * 0.30f, sw * 0.5f, sh * 0.75f, 170L);
+            case "swipe_left":
+                return svc.swipe(sw * 0.82f, sh * 0.5f, sw * 0.18f, sh * 0.5f, 170L);
+            case "swipe_right":
+                return svc.swipe(sw * 0.18f, sh * 0.5f, sw * 0.82f, sh * 0.5f, 170L);
+            case "scroll_bottom": {
+                boolean ok1 = svc.swipe(sw * 0.5f, sh * 0.80f, sw * 0.5f, sh * 0.18f, 150L);
+                sleepQuiet(110);
+                boolean ok2 = svc.swipe(sw * 0.5f, sh * 0.80f, sw * 0.5f, sh * 0.18f, 150L);
+                return ok1 || ok2;
+            }
+            case "scroll_top": {
+                boolean ok1 = svc.swipe(sw * 0.5f, sh * 0.22f, sw * 0.5f, sh * 0.84f, 150L);
+                sleepQuiet(110);
+                boolean ok2 = svc.swipe(sw * 0.5f, sh * 0.22f, sw * 0.5f, sh * 0.84f, 150L);
+                return ok1 || ok2;
+            }
+            case "type": {
+                boolean typed = svc.typeText(act.optString("text", ""), x, y, act.optBoolean("submit", false));
+                String dbg = svc.getLastTypeDebug();
+                if (!dbg.isEmpty()) trace("⌨ 输入状态：" + dbg + (typed ? " ✓" : " ✗"));
+                return typed;
+            }
+            case "back":
+            case "home":
+            case "recents":
+            case "notifications":
+            case "lock_screen":
+            case "screenshot":
+                return svc.performSystemAction(action);
+            case "volume_up":
+            case "volume_down":
+            case "volume_mute": {
+                AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) {
+                    int dir = "volume_up".equals(action) ? AudioManager.ADJUST_RAISE
+                            : ("volume_down".equals(action) ? AudioManager.ADJUST_LOWER : AudioManager.ADJUST_MUTE);
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI);
+                    return true;
+                }
+                return false;
+            }
+            case "launch":
+                return !svc.launchAppByName(act.optString("app", "")).isEmpty();
+            default:
+                return false;
+        }
+    }
+
+    private interface ThoughtCallback {
+        void onThought(String liveThought);
+    }
+
+    private JSONObject askNextPlanNative(
+            String goal, JSONObject screen, JSONArray nodes, List<String> history,
+            boolean userConfirmedSensitive, String stuckHint, ThoughtCallback thoughtCb) {
+        int sw = screen.optInt("screenWidth", 1080);
+        int sh = screen.optInt("screenHeight", 2400);
+        String pkg = screen.optString("packageName", "未知");
+        String b64 = screen.optString("screenshotBase64", "");
+        boolean attachImg = !b64.isEmpty() && (countInteractive(nodes) < 5 || !stuckHint.isEmpty());
+        boolean useReasoningStream = !stuckHint.isEmpty();
+
+        String sysPrompt = "你是极速精准的安卓手机控机智能体，所有坐标采用0~1000归一化网格(左上0,0 右下1000,1000)。仅输出单行JSON:\n"
+                + "单步:{\"thought\":\"8字内\",\"action\":\"launch|tap|double_tap|type|scroll_down|scroll_up|swipe_left|swipe_right|back|home|wait|ask_confirm|reply|finish\",\"id\":0,\"x\":0,\"y\":0,\"text\":\"\",\"submit\":false,\"app\":\"\",\"reason\":\"\",\"summary\":\"\"}\n"
+                + "多步连招(当本页多个连续控件都已明确可见时用,最多2~3步):{\"thought\":\"8字内\",\"steps\":[{...},{...}]}\n"
+                + "铁律:\n"
+                + "1.控件格式[id]名称(类型@x,y);若附带截图,图上红色数字标号与控件列表id一一对应,看图找红色数字直接填id即可精准命中纯图标或同名按钮!\n"
+                + "2.优先填id;无对应id时填归一化x,y(0~1000)。\n"
+                + "3.【最高铁律-严禁敲软键盘】绝对禁止点击屏幕下方的26键/9键软键盘任何字母、拼音或数字按键！输入任何文字必须且只能用一条 type 动作（填输入框id、text与submit:true）直接整句写入并自动提交！\n"
+                + "4.【微信/QQ发消息标准流程】①点击列表中的目标联系人(未看到则点顶部搜索→用type搜联系人名→点搜索结果中的联系人)；②进入聊天页后若看到「按住说话」可先点「切换到键盘」或直接用type(系统会自动切键盘并整句写入)；③用一条 type(text=\"要发的消息\",submit:true) 整句填入，若右侧出现绿色「发送」按钮直接点击发送并立刻输出finish，无需多余wait！\n"
+                + "5.目标已达成立刻输出finish(填summary)绝不乱点;指令模糊/无关严禁猜危险按钮,必须输出reply反问(绝不要用ask_confirm反问)。\n"
+                + "6.用户说「给某人发消息/发个XX」未指定应用时默认直接打开微信(com.tencent.mm)发消息;仅在真正支付/转账/删除/退出账号前用ask_confirm,普通聊天发消息直接执行不弹窗。";
+
+        StringBuilder userSb = new StringBuilder();
+        userSb.append("目标：").append(goal).append("\n\n");
+        String recentCtx = formatRecentTurns();
+        if (!recentCtx.isEmpty()) {
+            userSb.append("最近对话：\n").append(recentCtx).append("\n\n");
+        }
+        userSb.append("当前应用：").append(pkg).append("\n\n");
+        if (userConfirmedSensitive) {
+            userSb.append("重要：用户已确认同意，禁止再 ask_confirm，请直接输出 tap/type！\n\n");
+        }
+        if (!stuckHint.isEmpty()) {
+            userSb.append("注意：").append(stuckHint).append("\n\n");
+        }
+        if (!history.isEmpty()) {
+            userSb.append("已执行：\n");
+            int start = Math.max(0, history.size() - 6);
+            for (int i = start; i < history.size(); i++) userSb.append(history.get(i)).append('\n');
+            userSb.append('\n');
+        }
+        userSb.append("屏幕控件(0~1000坐标，优先用id)：\n");
+        String tree = formatSpatialNodes(nodes, sw, sh);
+        userSb.append(tree.isEmpty() ? "(无障碍树为空，请按截图红色标号或0~1000坐标操作)" : tree);
+        userSb.append("\n\n输出单行 JSON：");
+
+        // 1. Primary: Official DeepSeek-V4.1-Flash
+        //    - Fast path: thinking.type=disabled (~570ms text / ~1.2s SoM vision, zero wasted reasoning tokens!)
+        //    - Escalated path (stuck/complex): reasoning_effort=minimal + live SSE streaming thought updates!
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("model", DS_MODEL);
+            payload.put("temperature", 0.1);
+            payload.put("response_format", new JSONObject().put("type", "json_object"));
+            payload.put("messages", buildMessages(sysPrompt, userSb.toString(), attachImg ? b64 : ""));
+
+            if (useReasoningStream) {
+                payload.put("max_tokens", 650);
+                payload.put("reasoning_effort", "minimal");
+                payload.put("stream", true);
+                JSONObject act = postDeepSeekSseStream(DS_URL, DS_KEY, payload.toString(), 4500, 9500, thoughtCb);
+                if (act != null) return act;
+            } else {
+                payload.put("max_tokens", 320);
+                payload.put("thinking", new JSONObject().put("type", "disabled"));
+                String body = postJson(DS_URL, DS_KEY, payload.toString(), 4500, 8500);
+                JSONObject act = parseLlmPlan(body);
+                if (act != null) return act;
+            }
+        } catch (Throwable ignored) {}
+
+        // 2. Fallback: Built-in relay
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("model", FALLBACK_MODEL);
+            payload.put("temperature", 0.1);
+            payload.put("max_tokens", 320);
+            payload.put("reasoning_effort", "low");
+            payload.put("messages", buildMessages(sysPrompt, userSb.toString(), attachImg ? b64 : ""));
+
+            String body = postJson(FALLBACK_URL, FALLBACK_KEY, payload.toString(), 4500, 9500);
+            JSONObject act = parseLlmPlan(body);
+            if (act != null) return act;
+        } catch (Throwable t) {
+            throw new RuntimeException("思考超时，请再说一次");
+        }
+        return null;
+    }
+
+    private JSONArray buildMessages(String sys, String userText, String imgB64) throws Exception {
+        JSONArray msgs = new JSONArray();
+        msgs.put(new JSONObject().put("role", "system").put("content", sys));
+        JSONObject u = new JSONObject().put("role", "user");
+        if (imgB64 == null || imgB64.isEmpty()) {
+            u.put("content", userText);
+        } else {
+            JSONArray parts = new JSONArray();
+            parts.put(new JSONObject().put("type", "text").put("text", userText));
+            parts.put(new JSONObject().put("type", "image_url")
+                    .put("image_url", new JSONObject().put("url", "data:image/jpeg;base64," + imgB64)));
+            u.put("content", parts);
+        }
+        msgs.put(u);
+        return msgs;
+    }
+
+    private String postJson(String urlStr, String apiKey, String jsonBody, int connectMs, int readMs) throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(connectMs);
+            conn.setReadTimeout(readMs);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Connection", "keep-alive");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+            byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(bytes.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(bytes);
+            }
+            int code = conn.getResponseCode();
+            InputStream is = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+            String resp = readStream(is);
+            if (code < 200 || code >= 300) {
+                throw new RuntimeException("HTTP " + code);
+            }
+            // Do NOT call conn.disconnect() on healthy 2xx so Android ConnectionPool reuses the warm TLS socket!
+            return resp;
+        } catch (Exception e) {
+            if (conn != null) conn.disconnect();
+            throw e;
+        }
+    }
+
+    private JSONObject postDeepSeekSseStream(
+            String urlStr, String apiKey, String jsonBody, int connectMs, int readMs, ThoughtCallback cb) throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(connectMs);
+            conn.setReadTimeout(readMs);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Connection", "keep-alive");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Accept", "text/event-stream");
+            conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+            byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(bytes.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(bytes);
+            }
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                readStream(conn.getErrorStream());
+                throw new RuntimeException("HTTP " + code);
+            }
+            StringBuilder contentSb = new StringBuilder();
+            StringBuilder reasonSb = new StringBuilder();
+            long lastUiPushMs = 0L;
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (!line.startsWith("data:")) continue;
+                    String data = line.substring(5).trim();
+                    if (data.isEmpty() || "[DONE]".equals(data)) break;
+                    try {
+                        JSONObject chunk = new JSONObject(data);
+                        JSONArray choices = chunk.optJSONArray("choices");
+                        if (choices == null || choices.length() == 0) continue;
+                        JSONObject delta = choices.getJSONObject(0).optJSONObject("delta");
+                        if (delta == null) continue;
+                        String rc = delta.optString("reasoning_content", "");
+                        if (!rc.isEmpty() && !"null".equals(rc)) {
+                            reasonSb.append(rc);
+                            long now = System.currentTimeMillis();
+                            if (cb != null && now - lastUiPushMs >= 180L) {
+                                lastUiPushMs = now;
+                                String tail = reasonSb.toString().replace('\n', ' ').trim();
+                                if (tail.length() > 36) tail = "…" + tail.substring(tail.length() - 36);
+                                cb.onThought(tail);
+                            }
+                        }
+                        String ct = delta.optString("content", "");
+                        if (!ct.isEmpty() && !"null".equals(ct)) {
+                            contentSb.append(ct);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
+            String merged = contentSb.toString().trim();
+            if (merged.isEmpty()) merged = reasonSb.toString().trim();
+            return extractPlanObject(merged);
+        } catch (Exception e) {
+            if (conn != null) conn.disconnect();
+            throw e;
+        }
+    }
+
+    /**
+     * Primary: Flagship Qwen/Qwen3-ASR-1.7B (~370ms, per-second billing).
+     * Auto-Fallback: Free FunAudioLLM/SenseVoiceSmall if balance runs out (HTTP 402) or error.
+     */
+    private String transcribeWavSmart(byte[] wavBytes) throws Exception {
+        long now = System.currentTimeMillis();
+        if (now >= qwenSttDisabledUntilMs) {
+            try {
+                String txt = transcribeWavWithModel(wavBytes, STT_PRIMARY_MODEL, 7000);
+                lastSttTag = "Qwen3";
+                return txt;
+            } catch (Throwable primaryErr) {
+                String msg = primaryErr.getMessage() == null ? "" : primaryErr.getMessage();
+                if (msg.contains("402") || msg.contains("403")) {
+                    qwenSttDisabledUntilMs = System.currentTimeMillis() + 600_000L;
+                    trace("💡 已自动切换备用听写通道");
+                }
+            }
+        }
+        lastSttTag = "SV";
+        return transcribeWavWithModel(wavBytes, STT_FALLBACK_MODEL, 10000);
+    }
+
+    private String transcribeWavWithModel(byte[] wavBytes, String modelName, int readMs) throws Exception {
+        String boundary = "----PocketStt" + System.currentTimeMillis();
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(STT_URL).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(readMs);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Connection", "keep-alive");
+            conn.setRequestProperty("Authorization", "Bearer " + STT_KEY);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(wavBytes.length + 512);
+            baos.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
+            baos.write("Content-Disposition: form-data; name=\"model\"\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+            baos.write((modelName + "\r\n").getBytes(StandardCharsets.UTF_8));
+            baos.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
+            baos.write("Content-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\n".getBytes(StandardCharsets.UTF_8));
+            baos.write("Content-Type: audio/wav\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+            baos.write(wavBytes);
+            baos.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+
+            byte[] body = baos.toByteArray();
+            conn.setFixedLengthStreamingMode(body.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body);
+            }
+            int code = conn.getResponseCode();
+            InputStream is = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+            String resp = readStream(is);
+            if (code < 200 || code >= 300) {
+                throw new RuntimeException("HTTP " + code);
+            }
+            JSONObject obj = new JSONObject(resp);
+            String raw = obj.optString("text", obj.optString("result", ""));
+            return raw.replaceAll("<\\|[^|>]+\\|>", "").replaceAll("\\s+", " ").trim();
+        } catch (Exception e) {
+            if (conn != null) conn.disconnect();
+            throw e;
+        }
+    }
+
+    private static JSONObject parseLlmPlan(String respBody) {
+        try {
+            JSONObject root = new JSONObject(respBody);
+            JSONArray choices = root.optJSONArray("choices");
+            if (choices == null || choices.length() == 0) return null;
+            JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
+            if (msg == null) return null;
+            String content = msg.optString("content", "").trim();
+            if (content.isEmpty()) content = msg.optString("reasoning_content", "").trim();
+            return extractPlanObject(content);
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static JSONObject extractPlanObject(String content) {
+        if (content == null || content.isEmpty()) return null;
+        // Scan balanced {...} blocks from the end first so prose containing braces never breaks JSON parsing!
+        int depth = 0;
+        int end = -1;
+        boolean inStr = false;
+        boolean esc = false;
+        List<int[]> spans = new ArrayList<>();
+        int start = -1;
+        for (int i = 0; i < content.length(); i++) {
+            char ch = content.charAt(i);
+            if (inStr) {
+                if (esc) esc = false;
+                else if (ch == '\\') esc = true;
+                else if (ch == '"') inStr = false;
+                continue;
+            }
+            if (ch == '"') {
+                inStr = true;
+            } else if (ch == '{') {
+                if (depth == 0) start = i;
+                depth++;
+            } else if (ch == '}') {
+                if (depth > 0) {
+                    depth--;
+                    if (depth == 0 && start >= 0) {
+                        spans.add(new int[] { start, i });
+                        start = -1;
+                    }
+                }
+            }
+        }
+        for (int idx = spans.size() - 1; idx >= 0; idx--) {
+            int[] sp = spans.get(idx);
+            try {
+                JSONObject obj = new JSONObject(content.substring(sp[0], sp[1] + 1));
+                if (!obj.optString("action", "").isEmpty() || obj.optJSONArray("steps") != null) {
+                    return obj;
+                }
+            } catch (Throwable ignored) {}
+        }
+        try {
+            int first = content.indexOf('{');
+            end = content.lastIndexOf('}');
+            if (first >= 0 && end > first) {
+                JSONObject obj = new JSONObject(content.substring(first, end + 1));
+                if (!obj.optString("action", "").isEmpty() || obj.optJSONArray("steps") != null) {
+                    return obj;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static String computeNodesFingerprint(JSONArray nodes) {
+        if (nodes == null || nodes.length() == 0) return "empty";
+        StringBuilder sb = new StringBuilder();
+        int lim = Math.min(nodes.length(), 18);
+        for (int i = 0; i < lim; i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null) continue;
+            sb.append(n.optString("t", "")).append('@').append(n.optInt("y", 0) / 40).append(';');
+        }
+        return Integer.toHexString(sb.toString().hashCode());
+    }
+
+    private static String formatSpatialNodes(JSONArray nodes, int sw, int sh) {
+        if (nodes == null || nodes.length() == 0) return "";
+        int safeW = Math.max(1, sw);
+        int safeH = Math.max(1, sh);
+        Set<String> seen = new HashSet<>();
+        List<String> priority = new ArrayList<>();
+        List<String> inter = new ArrayList<>();
+        List<String> passive = new ArrayList<>();
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null) continue;
+            int id = n.optInt("id", i + 1);
+            String label = n.optString("t", "").trim();
+            boolean isE = n.optInt("e", 0) == 1;
+            boolean isC = n.optInt("c", 0) == 1;
+            boolean isS = n.optInt("s", 0) == 1;
+            if (label.isEmpty() && !isE) continue;
+            int nx = Math.max(0, Math.min(1000, Math.round(n.optInt("x", 0) * 1000f / safeW)));
+            int ny = Math.max(0, Math.min(1000, Math.round(n.optInt("y", 0) * 1000f / safeH)));
+            String key = label + "|" + (nx / 40) + "|" + (ny / 20);
+            if (!seen.add(key)) continue;
+            String kind = isE ? "输入" : (isC ? "可点" : (isS ? "滚" : "文"));
+            String line = "[" + id + "]" + (label.isEmpty() ? "输入框" : label) + "(" + kind + "@" + nx + "," + ny + ")";
+            boolean isKeyAction = isE || label.equals("发送") || label.equals("搜索") || label.contains("切换到键盘") || label.contains("按住");
+            if (isKeyAction) {
+                priority.add(line);
+            } else if (isC) {
+                if (inter.size() < 60) inter.add(line);
+            } else if (passive.size() < 18) {
+                passive.add(line);
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String s : priority) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(s);
+        }
+        for (String s : inter) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(s);
+        }
+        for (String s : passive) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(s);
+        }
+        return sb.toString();
+    }
+
+    private static int countInteractive(JSONArray nodes) {
+        if (nodes == null) return 0;
+        int c = 0;
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            // Count labeled interactive nodes so icon-heavy screens still trigger SoM vision screenshot!
+            if (n != null && (n.optInt("e", 0) == 1 || (n.optInt("c", 0) == 1 && n.optInt("ico", 0) == 0))) c++;
+        }
+        return c;
+    }
+
+    private static JSONObject findNodeById(JSONArray nodes, int id) {
+        if (nodes == null) return null;
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n != null && n.optInt("id", i + 1) == id) return n;
+        }
+        return null;
+    }
+
+    private static JSONObject findFirstEditableNode(JSONArray nodes) {
+        if (nodes == null) return null;
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n != null && n.optInt("e", 0) == 1) return n;
+        }
+        return null;
+    }
+
+    private static JSONObject findNodeByAnyKeyword(JSONArray nodes, String[] keywords) {
+        if (nodes == null || keywords == null) return null;
+        for (String kw : keywords) {
+            JSONObject hit = findNodeByText(nodes, kw);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private static JSONObject findNodeByText(JSONArray nodes, String rawQuery) {
+        if (nodes == null || rawQuery == null) return null;
+        String q = rawQuery.trim().toLowerCase(Locale.ROOT);
+        if (q.isEmpty()) return null;
+        JSONObject best = null;
+        int bestScore = -1;
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null || n.optInt("ico", 0) == 1) continue;
+            String t = n.optString("t", "").trim();
+            if (t.isEmpty()) continue;
+            String low = t.toLowerCase(Locale.ROOT);
+            int score = -1;
+            if (low.equals(q)) score = 100;
+            else if (low.contains(q)) score = 70 - Math.min(30, low.length() - q.length());
+            else if (q.length() >= 2 && q.contains(low) && low.length() >= 2) score = 50;
+            if (score > 0) {
+                if (n.optInt("c", 0) == 1 || n.optInt("e", 0) == 1) score += 20;
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = n;
+                }
+            }
+        }
+        return best;
+    }
+
+    private static String extractCompoundPreLaunch(PhoneAgentAccessibilityService svc, String g) {
+        Matcher m = OPEN_COMPOUND_RE.matcher(g);
+        if (!m.matches()) return "";
+        String rest = m.group(1);
+        if (rest == null || rest.trim().length() < 3) return "";
+        return svc.matchInstalledAppAtStart(rest);
+    }
+
+    private static final Pattern MEDIA_WAKE_RE = Pattern.compile(
+            "^(?:小袋|口袋|助手|语音助手|帮我|请帮我)[，,、\\s]*(.+)$");
+    private static final Pattern MEDIA_STRICT_CMD_RE = Pattern.compile(
+            "^(?:下一个|下一条|上一个|上一条|往下滑|向下滑|下滑|往上滑|向上滑|上滑|暂停|继续播放|"
+            + "音量大一点|调大音量|大声点|音量小一点|调小音量|小声点|静音|返回|返回上一页|回到桌面|回桌面|"
+            + "截屏|截图|退出语音|关闭语音|停止控机|拜拜|打开[\\u4e00-\\u9fa5A-Za-z0-9]{2,8})$");
+
+    /**
+     * When phone speaker is actively playing Douyin/video/music out loud, only accept:
+     * 1) Commands prefixed with wake word ("小袋/口袋/助手/帮我 + 指令"), OR
+     * 2) Exact short system/app commands ("打开抖音/下一个/返回/静音/暂停" etc., zero extra video chatter!).
+     * Returns the cleaned command string, or null to drop video dialogue!
+     */
+    private static String validateSpeakerMediaCommand(String raw) {
+        if (raw == null) return null;
+        String clean = raw.trim().replaceAll("[。！!？?，,]+$", "").trim();
+        if (clean.isEmpty()) return null;
+        Matcher wm = MEDIA_WAKE_RE.matcher(clean);
+        if (wm.matches()) {
+            String rest = wm.group(1);
+            if (rest != null && rest.trim().length() >= 2) {
+                return clean.startsWith("帮我") || clean.startsWith("请帮我") ? clean : rest.trim();
+            }
+            return null;
+        }
+        if (MEDIA_STRICT_CMD_RE.matcher(clean).matches()) {
+            return clean;
+        }
+        return null;
+    }
+
+    private static boolean isFillerNoise(String raw) {
+        if (raw == null) return true;
+        String s = raw.trim().replaceAll("[，。！？,.!?\\s…~～、：:\"\"''（）()]+", "");
+        if (s.length() < 2) return true;
+        return FILLER_RE.matcher(s).matches();
+    }
+
+    private static String formatActionLabel(String action, JSONObject act, String hitLabel, float x, float y) {
+        switch (action) {
+            case "launch": return "打开「" + act.optString("app", "") + "」";
+            case "tap": return !hitLabel.isEmpty() && !"图标".equals(hitLabel) ? "点击「" + hitLabel + "」" : "点击(" + Math.round(x) + "," + Math.round(y) + ")";
+            case "double_tap": return "双击(" + Math.round(x) + "," + Math.round(y) + ")";
+            case "type": return "输入「" + act.optString("text", "") + "」" + (act.optBoolean("submit", false) ? "并提交" : "");
+            case "scroll_down": return "向下滑动";
+            case "scroll_up": return "向上滑动";
+            case "swipe_left": return "向左滑动";
+            case "swipe_right": return "向右滑动";
+            case "back": return "返回上一页";
+            case "home": return "回到桌面";
+            case "wait": return "等待加载";
+            default: return action;
+        }
+    }
+
+    private void recordRecentTurn(String goal, String summary, String pkg) {
+        synchronized (recentTurns) {
+            recentTurns.add(new RecentTurn(goal, summary, pkg));
+            while (recentTurns.size() > 4) recentTurns.remove(0);
+        }
+    }
+
+    private String formatRecentTurns() {
+        long now = System.currentTimeMillis();
+        StringBuilder sb = new StringBuilder();
+        synchronized (recentTurns) {
+            for (RecentTurn rt : recentTurns) {
+                if (now - rt.ts > 120_000L) continue;
+                if (sb.length() > 0) sb.append('\n');
+                sb.append("- ").append(rt.goal).append(" → ").append(rt.summary);
+            }
+        }
+        return sb.toString();
+    }
+
+    private void showOverlay(String text, String thought, String mode) {
+        PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+        if (svc != null) svc.showOverlay(text, thought, mode);
+    }
+
+    private void notifyStatus(String caption, String state) {
+        listener.onStatus(caption, state);
+    }
+
+    private void trace(String line) {
+        listener.onTrace(line);
+    }
+
+    private static String readStream(InputStream is) throws Exception {
+        if (is == null) return "";
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+        }
+        return sb.toString();
+    }
+
+    private static void sleepQuiet(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException ignored) {}
+    }
+}

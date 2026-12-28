@@ -1,0 +1,77 @@
+{
+  "kind": "visual-design-reference",
+  "appChanged": false,
+  "apkChanged": false,
+  "generation": "Configured image skill with current-app screenshots as visual reference",
+  "manualCorrections": [
+    "Original user icon restored",
+    "Home and monitor example states aligned",
+    "Warning text corrected",
+    "Theme name corrected",
+    "Five navigation labels corrected"
+  ],
+  "pages": [
+    "首页",
+    "监控",
+    "对话",
+    "工具",
+    "设置"
+  ],
+  "files": {
+    "chengkong-five-pages-reviewed.png": {
+      "size": [
+        3072,
+        1536
+      ],
+      "sha256": "76f8a7e85c93ae701be5d696af877c000f8f9f380a75227310d19bebdc6d4b73"
+    },
+    "home.png": {
+      "size": [
+        582,
+        1175
+      ],
+      "sha256": "e1c98fd69df9b4227be09c5549d0392e2667ce533d38121d7a4de91c9c4a3d35"
+    },
+    "monitor.png": {
+      "size": [
+        586,
+        1175
+      ],
+      "sha256": "3f648f861bd66a9874d872f39486e50a2bd344338a825d77f6ebc4ffeb6116a2"
+    },
+    "chat.png": {
+      "size": [
+        581,
+        1175
+      ],
+      "sha256": "05fb7fed70e68073aeb414cf6c9297750b614bed137ffd024da40f91685c7941"
+    },
+    "tools.png": {
+      "size": [
+        587,
+        1175
+      ],
+      "sha256": "e6e9d0d2fc137dbf1b47a519d291414beb6b5c5070f0f42d6fbb96df94a6a8b9"
+    },
+    "settings.png": {
+      "size": [
+        580,
+        1175
+      ],
+      "sha256": "0a579c287baedcefa6660aad23273d5757fa2d80f0456e9ec6a0a96ff0525b96"
+    }
+  },
+  "preview": "http://127.0.0.1:5211/",
+  "galleryChecks": [
+    "six image views",
+    "decoded images",
+    "390px layout",
+    "no page errors"
+  ],
+  "plannedOnly": [
+    "recently used",
+    "tool search",
+    "central storage management"
+  ],
+  "data": "All service states, times and conversations are fictional design samples."
+}

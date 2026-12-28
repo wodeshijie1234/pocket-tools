@@ -1,0 +1,698 @@
+import {createElement, Images, Camera, Paperclip, Plus, X, Trash2, Pencil, List, Sparkles, Settings, FileText, MessageSquarePlus, Search, ArrowUp, Check, Folder, ChevronLeft, Copy, Square, RotateCcw, ChevronDown, Settings2} from 'lucide';
+import {buildRelayEndpoint} from './net-bridge.js';
+import {streamConversation, chatFailure} from './chat-stream.js';
+import {confirmAction} from './tool-dialogs.js';
+import {canAttach, acceptDocuments, appendFiles, buildMessages, fileLabel, metadata, readFile, removeFiles, storeFiles} from './chat-files.js';
+
+const effortChoices = [
+  ['', '使用默认设置', '跟随模型设置', '默认'],
+  ['low', '轻度', '适合简单问答'],
+  ['medium', '中', '适合日常分析'],
+  ['high', '高', '适合复杂问题'],
+  ['xhigh', '极高', '适合多步推理'],
+  ['max', 'Max', '深度复杂推理'],
+  ['ultra', 'Ultra', '极限全量推理']
+];
+function selectedEffort(st) {
+  const value=st.efforts?.[st.activeModel];
+  return effortChoices.some(([key])=>key===value) ? value : 'low';
+}
+
+const isAndroid=()=>Boolean(window.androidBridge || window.Capacitor?.getPlatform?.()==='android');
+const icon = glyph => createElement(glyph, {'aria-hidden':'true','stroke-width':1.8}).outerHTML;
+
+export function createChatHub({state, station, save, render, getRoot, showToast, esc, uid}) {
+  const drafts = new Map();
+  const pending = new Map();
+  const current = st => st.threads.find(t=>t.id===st.chatId) || st.threads[0];
+  const visible = (st,t) => getRoot() && state.subTab==='chat' && station()===st && current(st)===t;
+  const newThread = (messages=[],contextStart=0) => ({
+    id:uid('thread'),title:'',updated:messages.at(-1)?.ts || Date.now(),messages,contextStart
+  });
+  function ensureThreads(st) {
+    if (!st.threads?.length) st.threads=[newThread(state.chatsByStation?.[st.id] || [],st.contextStart)];
+    st.chatId=current(st).id;
+    delete st.contextStart;
+  }
+  for (const st of state.stations) {
+    ensureThreads(st);
+    for (const t of st.threads) {
+      for (const msg of t.messages) {
+        if (msg.streaming) {msg.streaming=false;msg.stopped=true;}
+      }
+    }
+  }
+  delete state.chatsByStation;
+  function draft(t) {
+    if (!drafts.has(t.id)) drafts.set(t.id,{text:'',files:[],loading:false});
+    return drafts.get(t.id);
+  }
+  function title(t) {
+    const first=t.messages.find(m=>m.role==='user');
+    return t.title || (first?.defaultPrompt ? first.files?.[0]?.name : first?.content)?.replace(/\s+/g,' ').slice(0,48) || '新会话';
+  }
+  function discard(t) {
+    const run=pending.get(t.id);
+    pending.delete(t.id);
+    run?.task?.abort();
+    if (run?.reply) {run.reply.streaming=false;run.reply.stopped=true;}
+    drafts.delete(t.id);
+  }
+  function cleanup(files) {
+    removeFiles(files).catch(()=>showToast('附件清理失败，请检查存储空间',true));
+  }
+  function removeThread(st,t,keepThread=false) {
+    const previousThreads=st.threads, previousId=st.chatId;
+    st.threads=keepThread
+      ? st.threads.map(item=>item===t ? {...t,messages:[],contextStart:0,updated:Date.now()} : item)
+      : st.threads.filter(item=>item!==t);
+    ensureThreads(st);
+    if (!save()) {
+      st.threads=previousThreads;
+      st.chatId=previousId;
+      return false;
+    }
+    // Only remove files and cancel work after the new conversation state is durable.
+    discard(t);
+    cleanup(t.messages.flatMap(m=>m.files || []));
+    return true;
+  }
+  function resetStation(st,remove=false) {
+    delete st.efforts;
+    ensureThreads(st);
+    for (const t of st.threads) {
+      if (remove) {
+        discard(t);
+        cleanup(t.messages.flatMap(m=>m.files || []));
+      }
+      else if (st.baseUrl || t.messages.length) {
+        discard(t);
+        t.contextStart=t.messages.length;
+      }
+    }
+  }
+  function openThread(st,t) {
+    const previousThreads=st.threads, previousId=st.chatId;
+    if (!t) {
+      t=newThread();
+      st.threads=[t,...st.threads];
+    }
+    st.chatId=t.id;
+    if (!save()) {
+      st.threads=previousThreads;
+      st.chatId=previousId;
+      return;
+    }
+    render();
+  }
+  function back() {
+    const menu=getRoot()?.querySelector('#chat-add-menu:not([hidden])');
+    if (menu) {
+      menu.querySelector('.chat-menu-shade').click();
+      return true;
+    }
+    const modal=getRoot()?.querySelector('dialog[open]');
+    if (!modal) return false;
+    const cancel=modal.querySelector('[data-cancel-rename]');
+    if (cancel) cancel.click();
+    else modal.close();
+    return true;
+  }
+  function dateStamp(ms) {
+    const d=new Date(ms);
+    const time=d.toTimeString().slice(0,5);
+    return d.toDateString()===new Date().toDateString()?time:`${d.getMonth()+1}月${d.getDate()}日 ${time}`;
+  }
+
+  function showThreads(root,st) {
+    const dialog=root.querySelector('#chat-sheet');
+    dialog.innerHTML=`
+      <header class="thread-head">
+        <button type="button" data-close aria-label="返回对话">${icon(ChevronLeft)}</button>
+        <h3>会话列表</h3>
+        <button type="button" class="text-btn" data-new-thread>${icon(Plus)}新建</button>
+      </header>
+      <label class="thread-search">${icon(Search)}<input type="search" placeholder="搜索标题、消息或附件名" aria-label="搜索会话" /></label>
+      <div class="thread-list"></div>`;
+    const search=dialog.querySelector('input');
+    const list=dialog.querySelector('.thread-list');
+    const redraw=()=>{
+      const q=search.value.trim().toLowerCase();
+      const match=text=>text?.toLowerCase().includes(q);
+      const items=st.threads.filter(t=>match(title(t)) || t.messages.some(m=>match(m.content)||m.files?.some(f=>match(f.name))))
+        .sort((a,b)=>b.updated-a.updated);
+      list.innerHTML=items.map(t=>`
+        <div class="thread-row ${t===current(st)?'selected':''}">
+          <button type="button" data-thread="${esc(t.id)}">
+            <strong>${esc(title(t))}</strong>
+            <small>${t===current(st)?'当前 · ':''}${pending.has(t.id)?'回复中':drafts.get(t.id)?.text || drafts.get(t.id)?.files.length?'草稿':t.messages.length+' 条消息'} · ${dateStamp(t.updated)}</small>
+          </button>
+          <button type="button" data-rename aria-label="重命名">${icon(Pencil)}</button>
+          <button type="button" data-delete aria-label="删除会话">${icon(Trash2)}</button>
+        </div>`).join('') || '<p class="muted-note">未找到会话</p>';
+      list.querySelectorAll('.thread-row').forEach((row,i)=>{
+        const t=items[i];
+        row.querySelector('[data-thread]').onclick=()=>openThread(st,t);
+        row.querySelector('[data-delete]').onclick=async()=>{
+          if (!await confirmAction('删除这段会话？',title(t),'消息和附件将一并删除，无法恢复。')) return;
+          if (!removeThread(st,t)) return;
+          render();
+          showThreads(getRoot(),st);
+        };
+        row.querySelector('[data-rename]').onclick=()=>{
+          redraw();
+          const target=list.children[i];
+          target.innerHTML=`<form class="thread-edit"><input aria-label="会话名称" maxlength="48" required />
+            <button type="submit" aria-label="保存名称">${icon(Check)}</button>
+            <button type="button" data-cancel-rename aria-label="取消修改">${icon(X)}</button></form>`;
+          const input=target.querySelector('input');
+          input.value=title(t).slice(0,48);
+          input.select();
+          target.querySelector('[data-cancel-rename]').onclick=redraw;
+          target.querySelector('form').onsubmit=e=>{
+            e.preventDefault();
+            if (!input.value.trim()) return input.focus();
+            const previousTitle=t.title;
+            t.title=input.value.trim();
+            if (!save()) {t.title=previousTitle;return;}
+            root.querySelector('.chat-title').textContent=title(current(st));
+            redraw();
+          };
+        };
+      });
+    };
+    search.oninput=redraw;
+    dialog.querySelector('[data-close]').onclick=()=>dialog.close();
+    dialog.querySelector('[data-new-thread]').onclick=()=>openThread(st);
+    redraw();
+    dialog.showModal();
+  }
+
+  function chips(files,edit=false) {
+    return files.map(f=>`
+      <div class="chat-file">
+        <button type="button" data-open-file="${esc(f.id)}">
+          ${f.kind==='image'?`<img loading="lazy" alt="" width="42" height="42" />`:icon(FileText)}
+          <span><b>${esc(f.name)}</b><small>${esc(fileLabel(f))}</small></span>
+        </button>
+        ${edit?`<button type="button" data-remove-file="${esc(f.id)}" aria-label="移除 ${esc(f.name)}">${icon(X)}</button>`:''}
+      </div>`).join('');
+  }
+  function bindFiles(scope,files) {
+    for (const btn of scope.querySelectorAll('[data-open-file]')) {
+      const ref=files.find(f=>f.id===btn.dataset.openFile);
+      const get=()=>ref.data ? Promise.resolve(ref) : readFile(ref.id);
+      const img=btn.querySelector('img');
+      if (img) {
+        const load=()=>get().then(item=>{if (item && img.isConnected) img.src=item.data;}).catch(()=>{img.alt='无法读取';});
+        if (ref.data || !window.IntersectionObserver) load();
+        else {
+          const observer=new IntersectionObserver(entries=>{
+            if (entries.some(entry=>entry.isIntersecting)) {observer.disconnect();load();}
+            else if (!img.isConnected) observer.disconnect();
+          });
+          observer.observe(img);
+        }
+      }
+      btn.onclick=async()=>{
+        const item=await get().catch(()=>null);
+        if (!btn.isConnected) return;
+        if (!item) return showToast('该附件已不可用',true);
+        const modal=getRoot().querySelector('#chat-preview');
+        modal.innerHTML=`<header><strong>${esc(item.name)}</strong>
+          <button type="button" aria-label="关闭预览">${icon(X)}</button></header>`;
+        modal.querySelector('button').onclick=()=>modal.close();
+        if (item.kind==='image') {
+          const photo=new Image();
+          photo.src=item.data;
+          photo.alt=item.name;
+          modal.append(photo);
+        } else {
+          const pre=document.createElement('pre');
+          pre.textContent=item.kind==='text'?item.data:`${fileLabel(item)}\n文档内容需由支持文件解析的模型读取。`;
+          modal.append(pre);
+        }
+        modal.onclose=()=>modal.replaceChildren();
+        modal.showModal();
+      };
+    }
+  }
+  function metrics(m) {
+    if (m.streaming) return m.ttftMs ? `首字 TTFT ${m.ttftMs}ms · 流式生成中…` : '最多等待 5 分钟，可随时停止';
+    return [m.stopped?'已停止':'',m.buffered?'整包响应':m.ttftMs?`${m.firstOutputKind==='reasoning'?'思考首字':'TTFT'} ${m.ttftMs}ms`:'',
+      m.totalMs?`总计 ${(m.totalMs/1000).toFixed(2)}s`:'',m.tpsLabel,
+      m.status?`HTTP ${m.status}`:'',m.model,m.effort ? '思考强度 '+effortChoices.find(([v])=>v===m.effort)?.[1] : ''].filter(Boolean).join(' · ');
+  }
+  function bubble(m,canRetry=false) {
+    const ai=m.role==='assistant';
+    // Old conversations stored the browser's raw failure text.
+    const failure=m.error==='Failed to fetch' ? '网络请求失败，请检查网络和站点地址。' :
+      m.error==='连接超时' && !m.ttftMs && m.totalMs>=90000 ?
+        '等待回复超时，'+Math.round(m.totalMs/1000)+' 秒内未收到首字。' : m.error;
+    return `<article class="chat-bubble ${ai?'is-ai':'is-user'} ${m.error?'is-err':''}" data-msg-id="${esc(m.id)}">
+      <header class="chat-role">${ai?icon(Sparkles):''}<span>${ai?esc(m.model || '助手'):'你'}</span>
+        ${ai&&!m.streaming&&m.content&&!m.stopped&&!m.error?'<small>已完成</small>':''}
+        ${ai&&!m.streaming&&m.content?`<button type="button" data-copy-msg="${esc(m.id)}" aria-label="复制回复">${icon(Copy)}复制</button>`:''}
+      </header>
+      ${ai?`<details class="chat-reasoning" ${m.reasoning?'':'hidden'}><summary>推理内容</summary><pre>${esc(m.reasoning)}</pre></details>`:''}
+      ${m.files?.length?`<div class="chat-attachments">${chips(m.files)}</div>`:''}
+      <div class="chat-msg-text">${esc(m.content || (m.streaming?(m.reasoning?'正在思考…':'正在等待首字响应…'):''))}</div>
+      ${failure?`<div class="chat-failure">${esc(failure)}</div>`:''}
+      ${ai?`<footer class="chat-telemetry">${esc(metrics(m))}</footer>`:''}
+      ${ai && canRetry && !m.streaming && (m.error || m.stopped) ? `<button type="button" data-retry-msg="${esc(m.id)}">${icon(RotateCcw)}重新生成</button>` : ''}
+    </article>`;
+  }
+
+  function html(st,models,configured) {
+    ensureThreads(st);
+    const t=current(st);
+    const ready=configured && st.activeModel;
+    const effort=selectedEffort(st);
+    return `
+      <div class="chat-top">
+        <div class="thread-head">
+          <button type="button" id="chat-list-btn" aria-label="会话列表">${icon(List)}</button>
+          <strong class="chat-title">${t.messages.length || t.title ? esc(title(t)) : '流式对话'}</strong>
+          <div class="chat-header-actions">
+            <button type="button" id="chat-new-btn" aria-label="新建会话" title="新建会话">${icon(Plus)}</button>
+            <button type="button" id="chat-config-btn" aria-label="对话设置" title="对话设置">${icon(Settings)}</button>
+            <button type="button" id="relay-clear-chat" ${t.messages.length?'':'hidden'} aria-label="清空当前会话" title="清空当前会话">${icon(Trash2)}</button>
+          </div>
+        </div>
+      </div>
+      <div class="relay-chat-scroll" id="relay-chat-scroll">
+        ${t.messages.length ? t.messages.map((m,i)=>bubble(m,i>(t.contextStart||0) && t.messages[i-1].role==='user')).join('') : `
+          <div class="chat-empty">
+            ${icon(MessageSquarePlus)}
+            <h3>${ready?'开始新对话':configured?'请选择对话模型':'先配置对话接口'}</h3>
+            <p>${ready?'输入问题，也可以添加图片或文件。':configured?'在接口配置中选择模型，或手动填写模型 ID。':'填写接口地址和 API Key，选择模型后即可发送。'}</p>
+            ${ready?'':`<button type="button" class="accent-sm" id="relay-goto-cfg">${configured?'去选择模型':'配置接口'}</button>`}
+          </div>`}
+      </div>
+      <form class="relay-composer" id="relay-chat-form">
+        <div class="chat-attachments" id="chat-tray" hidden></div>
+        <div class="chat-note" aria-live="polite" hidden></div>
+        <textarea id="relay-chat-input" rows="1" aria-label="对话消息输入" placeholder="发消息，或者添加一份文件…"></textarea>
+        <div class="chat-actions">
+          <input type="file" id="chat-album" accept="image/*" multiple hidden />
+          <input type="file" id="chat-camera" accept="image/*" capture="environment" hidden />
+          <input type="file" id="chat-files" accept="image/*,${esc(acceptDocuments)}" multiple hidden />
+          <input type="file" id="chat-folder" ${isAndroid()?'accept="application/x-pocket-folder"':'webkitdirectory'} multiple hidden />
+          <button type="button" id="chat-add" aria-label="添加" aria-expanded="false" aria-controls="chat-add-menu">${icon(Plus)}</button>
+          <div id="chat-add-menu" hidden>
+            <button type="button" class="chat-menu-shade" aria-label="关闭添加菜单"></button>
+            <div class="chat-menu-panel">
+              <div class="chat-menu-caption">添加</div>
+              <div class="chat-photo-row">
+                <button type="button" data-choose="chat-album">${icon(Images)}相册</button>
+                <button type="button" data-choose="chat-camera">${icon(Camera)}拍照</button>
+              </div>
+              <div class="chat-pick-row">
+                <button type="button" id="chat-add-files" data-choose="chat-files">${icon(Paperclip)}文件和文件夹</button>
+                <button type="button" data-choose="chat-folder" aria-label="选择文件夹" title="选择文件夹，仅读取当前层的文件">${icon(Folder)}</button>
+              </div>
+            </div>
+          </div>
+          <select id="relay-quick-model" aria-label="选择对话模型" hidden>
+            ${!st.activeModel?'<option disabled selected value="">未选择模型</option>':''}
+            ${models.map(m=>`<option value="${esc(m)}" ${m===st.activeModel?'selected':''}>${esc(m)}</option>`).join('')}
+          </select>
+          <button type="button" id="chat-model-btn" class="choice-trigger chat-model-trigger" data-picker="relay-quick-model" aria-haspopup="dialog" aria-controls="chat-model-dialog" aria-label="选择对话模型，${esc(st.activeModel || '未选择模型')}" title="${esc(st.activeModel || '选择对话模型')}"><span>${esc(st.activeModel || '选择模型')}</span>${icon(ChevronDown)}</button>
+          <select id="chat-effort" aria-label="思考强度" ${st.activeModel?'':'disabled'}
+            data-help="仅对当前站点的这个模型生效。支持的档位由接口决定，强度越高可能越慢、费用越高。">
+            ${effortChoices.map(([value,label,hint,short])=>`<option value="${value}" data-hint="${hint}" ${short?`data-short="${short}"`:''} ${value===effort?'selected':''}>${label}</option>`).join('')}
+          </select>
+          <button type="submit" id="relay-send-btn" class="send-btn" aria-label="发送消息" title="发送" disabled>${icon(ArrowUp)}</button>
+          <button type="button" id="relay-stop-btn" class="stop-btn" aria-label="停止生成" title="停止生成" hidden>${icon(Square)}</button>
+        </div>
+      </form>
+      <dialog id="chat-model-dialog" class="tool-dialog choice-dialog chat-model-dialog" aria-label="选择对话模型">
+        <header><h2>选择模型</h2><button type="button" data-close-model aria-label="关闭模型选择">${icon(X)}</button></header>
+        <div class="chat-model-service"><span>当前服务</span><select id="relay-quick-station" aria-label="切换对话服务">${state.stations.map(s=>`<option value="${esc(s.id)}" ${s===st?'selected':''}>${esc(s.name)}</option>`).join('')}</select></div>
+        <label class="choice-search">${icon(Search)}<input type="search" id="chat-model-search" aria-label="搜索模型" placeholder="搜索模型名称" /></label>
+        <div class="choice-list chat-model-list">
+          ${models.map(m=>`<button type="button" data-choice="${esc(m)}" aria-pressed="${m===st.activeModel}"><span>${esc(m)}</span>${m===st.activeModel?icon(Check):''}</button>`).join('')}
+          <p class="chat-model-empty" ${models.length?'hidden':''}>还没有可用模型，请先管理服务与模型。</p>
+        </div>
+        <button type="button" id="relay-custom-model-btn" class="chat-model-manage" aria-label="管理服务与模型">${icon(Settings2)}管理服务与模型${icon(ChevronDown)}</button>
+      </dialog>
+      <dialog id="chat-camera-view" aria-label="拍照">
+        <video muted playsinline></video><p class="muted-note"></p>
+        <div><button type="button" class="glass-btn" data-cancel-camera>取消</button>
+        <button type="button" class="accent-sm" data-snap>${icon(Camera)}拍照</button></div>
+      </dialog>
+      <dialog id="chat-sheet" aria-label="会话列表"></dialog>
+      <dialog id="chat-preview" aria-label="附件预览"></dialog>`;
+  }
+  function scrollToEnd(list) {
+    if (list) list.scrollTop=list.scrollHeight;
+  }
+  function updateReply(root,m) {
+    const list=root.querySelector('#relay-chat-scroll');
+    const el=list?.lastElementChild?.dataset.msgId===m.id ? list.lastElementChild :
+      list?.querySelector('[data-msg-id="'+CSS.escape(m.id)+'"]');
+    if (!el) return;
+    const follow=el===list.lastElementChild && list.scrollHeight-list.scrollTop-list.clientHeight<64;
+    if (m.streaming) {
+      el.querySelector('.chat-msg-text').textContent=m.content || (m.reasoning?'正在思考…':'正在等待首字响应…');
+      const details=el.querySelector('details');
+      details.hidden=!m.reasoning;
+      details.querySelector('pre').textContent=m.reasoning;
+      el.querySelector('.chat-telemetry').textContent=metrics(m);
+    } else {
+      const expanded=el.querySelector('details').open;
+      el.insertAdjacentHTML('afterend',bubble(m,true));
+      el.nextElementSibling.querySelector('details').open=expanded;
+      el.remove();
+    }
+    if (follow) scrollToEnd(list);
+  }
+  function controls(root,st,t) {
+    const d=draft(t), run=pending.get(t.id);
+    const busy=d.loading || !!(run && !run.task);
+    for (const btn of root.querySelectorAll('[data-retry-msg]')) btn.disabled=!!run || d.loading;
+    const send=root.querySelector('#relay-send-btn');
+    send.disabled=busy || !(st.apiKey && st.baseUrl && st.activeModel) || (!d.text.trim() && !d.files.length);
+    send.hidden=!!run?.task;
+    root.querySelector('#relay-stop-btn').hidden=!run?.task;
+    root.querySelector('#relay-chat-input').readOnly=!!(run && !run.task);
+    for (const el of root.querySelectorAll('#chat-add,[data-remove-file]')) el.disabled=busy;
+    const note=root.querySelector('.chat-note');
+    note.hidden=!busy && !d.files.length;
+    note.textContent=busy?'正在准备附件…':`发送后，附件将随对话发给「${st.name}」。`;
+  }
+  function tray(root,st,t) {
+    const d=draft(t);
+    const strip=root.querySelector('#chat-tray');
+    strip.hidden=!d.files.length;
+    strip.innerHTML=chips(d.files,true);
+    bindFiles(strip,d.files);
+    for (const btn of strip.querySelectorAll('[data-remove-file]')) {
+      btn.onclick=()=>{
+        d.files=d.files.filter(f=>f.id!==btn.dataset.removeFile);
+        tray(root,st,t);
+      };
+    }
+    controls(root,st,t);
+  }
+
+  async function send(st,t,retryId='') {
+    const d=draft(t);
+    if (pending.has(t.id) || d.loading || (!retryId && !d.text.trim() && !d.files.length)) return;
+    if (!st.baseUrl || !st.apiKey || !st.activeModel) return showToast('请配置接口并选择模型',true);
+    const position=retryId ? t.messages.findIndex(m=>m.id===retryId) : t.messages.length;
+    const original=t.messages[position];
+    if (retryId && (position<=(t.contextStart||0) || original?.role!=='assistant' ||
+        !(original.error || original.stopped) || t.messages[position-1]?.role!=='user')) return;
+    const model=st.activeModel, apiKey=st.apiKey, effort=selectedEffort(st);
+    // Some reasoning models reject custom temperatures. Keep the normal chat
+    // payload unchanged unless the user explicitly requests an effort level.
+    const options=effort ? {reasoning_effort:effort} : {temperature:Number(st.temperature??0.7)};
+    const url=buildRelayEndpoint(st.baseUrl,'/chat/completions');
+    const files=retryId ? [] : d.files.slice();
+    const user=retryId ? t.messages[position-1] : {id:uid('m'),role:'user',content:d.text.trim() || '请分析这些附件。',defaultPrompt:!d.text.trim(),
+      files:files.map(metadata),ts:Date.now()};
+    const reply={id:retryId || uid('m'),role:'assistant',model,effort,content:'',reasoning:'',streaming:true,ts:Date.now()};
+    const run={reply};
+    const active=()=>pending.get(t.id)===run;
+    pending.set(t.id,run);
+    controls(getRoot(),st,t);
+    try {
+      if (retryId) {
+        for (const ref of user.files || []) {
+          const file=await readFile(ref.id);
+          if (!file) throw new Error('原附件已不可用，请重新选择附件后发送。');
+          files.push(file);
+        }
+      }
+      const messages=await buildMessages(t,user,files,st.systemPrompt,retryId ? position-1 : position);
+      if (!active()) return;
+      if (retryId) t.messages[position]=reply;
+      else {
+        await storeFiles(files);
+        if (!active()) {cleanup(files);return;}
+        t.messages.push(user,reply);
+      }
+      const lastUpdate=t.updated;
+      t.updated=Date.now();
+      if (!save()) {
+        if (retryId) t.messages[position]=original;
+        else {t.messages.splice(-2);cleanup(files);}
+        t.updated=lastUpdate;
+        return;
+      }
+      if (!retryId) {d.files=[];d.text='';}
+      run.task=streamConversation({
+        url,apiKey,payload:{model,messages,...options,stream:true},
+        onDelta(delta) {
+          if (!active()) return;
+          if (delta.fullText!==undefined) reply.content=delta.fullText;
+          if (delta.reasoningText!==undefined) reply.reasoning=delta.reasoningText;
+          if (delta.model) reply.model=delta.model;
+          if (!delta.buffered && !reply.ttftMs && (delta.text?.trim() || delta.reasoning?.trim())) reply.ttftMs=delta.elapsedMs;
+          if (visible(st,t)) updateReply(getRoot(),reply);
+        }
+      });
+      if (visible(st,t)) {
+        const root=getRoot();
+        const list=root.querySelector('#relay-chat-scroll');
+        if (retryId) {
+          const old=list.querySelector('[data-msg-id="'+CSS.escape(retryId)+'"]');
+          if (old) old.outerHTML=bubble(reply);
+          controls(root,st,t);
+        } else {
+          list.querySelector('.chat-empty')?.remove();
+          list.insertAdjacentHTML('beforeend',bubble(user)+bubble(reply));
+          bindFiles(list.lastElementChild.previousElementSibling,user.files);
+          root.querySelector('.chat-title').textContent=title(t);
+          root.querySelector('#relay-clear-chat').hidden=false;
+          const input=root.querySelector('#relay-chat-input');
+          input.value='';
+          input.style.height='';
+          tray(root,st,t);
+          scrollToEnd(list);
+        }
+      }
+      const result=await run.task.promise;
+      if (!active()) return;
+      reply.ttftMs=result.ttftMs || reply.ttftMs;
+      reply.buffered=!!result.buffered;
+      reply.firstOutputKind=result.firstOutputKind || '';
+      reply.totalMs=result.totalMs;
+      reply.status=result.status;
+      reply.model=result.model || reply.model;
+      reply.content=result.text || reply.content;
+      reply.reasoning=result.reasoning || reply.reasoning;
+      if (result.aborted || run.cancelled) reply.stopped=true;
+      else if (!result.ok) reply.error=chatFailure(result,effort,apiKey);
+      const count=reply.content.length+reply.reasoning.length;
+      const seconds=Math.max(0.15,((reply.totalMs-(reply.ttftMs||0)) || reply.totalMs || 0)/1000);
+      if (count) reply.tpsLabel=`${(count/seconds).toFixed(1)} 字/s`;
+    } catch(err) {
+      if (!active()) return;
+      if (t.messages.includes(reply)) reply.error=err.message || '请求失败';
+      else showToast(err.message || '附件读取失败，请重新选择',true);
+    } finally {
+      if (active()) {
+        pending.delete(t.id);
+        if (t.messages.includes(reply)) {
+          reply.streaming=false;
+          save();
+          if (visible(st,t)) updateReply(getRoot(),reply);
+        }
+        if (visible(st,t)) controls(getRoot(),st,t);
+      }
+    }
+  }
+
+  // The desktop preview has no native capture intent. Stop the track on every exit.
+  async function openCamera(root,add) {
+    const dialog=root.querySelector('#chat-camera-view');
+    const video=dialog.querySelector('video');
+    const snap=dialog.querySelector('[data-snap]');
+    const note=dialog.querySelector('p');
+    const hide=()=>{if (document.hidden) dialog.close();};
+    const stop=stream=>stream?.getTracks().forEach(track=>track.stop());
+    const cleanup=()=>{
+      stop(video.srcObject);
+      video.srcObject=null;
+      document.removeEventListener('visibilitychange',hide);
+      window.removeEventListener('pagehide',cleanup);
+    };
+    dialog.onclose=cleanup;
+    dialog.querySelector('[data-cancel-camera]').onclick=()=>dialog.close();
+    snap.disabled=true;
+    note.hidden=false;
+    note.textContent='正在打开相机…';
+    dialog.showModal();
+    document.addEventListener('visibilitychange',hide);
+    window.addEventListener('pagehide',cleanup);
+    try {
+      const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920}},audio:false});
+      if (!dialog.open || !dialog.isConnected || dialog.onclose!==cleanup) return stop(stream);
+      video.srcObject=stream;
+      await video.play();
+      note.hidden=true;
+      snap.disabled=false;
+      snap.onclick=()=>{
+        if (!video.videoWidth) return;
+        snap.disabled=true;
+        const canvas=document.createElement('canvas');
+        canvas.width=video.videoWidth;
+        canvas.height=video.videoHeight;
+        canvas.getContext('2d').drawImage(video,0,0);
+        dialog.close();
+        canvas.toBlob(blob=>{
+          if (blob) add([new File([blob],`拍照-${Date.now()}.jpg`,{type:'image/jpeg'})]);
+          else showToast('照片读取失败，请重试',true);
+        },'image/jpeg',.94);
+      };
+    } catch (err) {
+      if (dialog.onclose!==cleanup) return;
+      cleanup();
+      if (!dialog.open) return;
+      note.textContent=err.name==='NotAllowedError'?'请允许访问相机，或从相册选择。':'相机不可用，请从相册选择。';
+    }
+  }
+
+  function bind(root,st) {
+    const t=current(st), d=draft(t);
+    const $=s=>root.querySelector(s);
+    const input=$('#relay-chat-input');
+    const list=$('#relay-chat-scroll');
+    const form=$('#relay-chat-form');
+    $('#chat-effort').onchange=event=>{
+      const value=event.target.value;
+      if (!st.activeModel) return;
+      st.efforts={...st.efforts,[st.activeModel]:value};
+      if (value==='low') delete st.efforts[st.activeModel];
+      save();
+    };
+    const modelDialog=$('#chat-model-dialog');
+    const modelButton=$('#chat-model-btn');
+    const modelSelect=$('#relay-quick-model');
+    const modelSearch=$('#chat-model-search');
+    modelButton.onclick=()=>{
+      if (modelDialog.open) return;
+      modelSearch.value='';
+      modelSearch.dispatchEvent(new Event('input'));
+      modelDialog.showModal();
+      modelDialog.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
+    };
+    $('#chat-model-dialog [data-close-model]').onclick=()=>modelDialog.close();
+    modelDialog.onclose=()=>{if(modelButton.isConnected)modelButton.focus({preventScroll:true});};
+    modelSearch.oninput=()=>{
+      const query=modelSearch.value.trim().toLowerCase();
+      let matches=0;
+      for(const button of modelDialog.querySelectorAll('[data-choice]')){
+        button.hidden=!button.dataset.choice.toLowerCase().includes(query);
+        if(!button.hidden)matches++;
+      }
+      const empty=modelDialog.querySelector('.chat-model-empty');
+      empty.hidden=matches>0;
+      empty.textContent=query?'未找到匹配模型，可在管理服务中添加。':'还没有可用模型，请先管理服务与模型。';
+    };
+    for(const button of modelDialog.querySelectorAll('[data-choice]')) button.onclick=()=>{
+      modelDialog.close();
+      if(modelSelect.value===button.dataset.choice)return;
+      modelSelect.value=button.dataset.choice;
+      modelSelect.dispatchEvent(new Event('change',{bubbles:true}));
+    };
+    $('#chat-config-btn').onclick=()=>root.querySelector('[data-rsub="config"]').click();
+    $('#chat-list-btn').onclick=()=>showThreads(root,st);
+    $('#chat-new-btn').onclick=()=>openThread(st);
+    $('#relay-clear-chat').onclick=async()=>{
+      if (!await confirmAction('清空这段会话？',title(t),'保留会话，消息和附件将永久删除。','清空')) return;
+      if (!removeThread(st,t,true)) return;
+      render();
+    };
+    if ($('#relay-goto-cfg')) $('#relay-goto-cfg').onclick=()=>root.querySelector('[data-rsub="config"]').click();
+    list.onclick=async e=>{
+      const retry=e.target.closest('[data-retry-msg]');
+      if (retry) return send(st,t,retry.dataset.retryMsg);
+      const btn=e.target.closest('[data-copy-msg]');
+      if (!btn) return;
+      const m=t.messages.find(item=>item.id===btn.dataset.copyMsg);
+      if (!m?.content) return;
+      try {await navigator.clipboard.writeText(m.content);showToast('已复制回复内容');}
+      catch {showToast('复制失败，请检查剪贴板权限',true);}
+    };
+    async function add(items) {
+      if (!items.length || d.loading || input.readOnly) return;
+      d.loading=true;
+      controls(root,st,t);
+      await appendFiles(items,d.files,message=>showToast(message,true));
+      d.loading=false;
+      if (visible(st,t) && drafts.get(t.id)===d) {
+        tray(getRoot(),st,t);
+        const strip=getRoot().querySelector('#chat-tray');
+        strip.scrollTop=strip.scrollHeight;
+      }
+    }
+    const plus=$('#chat-add');
+    const menu=$('#chat-add-menu');
+    function toggle(show) {
+      menu.hidden=!show;
+      plus.setAttribute('aria-expanded',String(show));
+      if (show) $('#chat-add-files').focus({preventScroll:true});
+      else plus.focus({preventScroll:true});
+    }
+    plus.onclick=()=>toggle(menu.hidden);
+    $('.chat-menu-shade').onclick=()=>toggle(false);
+    for (const btn of form.querySelectorAll('[data-choose]')) {
+      const picker=$('#'+btn.dataset.choose);
+      btn.onclick=()=>{
+        toggle(false);
+        if (picker.id==='chat-camera' && !isAndroid()) {
+          openCamera(root,add);
+        } else picker.click();
+      };
+      picker.onchange=()=>{
+        let items=Array.from(picker.files);
+        picker.value='';
+        if (picker.id==='chat-folder' && items.length) {
+          items=items.filter(f=>!f.name.startsWith('.') && (!f.webkitRelativePath || f.webkitRelativePath.split('/').length===2) && canAttach(f));
+          if (!items.length) return showToast('文件夹中未找到支持的图片或文件',true);
+        }
+        add(items);
+      };
+    }
+    input.onpaste=e=>{
+      if (!e.clipboardData?.files.length) return;
+      e.preventDefault();
+      add(Array.from(e.clipboardData.files));
+    };
+    form.ondragover=e=>e.preventDefault();
+    form.ondrop=e=>{e.preventDefault();add(Array.from(e.dataTransfer.files));};
+    input.value=d.text;
+    input.oninput=()=>{
+      d.text=input.value;
+      input.style.height='auto';
+      input.style.height=Math.min(108,input.scrollHeight+2)+'px';
+      controls(root,st,t);
+    };
+    input.onkeydown=e=>{
+      if (e.key==='Enter' && !e.shiftKey && !e.isComposing && e.keyCode!==229 && !matchMedia('(pointer: coarse)').matches) {
+        e.preventDefault();
+        form.requestSubmit();
+      }
+    };
+    form.onsubmit=e=>{e.preventDefault();send(st,t);};
+    $('#relay-stop-btn').onclick=()=>{
+      const run=pending.get(t.id);
+      if (run?.task) {run.cancelled=true;run.task.abort();}
+    };
+    for (const modal of root.querySelectorAll('dialog')) {
+      modal.onclick=e=>{
+        if (e.target!==modal) return;
+        const r=modal.getBoundingClientRect();
+        if (e.clientX<r.left || e.clientX>r.right || e.clientY<r.top || e.clientY>r.bottom) modal.close();
+      };
+    }
+    bindFiles(list,t.messages.flatMap(m=>m.files || []));
+    tray(root,st,t);
+    if (input.value) input.oninput();
+    scrollToEnd(list);
+  }
+  return {html,bind,resetStation,back};
+}

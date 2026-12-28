@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="zh-CN" class="launching">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#08090f" />
+  <style>
+    html.launching,html.launching body,html.launching #splash {background-color:#08090f}
+    html.launching #app {opacity:0;pointer-events:none}
+    #splash:not(.ready) .splash-mark {display:none}
+  </style>
+  <link rel="preload" href="/voyage.webp" as="image" fetchpriority="high" />
+  <meta name="description" content="服务巡检、动图制作和随身工具。" />
+  <link rel="icon" href="/app-icon.svg" />
+  <title>口袋妖怪</title>
+</head>
+<body>
+  <div id="splash" aria-hidden="true">
+    <div class="splash-mark">
+      <div class="splash-title">口袋妖怪</div>
+      <small>POCKET TOOLS</small>
+      <span></span>
+    </div>
+  </div>
+  <main id="app" inert>
+    <input id="file-input" type="file" multiple accept="video/*" hidden />
+    <div id="maker">
+    <section id="empty-state" class="home" aria-label="口袋妖怪首页">
+      <div class="home-inner">
+        <header class="home-top">
+          <div class="brand"><img src="/app-icon.svg" alt="" width="38" height="38" /><div class="brand-copy"><span class="brand-name">口袋妖怪</span><small>YOUR EVERYDAY POCKET</small></div></div>
+          <div class="home-meta"><time id="home-date"></time>
+            <button id="home-status" type="button" aria-label="打开服务状态监控"><span class="dot"></span><span>查看服务状态</span></button>
+          </div>
+        </header>
+        <section class="home-chat-hero-wrap" aria-label="AI 对话入口">
+          <button type="button" id="home-chat-mini" class="home-chat-hero">
+            <span class="home-tool-symbol chat"><i data-lucide="messages-square"></i></span>
+            <span class="home-chat-hero-copy">
+              <small id="home-chat-label">AI 对话</small>
+              <strong id="home-thread-title">开始新对话</strong>
+              <span class="home-mini-sub" id="home-thread-preview">直连你的中转站模型</span>
+            </span>
+            <span class="home-chat-hero-pill">进入对话<i data-lucide="chevron-right"></i></span>
+          </button>
+        </section>
+        <section class="home-monitor-stack" aria-label="服务状态">
+          <button class="monitor-tile" data-tool="monitor" data-monitor="ai" type="button">
+            <i class="home-icon" data-lucide="activity"></i>
+            <span class="monitor-info"><strong>模型服务状态监控</strong><small></small><time></time></span>
+            <span class="home-latest" data-home-latest="ai"><b>—</b><small>未检测</small></span><span class="b-bars" hidden></span>
+            <i class="home-row-chevron" data-lucide="chevron-right"></i>
+          </button>
+          <button class="monitor-tile" data-tool="monitor" data-monitor="http" type="button">
+            <i class="home-icon" data-lucide="globe"></i>
+            <span class="monitor-info"><strong>站点状态监控</strong><small></small><time></time></span>
+            <span class="home-latest" data-home-latest="http"><b>—</b><small>未检测</small></span><span class="b-bars" hidden></span>
+            <i class="home-row-chevron" data-lucide="chevron-right"></i>
+          </button>
+        </section>
+        <section class="home-section home-brief-section" aria-labelledby="home-aihot-title">
+          <div class="home-section-head">
+            <h2 id="home-aihot-title">今日 AI 开源风向标</h2>
+            <button type="button" id="home-aihot-more" data-tool="aihot">完整热榜<i data-lucide="chevron-right"></i></button>
+          </div>
+          <div class="home-brief-card" id="home-aihot-preview">
+            <div class="home-brief-placeholder">正在加载今日 GitHub AI 热榜 TOP 3…</div>
+          </div>
+        </section>
+        <section class="home-mini-pair" aria-label="快捷概览">
+          <button type="button" id="home-cinema-mini" class="home-mini-card" data-tool="cinema">
+            <span class="home-mini-head"><span class="home-tool-symbol cinema"><i data-lucide="film"></i></span><small>随身放映厅</small></span>
+            <strong id="home-cinema-title">口袋影院</strong>
+            <span class="home-mini-sub" id="b-cinema">热剧大片 · 弹幕无广秒播</span>
+          </button>
+          <button type="button" id="home-days-mini" class="home-mini-card" data-tool="days">
+            <span class="home-mini-head"><span class="home-tool-symbol days"><i data-lucide="calendar-days"></i></span><small>置顶日程</small></span>
+            <strong id="home-day-title">纪念与倒数日</strong>
+            <span class="home-mini-sub" id="b-day">添加重要日子</span>
+          </button>
+        </section>
+        <section class="home-section" id="home-recent-section" hidden>
+          <div class="home-section-head"><h2>最近动态</h2><div id="home-recents"></div></div>
+          <div class="home-activity-list">
+            <div id="home-activity"></div>
+          </div>
+        </section>
+        <div class="legacy-gif-hooks" hidden aria-hidden="true"><section class="gif-tile"><div id="gif-links"></div><button id="select-button" type="button">选择视频</button></section></div>
+      </div>
+    </section>
+    <section id="editor-reveal" class="studio" aria-label="剪辑动图" inert>
+      <header class="topbar">
+        <button id="reset-button" class="glass-icon" type="button" aria-label="返回并清空视频"><i data-lucide="chevron-left"></i></button>
+        <div class="title-stack">
+          <span id="file-name"></span>
+          <small id="source-meta" hidden></small>
+        </div>
+        <button id="replace-button" class="glass-pill" type="button" hidden><i data-lucide="replace"></i>更换</button>
+      </header>
+      <div class="workbench">
+        <section class="editor-content" aria-label="视频预览与截取">
+          <div id="preview-stage" aria-label="视频预览">
+            <video id="video" playsinline preload="auto" hidden></video>
+            <img id="gif-preview" alt="GIF 动图预览" hidden />
+            <span id="batch-note" hidden></span>
+            <span id="result-badge" hidden>GIF 成品</span>
+          </div>
+          <div class="lens-bar">
+            <div class="studio-tools" role="group" aria-label="画面工具">
+              <button id="crop-button" type="button"><i data-lucide="crop"></i><span>自由裁剪</span></button>
+              <i></i>
+              <button id="quality-button" type="button"><i data-lucide="sparkles"></i><span>预览画质</span></button>
+            </div>
+          </div>
+          <div class="timeline-console">
+            <div id="video-toolbar">
+              <button id="play-button" type="button" aria-label="播放"><i data-lucide="play"></i></button>
+              <span id="play-time">00:00</span>
+              <input id="play-range" type="range" min="0" max="100" value="0" step="0.01" aria-label="预览播放进度" />
+              <span id="media-duration">00:00</span>
+              <button id="preview-toggle" type="button" disabled>看原片</button>
+            </div>
+            <div id="clip-editor">
+              <div class="trim-track">
+                <div class="filmstrip" id="filmstrip" aria-hidden="true"></div>
+                <div class="trim-fill" id="trim-fill"></div>
+                <i id="playhead"></i>
+                <input id="start-range" type="range" min="0" max="10" step="0.1" value="0" aria-label="片段开始位置" />
+                <input id="end-range" type="range" min="0" max="10" step="0.1" value="5" aria-label="片段结束位置" />
+              </div>
+              <div class="trim-fields">
+                <label class="time-field"><span>IN</span><input id="start-time" type="number" min="0" step="0.1" value="0.0" aria-label="片段开始时间（秒）" /><small>s</small></label>
+                <span id="clip-duration">0.0 秒</span>
+                <label class="time-field end"><span>OUT</span><input id="end-time" type="number" min="0.1" step="0.1" value="5.0" aria-label="片段结束时间（秒）" /><small>s</small></label>
+              </div>
+            </div>
+          </div>
+        </section>
+        <aside class="settings" aria-label="动图设置">
+          <div class="export-pod">
+            <div class="scene-presets" role="group" aria-label="快捷导出场景">
+              <button type="button" class="scene-pill selected" data-scene="smart" aria-pressed="true">智能均衡</button>
+              <button type="button" class="scene-pill" data-scene="sticker" aria-pressed="false">小巧表情</button>
+              <button type="button" class="scene-pill" data-scene="hd" aria-pressed="false">超清原画</button>
+            </div>
+            <div class="advanced-settings">
+              <button class="advanced-toggle" type="button" aria-expanded="false" aria-controls="advanced-content">
+                <span class="toggle-icon"><i data-lucide="sliders-horizontal"></i></span>参数微调<span id="advanced-summary"></span><i data-lucide="chevron-down"></i>
+              </button>
+              <div id="advanced-content" inert>
+                <div class="advanced-clip">
+                  <div class="fps-head">
+                    <label for="fps-range">帧率模式</label>
+                    <div class="fps-choice">
+                      <output id="fps-value" for="fps-range"><strong id="fps-note">20</strong> fps</output>
+                      <div class="seg-mini" data-chip-for="fps-mode" role="group" aria-label="帧率切换">
+                        <button type="button" class="selected" data-val="auto">智能</button>
+                        <button type="button" data-val="manual">手动</button>
+                      </div>
+                      <select id="fps-mode" class="sr-select" aria-label="帧率模式" tabindex="-1" aria-hidden="true"><option value="auto" selected>智能</option><option value="manual">手动</option></select>
+                    </div>
+                  </div>
+                  <div class="fps-control">
+                    <button id="fps-minus" type="button" aria-label="减少一帧"><i data-lucide="minus"></i></button>
+                    <div class="slider">
+                      <input type="range" id="fps-range" min="10" max="30" step="1" value="20" aria-label="帧率" />
+                      <div class="ticks" aria-hidden="true"><span>10</span><span>15</span><span>20</span><span>25</span><span>30</span></div>
+                    </div>
+                    <button id="fps-plus" type="button" aria-label="增加一帧"><i data-lucide="plus"></i></button>
+                  </div>
+                  <p id="fps-hint"></p>
+                  <div class="param-block">
+                    <div class="param-head"><span>画面尺寸</span><small id="size-dimension-note"></small></div>
+                    <div class="chip-grid four" data-chip-for="size-select" role="group" aria-label="尺寸选择">
+                      <button type="button" class="selected" data-val="original">原比例</button>
+                      <button type="button" data-val="240">240</button>
+                      <button type="button" data-val="320">320</button>
+                      <button type="button" data-val="480">480</button>
+                    </div>
+                    <select id="size-select" class="sr-select" aria-label="尺寸" tabindex="-1" aria-hidden="true">
+                      <option value="original" selected>原图</option><option value="240">240 × 240</option>
+                      <option value="320">320 × 320</option><option value="480">480 × 480</option>
+                    </select>
+                  </div>
+                  <div class="crop-switch" role="group" aria-label="取景方式" hidden>
+                    <button type="button" class="selected" data-fit="crop" aria-pressed="true">铺满裁切</button>
+                    <button type="button" data-fit="contain" aria-pressed="false">保留完整</button>
+                  </div>
+                  <div class="param-block">
+                    <div class="param-head"><span>体积上限</span><small id="limit-mode-note">智能均衡</small></div>
+                    <div class="chip-grid budget" data-chip-for="limit-select" role="group" aria-label="体积上限选择">
+                      <button type="button" class="selected" data-val="auto">智能推荐</button>
+                      <button type="button" data-val="1">1 MB</button>
+                      <button type="button" data-val="2">2 MB</button>
+                      <button type="button" data-val="5">5 MB</button>
+                      <button type="button" data-val="10">10 MB</button>
+                      <button type="button" data-val="20">20 MB</button>
+                      <button type="button" data-val="50">50 MB</button>
+                    </div>
+                    <select id="limit-select" class="sr-select" aria-label="体积策略" tabindex="-1" aria-hidden="true">
+                      <option value="auto" selected>智能推荐</option><option value="1">1 MB</option>
+                      <option value="2">2 MB</option><option value="5">5 MB</option><option value="10">10 MB</option><option value="20">20 MB</option><option value="50">50 MB</option>
+                    </select>
+                  </div>
+                  <p class="footnote" id="limit-hint">保留画面比例并智能匹配尺寸，兼顾清晰度与分享体积。</p>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="action-dock">
+            <div class="status" aria-live="polite">
+              <p id="result-note" hidden></p>
+              <div id="result-strip" hidden><i data-lucide="check"></i><span id="result-details"></span></div>
+              <div id="progress-box" hidden>
+                <span id="progress-label">正在准备…</span><span id="progress-value">0%</span>
+                <div id="progress-track" role="progressbar" aria-label="转换进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="progress-bar"></div></div>
+              </div>
+            </div>
+            <div class="dock-buttons">
+              <button id="make-button" type="button" disabled><span>生成 GIF</span></button>
+              <div class="share-slot"><button id="share-button" type="button" hidden><i data-lucide="share-2"></i><span>分享</span></button></div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+    </div>
+    <section id="tasks" inert aria-label="生成任务">
+      <div class="library-inner">
+        <header class="library-header">
+          <div><h1>生成任务</h1><div id="queue-summary" role="status"></div></div>
+          <button id="add-task" class="glass-pill" type="button"><i data-lucide="plus"></i>添加视频</button>
+        </header>
+        <div id="job-list"></div>
+        <div id="task-empty" class="empty-state" hidden>
+          <span class="empty-icon"><i data-lucide="list-video"></i></span>
+          <h2>还没有任务</h2>
+          <p>选择视频后，编码队列会在这里实时运转。</p>
+          <button id="task-start" class="accent-button" type="button">去制作</button>
+        </div>
+        <div id="recent" hidden><h2>最近完成</h2><div id="finished-list"></div></div>
+      </div>
+    </section>
+    <template id="job-template">
+      <article class="job">
+        <div class="job-line"><strong></strong><div class="job-actions"><button type="button">取消</button><button class="job-remove" type="button" hidden>移除</button></div></div>
+        <div class="job-info"><span></span><b></b></div>
+        <div class="job-track" role="progressbar" aria-label="生成进度" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+      </article>
+    </template>
+    <section id="library" inert aria-label="生成历史">
+      <div class="library-inner">
+        <header class="library-header">
+          <h1>作品画廊</h1>
+          <span id="library-count" aria-live="polite"></span>
+        </header>
+        <div class="library-tools">
+          <div class="library-filters">
+            <button id="filter-all" class="selected" type="button" aria-pressed="true">全部</button>
+            <button id="filter-favorite" type="button" aria-pressed="false">收藏</button>
+          </div>
+          <button id="library-select" class="glass-pill" type="button">多选</button>
+        </div>
+        <div id="selection-bar" hidden>
+          <button id="select-all" type="button">全选</button>
+          <span id="selection-count">已选 0 张</span>
+          <button id="batch-favorite" type="button">收藏</button>
+          <button id="batch-share" type="button">分享</button>
+          <button id="batch-remove" type="button">删除</button>
+        </div>
+        <div id="library-state" class="empty-state" role="status">
+          <span class="empty-icon"><i data-lucide="images"></i></span>
+          <h2>还没有作品</h2>
+          <p>导出的高清动图会自动珍藏于此。</p>
+          <button type="button" id="library-start" class="accent-button">开始创作</button>
+        </div>
+        <div id="library-grid"></div>
+        <button id="library-more" class="glass-pill" type="button" hidden>加载更多</button>
+      </div>
+    </section>
+    <template id="history-template">
+      <article class="history-card">
+        <span class="selected-mark" aria-hidden="true">✓</span>
+        <button type="button" class="history-open">
+          <span class="cover"><img alt="" loading="lazy" /><span class="runtime"></span></span>
+        </button>
+        <div class="card-foot">
+          <span class="item-title"></span>
+          <div class="item-actions">
+            <button class="item-favorite" type="button" aria-label="收藏" aria-pressed="false"><i data-lucide="star"></i></button>
+            <button class="item-share" type="button" aria-label="分享"><i data-lucide="share-2"></i></button>
+            <button class="item-remove" type="button" aria-label="删除"><i data-lucide="trash-2"></i></button>
+          </div>
+        </div>
+      </article>
+    </template>
+    <section id="tool-stage" aria-labelledby="tool-title" inert hidden>
+      <header class="tool-heading">
+        <button id="tool-back" class="glass-icon" aria-label="返回" type="button"><i data-lucide="chevron-left"></i></button>
+        <h1 id="tool-title"></h1>
+        <button id="monitor-adjust" type="button" aria-label="巡检设置" title="巡检设置"><i data-lucide="sliders-horizontal"></i></button>
+      </header>
+      <nav id="monitor-scope-nav" class="seg-tabs" aria-label="选择监控类型">
+        <button type="button" data-scope="ai">模型监控</button>
+        <button type="button" data-scope="http">站点监控</button>
+      </nav>
+      <div id="tool-content"></div>
+    </section>
+    <nav id="pocket-nav" aria-label="主要导航">
+      <button type="button" data-pocket="home" aria-current="page"><i data-lucide="house"></i><span>首页</span></button>
+      <button type="button" data-pocket="monitor"><i data-lucide="activity"></i><span>监控</span></button>
+      <button type="button" data-pocket="voice" id="pocket-voice-orb" aria-label="语音控机助手">
+        <span class="siri-orb-btn" aria-hidden="true"><i></i></span>
+      </button>
+      <button type="button" data-pocket="tools"><i data-lucide="grid-2x2"></i><span>工具</span></button>
+      <button type="button" data-pocket="settings"><i data-lucide="settings-2"></i><span>设置</span></button>
+    </nav>
+    <nav class="tabs" aria-label="动图导航" hidden>
+      <button id="tab-maker" type="button" aria-current="page" aria-controls="maker"><span class="tab-icon"><i data-lucide="clapperboard"></i></span><span>首页</span></button>
+      <button id="tab-tasks" aria-label="动图任务" type="button" aria-controls="tasks"><span class="tab-icon"><i data-lucide="list-video"></i></span><span>任务</span><span id="job-badge" hidden></span></button>
+      <button id="tab-library" aria-label="作品画廊" type="button" aria-controls="library"><span class="tab-icon"><i data-lucide="history"></i></span><span class="dock-label">画廊</span><span class="home-label">作品库<span id="home-history-count"></span></span></button>
+    </nav>
+    <dialog id="viewer" aria-labelledby="viewer-title">
+      <div class="viewer-head">
+        <button id="viewer-close" class="glass-icon" type="button" aria-label="返回列表"><i data-lucide="chevron-left"></i></button>
+        <strong id="viewer-title"></strong>
+      </div>
+      <div class="viewer-image"><img id="viewer-gif" alt="历史 GIF 动图" /></div>
+      <div class="viewer-footer">
+        <p id="viewer-details"></p>
+        <p id="viewer-time"></p>
+        <div class="viewer-buttons">
+          <button id="viewer-favorite" type="button" aria-pressed="false"><i data-lucide="star"></i><span>收藏</span></button>
+          <button id="viewer-remove" type="button"><i data-lucide="trash-2"></i><span>删除</span></button>
+          <button id="viewer-share" type="button"><i data-lucide="share-2"></i><span>分享</span></button>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="remove-dialog" aria-labelledby="remove-title">
+      <span class="dialog-icon"><i data-lucide="trash-2"></i></span>
+      <h2 id="remove-title">删除这张动图？</h2>
+      <p id="remove-name"></p>
+      <p>删除后无法恢复，原视频不受影响。</p>
+      <div class="dialog-actions"><button id="cancel-remove" type="button" autofocus>取消</button>
+        <button id="confirm-remove" type="button">删除</button></div>
+    </dialog>
+    <dialog id="crop-dialog" class="editor-dialog" aria-labelledby="crop-title">
+      <div class="share-heading"><h2 id="crop-title">自由裁剪</h2><button id="crop-cancel" class="dialog-close-pill" type="button">取消</button></div>
+      <p class="dialog-hint">拖动选框或四角手柄，精细重构画面比例</p>
+      <div class="crop-stage"><div id="crop-surface"><canvas id="crop-source"></canvas><div id="crop-box" tabindex="0" aria-label="裁剪选框"><span data-corner="nw"></span><span data-corner="ne"></span><span data-corner="sw"></span><span data-corner="se"></span></div></div></div>
+      <div class="crop-meta"><button id="crop-reset" type="button">还原全画幅</button><output id="crop-dimensions"></output></div>
+      <label class="zoom-label"><span>缩放</span><input id="crop-zoom" type="range" min="1" max="4" step="0.01" value="1" /></label>
+      <button id="crop-apply" class="accent-button dialog-primary" type="button">应用裁剪</button>
+    </dialog>
+    <dialog id="quality-dialog" class="editor-dialog" aria-labelledby="quality-title">
+      <div class="share-heading"><h2 id="quality-title">画质试片</h2><button id="quality-close" class="dialog-close-pill" type="button">关闭</button></div>
+      <p id="quality-status" role="status">正在生成试片…</p>
+      <div class="quality-image"><img id="quality-image" alt="短片段 GIF 画质预览" hidden /></div>
+      <p class="dialog-hint">从片段起点实编最多 1.2 秒，呈现真实色彩与流畅度。</p>
+      <button id="quality-back" class="accent-button dialog-primary" type="button">返回调整</button>
+    </dialog>
+    <dialog id="share-dialog" aria-labelledby="share-title" aria-describedby="share-description">
+      <div class="share-heading"><h2 id="share-title">分享作品</h2><button id="share-close" type="button" aria-label="关闭分享"><i data-lucide="x"></i></button></div>
+      <p id="share-description">选择发送方式</p>
+      <button id="share-as-image" class="share-method" type="button"><span class="method-icon"><i data-lucide="images"></i></span><span class="method-copy"><strong>分享动图</strong><small id="share-image-note">直接发送 GIF 动图</small></span><i data-lucide="chevron-right"></i></button>
+      <button id="share-copy" class="share-method" type="button"><span class="method-icon"><i data-lucide="sparkles"></i></span><span class="method-copy"><strong>生成较小副本</strong><small id="share-copy-note">保留当前动图，另生成轻巧分享副本</small></span><i data-lucide="chevron-right"></i></button>
+      <button id="share-as-file" class="share-method" type="button"><span class="method-icon"><i data-lucide="file"></i></span><span class="method-copy"><strong>发送原文件</strong><small id="share-file-note">以文件方式发送完整 GIF，保留原画质</small></span><i data-lucide="chevron-right"></i></button>
+    </dialog>
+    <div class="toast" id="toast" role="status" aria-live="polite"><span></span><button type="button" aria-label="关闭提示"><i data-lucide="x"></i></button></div>
+  </main>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

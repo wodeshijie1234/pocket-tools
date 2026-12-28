@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>澄空 · 页面分工设计</title>
+<style>
+:root{font-family:"Microsoft YaHei",sans-serif;color:#223650;background:#f3f6fc;font-synthesis:none}*{box-sizing:border-box}body{margin:0}header{padding:26px 32px 18px;border-bottom:1px solid #dce5ef;background:#fff}h1{margin:0 0 8px;font-size:25px;letter-spacing:-.6px}p{margin:0;color:#64768c;line-height:1.7;font-size:14px}nav{display:flex;gap:8px;flex-wrap:wrap;margin-top:20px}button{font:inherit;color:#35587e;background:#edf3fa;border:1px solid transparent;padding:9px 17px;border-radius:12px;cursor:pointer}button[aria-pressed=true]{background:#3d649d;color:#fff}button:focus-visible,a:focus-visible{outline:3px solid #8bafd9;outline-offset:3px}main{padding:24px 32px 36px;display:grid;grid-template-columns:minmax(0,1fr) 275px;gap:24px;align-items:start}.canvas{min-height:500px;overflow:auto;background:#e9f0f8;border-radius:18px;padding:14px;text-align:center}.canvas img{width:100%;height:auto;display:block;margin:auto}.canvas.single img{width:min(100%,490px)}aside{background:white;border:1px solid #e2e9f1;border-radius:18px;padding:23px}aside h2{font-size:18px;margin:0 0 12px}aside ul{margin:12px 0 22px;padding-left:19px;line-height:1.8;font-size:14px}aside p{font-size:13px}.tag{color:#3d649d;font-size:12px;margin-bottom:8px;display:block}.notice{border-top:1px solid #e4eaf2;margin-top:20px;padding-top:16px}a{color:#3d649d;text-underline-offset:4px}.links{display:flex;gap:12px;margin-top:16px;font-size:13px}@media(max-width:950px){main{grid-template-columns:1fr;padding:16px}.canvas{min-height:0}header{padding:22px 18px 18px}aside{max-width:680px;margin:auto;width:100%}}@media(prefers-reduced-motion:no-preference){button{transition:background .15s ease}}
+</style></head><body>
+<header><span class="tag">口袋妖怪 · 澄空</span><h1>让每个页面有明确用途</h1><p>生图参考经文字与状态校对。此页面仅用于查看设计，未连接真实服务，未改动正式 App。</p><nav aria-label="查看设计页"></nav></header>
+<main><section class="canvas" aria-label="设计图预览"><img id="design" src="chengkong-five-pages-reviewed.png" alt="首页、监控、对话、工具、设置五页整体设计"></section>
+<aside><span class="tag" id="category">整体方案</span><h2 id="heading">五个入口，各司其职</h2><p id="summary">首页看摘要，监控处理异常，对话进行交流，工具查找功能，设置管理应用。</p><ul id="points"><li>首页移除设置齿轮和完整工具列表。</li><li>设置位于底部最后一栏。</li><li>模型选择保留在对话输入框旁。</li></ul><p class="notice">图中数值均为示例。最近使用、工具搜索和集中存储管理属于待实现提案。图片内控件不能操作。</p><div class="links"><a href="chengkong-five-pages-reviewed.png" target="_blank">查看原图</a><a href="design-brief.md" target="_blank">阅读方案</a></div></aside></main>
+<script>
+const views=[
+ ['全览','chengkong-five-pages-reviewed.png','整体方案','五个入口，各司其职','首页看摘要，监控处理异常，对话进行交流，工具查找功能，设置管理应用。',['首页移除设置齿轮和完整工具列表。','设置位于底部最后一栏。','模型选择保留在对话输入框旁。']],
+ ['首页','home.png','状态与继续操作','首页展示正在发生的事','展示服务摘要、最近会话和少量最近使用内容。',['监控摘要可进入对应详情。','最近使用只展示两项。','完整功能目录集中在工具页。']],
+ ['监控','monitor.png','检测与异常','模型与站点分开管理','查看最新首字、异常和历史记录，设置各自巡检周期。',['绿、黄、红同时搭配数值与说明。','添加与检测操作留在监控页。','图中数据与首页摘要保持一致。']],
+ ['对话','chat.png','会话与消息','输入区集中发送参数','顶部保留会话和新建入口，模型与思考强度放在输入区。',['附件加号保留。','模型切换位于发送按钮附近。','应用设置不占用对话页头。']],
+ ['工具','tools.png','完整功能目录','按用途找到工具','集中展示现有的五个工具，减少大标题和重复入口。',['创作、日常记录、安全与传递。','不重复摆放监控和对话。','搜索属于待实现提案。']],
+ ['设置','settings.png','应用配置','设置放在最后一栏','集中管理服务配置、通知和应用数据。',['不虚构账号或会员体系。','区分应用设置与工具内操作。','存储管理属于待实现提案。']]
+];
+const nav=document.querySelector('nav');
+views.forEach((v,i)=>{const b=document.createElement('button');b.textContent=v[0];b.type='button';b.setAttribute('aria-pressed',String(i===0));b.onclick=()=>{nav.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));document.querySelector('.canvas').classList.toggle('single',i!==0);document.querySelector('#design').src=v[1];document.querySelector('#design').alt=v[0]+'静态设计参考';document.querySelector('#category').textContent=v[2];document.querySelector('#heading').textContent=v[3];document.querySelector('#summary').textContent=v[4];const list=document.querySelector('#points');list.replaceChildren(...v[5].map(t=>{const li=document.createElement('li');li.textContent=t;return li;}));};nav.append(b);});
+</script></body></html>
