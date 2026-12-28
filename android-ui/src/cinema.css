@@ -18,10 +18,13 @@
   padding:0 0 calc(20px + var(--bottom));
 }
 
-/* Hide bottom tab bar completely in Theater Player AND Fullscreen so zero tabs ever leak! */
+/* Hide bottom tab bar completely in Theater Player AND Fullscreen so zero tabs or white borders ever leak! */
+html:has(body.cinema-fullscreen),
+body.cinema-fullscreen {background:#000!important;overflow:hidden!important}
 body.cinema-theater-open #pocket-nav,
 body.cinema-fullscreen #pocket-nav {display:none!important}
 body.cinema-theater-open #tool-stage[data-name=cinema] {bottom:0!important;z-index:20!important}
+body.cinema-theater-open #tool-stage[data-name=cinema] > #tool-content {max-width:none!important;padding:0 0 calc(20px + var(--bottom))!important}
 body.cinema-fullscreen #tool-stage[data-name=cinema] {
   inset:0!important;bottom:0!important;z-index:260!important;background:#000!important;
 }
@@ -292,17 +295,17 @@ body.cinema-fullscreen #tool-stage[data-name=cinema] > #tool-content {
    ========================================================================== */
 .cin-theater {display:flex;flex-direction:column;min-height:100%;background:var(--bg)}
 .cin-stage-wrap {
-  position:sticky;top:0;z-index:30;
-  padding-top:var(--top);background:#090b10;
+  position:sticky;top:0;z-index:30;width:100%;
+  padding-top:var(--top);background:#000;
 }
 body.cinema-fullscreen .cin-stage-wrap {padding-top:0!important;position:static!important;background:#000!important}
 .cin-stage {
-  position:relative;width:100%;aspect-ratio:16/9;background:#000;overflow:hidden;
-  user-select:none;-webkit-user-select:none;touch-action:manipulation;
+  position:relative;width:100%;max-height:62dvh;aspect-ratio:16/9;background:#000;overflow:hidden;
+  user-select:none;-webkit-user-select:none;touch-action:manipulation;margin:0 auto;
 }
 .cin-stage.is-fullscreen {
   position:fixed!important;inset:0!important;z-index:260!important;
-  width:100vw!important;height:100dvh!important;aspect-ratio:auto!important;
+  width:100%!important;height:100%!important;max-height:none!important;aspect-ratio:auto!important;
   border-radius:0!important;margin:0!important;background:#000!important;
 }
 .cin-video {width:100%;height:100%;object-fit:contain;background:#000;display:block}
@@ -410,7 +413,7 @@ body.cinema-fullscreen .cin-stage-wrap {padding-top:0!important;position:static!
 .cin-fs-ep-grid button.active {background:#405a4f;border-color:#6ca088;color:#fff;font-weight:750}
 
 /* Below-Player Light Chengkong Detail Console */
-.cin-theater-body {padding:14px 15px 28px;display:flex;flex-direction:column;gap:14px}
+.cin-theater-body {padding:14px 15px 28px;display:flex;flex-direction:column;gap:14px;max-width:760px;width:100%;margin:0 auto}
 .cin-detail-card {
   background:var(--paper);border:1px solid var(--stroke);border-radius:20px;
   padding:16px;display:flex;flex-direction:column;gap:13px;box-shadow:var(--card-shadow);
@@ -484,3 +487,15 @@ body.cinema-fullscreen .cin-stage-wrap {padding-top:0!important;position:static!
 
 /* Home Cinema Mini Card Tint */
 .home-tool-symbol.cinema {background:var(--rose-soft);color:var(--rose)}
+
+/* Adaptive layout across small phones, tall phones, foldables, and tablets */
+@media (min-width: 600px) {
+  #tool-stage[data-name=cinema] > #tool-content {max-width:860px}
+  .cin-grid {grid-template-columns:repeat(4,minmax(0,1fr));gap:14px 12px}
+  .cin-ep-grid {grid-template-columns:repeat(6,minmax(0,1fr))}
+  .cin-hero {aspect-ratio:21/9;max-height:320px}
+}
+@media (max-width: 360px) {
+  .cin-ep-grid {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .cin-hud-btn {min-width:30px;height:30px;padding:0 7px;font-size:0.7rem}
+}
