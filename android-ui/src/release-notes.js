@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.8.0';
+export const APP_VERSION = '5.8.1';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.8.1',
+    date: '2026-12-28',
+    title: '悬浮条停止自动保活唤醒 + 用户气泡引用卡片与链接可点',
+    items: ['点击悬浮条「停止」后若开启了唤醒词模式将自动退回后台静默待命（不再杀掉唤醒服务）；优化用户消息气泡内的划词追问引用卡片与网址点击跳转，并同步私有组织仓库信息。']
+  },
   {
     version: '5.8.0',
     date: '2026-12-28',

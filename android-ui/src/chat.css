@@ -298,3 +298,5 @@ dialog.html-fullscreen-modal::backdrop{background:rgba(15,23,42,.5)}
 .thread-tabs [role=tab]{border:0;background:transparent;color:var(--text-2,#475569);padding:7px 10px;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer;transition:background .15s,color .15s}
 .thread-tabs [role=tab][aria-selected=true]{background:#fff;color:var(--text,#111827);box-shadow:0 1px 4px rgba(15,23,42,.08)}
 .thread-tabs [role=tab] span{font-weight:500;opacity:.7;font-size:12px}
+.chat-user-quote{margin:0 0 6px;padding:6px 9px;border-radius:8px;background:rgba(15,23,42,.06);border-left:3px solid #2f6b56;font-size:12px;line-height:1.5;color:#334155;white-space:pre-wrap}
+.chat-bubble.is-user .md-link{color:#1f5e47;text-decoration:underline;word-break:break-all}

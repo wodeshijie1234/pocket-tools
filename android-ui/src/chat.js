@@ -739,6 +739,18 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       return '';
     }).join('')}</div>`;
   }
+  function renderUserText(raw) {
+    const src = String(raw || '');
+    const linkify = txt => esc(txt).replace(/(https?:\/\/[^\s<)"'，。！？；、]+)/g,
+      url => `<a class="md-link" href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`);
+    const qm = src.match(/^>\s*引用片段：\r?\n((?:>[^\r\n]*(?:\r?\n|$))+)\r?\n*([\s\S]*)$/);
+    if (qm) {
+      const qBody = qm[1].replace(/^>\s?/gm, '').trim();
+      const rest = qm[2].trim();
+      return `<div class="chat-user-quote">${linkify(qBody)}</div>${rest ? `<div>${linkify(rest)}</div>` : ''}`;
+    }
+    return linkify(src);
+  }
   function bubble(m,canRetry=false) {
     const ai=m.role==='assistant';
     // Old conversations stored the browser's raw failure text.
@@ -757,7 +769,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       ${ai?`<details class="chat-reasoning" ${m.reasoning?'':'hidden'}><summary>推理内容</summary><pre>${esc(m.reasoning)}</pre></details>`:''}
       ${ai?`<div class="chat-tool-slot">${renderProcessDrawer(m)}${renderToolCards(m.toolCards)}</div>`:''}
       ${m.files?.length?`<div class="chat-attachments">${chips(m.files)}</div>`:''}
-      <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content, { streaming: !!m.streaming }) : esc(m.streaming?streamingPlaceholder:'')) : esc(m.content || '')}</div>
+      <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content, { streaming: !!m.streaming }) : esc(m.streaming?streamingPlaceholder:'')) : renderUserText(m.content || '')}</div>
       ${failure?`<div class="chat-failure">${esc(failure)}</div>`:''}
       ${ai?`<footer class="chat-telemetry">${esc(metrics(m))}</footer>`:''}
       ${ai && canRetry && !m.streaming && (m.error || m.stopped) ? `<button type="button" data-retry-msg="${esc(m.id)}">${icon(RotateCcw)}重新生成</button>` : ''}

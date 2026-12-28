@@ -164,7 +164,14 @@ public class PhoneAgentPlugin extends Plugin {
             IO.execute(() -> {
                 stopAudioCaptureInternal(true);
                 if (nativeRunner != null && nativeRunner.isSessionActive()) {
+                    boolean keepWake = nativeRunner.isWakeWordEnabled() && hasMicPermission();
                     nativeRunner.stopSession("overlay_stop");
+                    if (keepWake) {
+                        try { Thread.sleep(280L); } catch (InterruptedException ignored) {}
+                        if (nativeRunner != null && nativeRunner.isWakeWordEnabled() && !nativeRunner.isSessionActive()) {
+                            nativeRunner.startWakeStandby();
+                        }
+                    }
                 } else {
                     PhoneAgentAccessibilityService.setSessionActive(false);
                     VoiceAgentForegroundService.stop(getContext());

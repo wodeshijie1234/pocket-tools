@@ -42,7 +42,7 @@ const setWakeWordCfg = async cfg => {
   return { ...next, micGranted: res?.micGranted !== false, listening: Boolean(res?.listening) };
 };
 
-const REPO_SLUG = 'cc-pocket/pocket-tools';
+const REPO_SLUG = 'cc-catch-org/pocket-tools';
 const FALLBACK_CONTRIBUTORS = [
   { login: 'cc-pocket', contributions: 0, avatar_url: 'https://github.com/cc-pocket.png?size=80', html_url: 'https://github.com/cc-pocket' },
   { login: 'wodeshijie1234', contributions: 0, avatar_url: 'https://github.com/wodeshijie1234.png?size=80', html_url: 'https://github.com/wodeshijie1234' }
@@ -154,7 +154,7 @@ const home=(p,alerts)=>{
     section('安全与开源',
       categories('privacy',ShieldCheck,'blue','应用锁、防截屏与权限管理')+
       categories('storage',Database,'rose','空间统计、清缓存与加密备份')+
-      categories('about',Sparkles,'violet',`Contributions 贡献者 · github.com/${REPO_SLUG}`))
+      categories('about',Sparkles,'violet','Contributions 贡献者 · 应用信息与使用说明'))
   ].join('');
 };
 function appearance(p) {
