@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.6.7';
+export const APP_VERSION = '5.6.8';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.6.8',
+    date: '2026-12-28',
+    title: '设置与使用说明文案精简优化',
+    items: ['精简设置项、语音引导按钮及使用说明文案，表达更通用清爽。']
+  },
   {
     version: '5.6.7',
     date: '2026-12-28',

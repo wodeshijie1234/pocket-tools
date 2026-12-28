@@ -113,7 +113,7 @@ const home=(p,alerts)=>{
     </section>`,
     section('快捷设置',
       `<div class="sys-option sys-inline-mode"><strong>外观模式</strong><div class="sys-pick" role="group" aria-label="外观模式">${Object.entries(choices.mode).map(([id,name])=>`<button type="button" aria-pressed="${p.mode===id}" data-pref-choice="mode" data-value="${id}">${name}</button>`).join('')}</div></div>`+
-      toggle('noA11y','免无障碍语音模式',noA11y,'鸿蒙 5 推荐：不依赖无障碍直接开麦用全能工具')+
+      toggle('noA11y','免无障碍语音模式',noA11y,'不依赖无障碍权限，直接开麦使用语音问答与全能工具')+
       toggle('otaAuto','启动自动检查更新',otaAuto,'有新版本时弹窗提醒一键升级')+
       toggle('haptics','触觉反馈',p.haptics,'点击与切换时轻柔振动')),
     section('外观与系统',
@@ -186,7 +186,7 @@ function about() {
       `开源仓库：github.com/${REPO_SLUG} · 实时同步 GitHub 贡献者列表`)+
     section('使用说明',[
       ['AI 对话与工具链','进入「首页 → 对话」配置接口与模型即可流式问答；底部绿色「🔧」开关控制联网、去水印、影院搜片、生图、倒计时等 10 大工具，蓝色「📱」开关可直接控机并产出 Excel / Word 文档。'],
-      ['语音控机与鸿蒙 5','点底部居中语音球即可免手连续对话控机（安卓机型按引导开启无障碍即可）；鸿蒙 5 用户可在设置开启「免无障碍语音模式」，同样支持语音问答、联网、搜影院与调音量。'],
+      ['语音控机与助手','点底部居中语音球即可免手连续对话控机（开启无障碍支持跨应用操控）；未开启无障碍时也可开启「免无障碍语音模式」，直接语音问答、联网、搜影院与调音量。'],
       ['影院与创作工具','「工具」页内置口袋影院（无广播放、弹幕、AI 找片）、全网去水印、离线中文图片识字、文档扫描转换、AI 表情包与动图工坊。'],
       ['监控与后台保活','「监控」页支持模型首字耗时与站点巡检；如需防系统杀后台或保活无障碍，请在「后台与权限」中放行电池优化与自启动。'],
       ['隐私与数据备份','聊天记录、密钥与作品均保存在本机；进入「存储与备份」可一键清理缓存或导出加密备份文件。']
