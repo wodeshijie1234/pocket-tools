@@ -11,6 +11,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -84,6 +86,10 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     private TextView overlayStopBtn;
     private TextView overlayYesBtn;
     private TextView overlayNoBtn;
+    private TextView overlayResumeBtn;
+    private TextView overlayVoiceBtn;
+    private TextView overlayBackAppBtn;
+    private TextView overlayHideBtn;
     private boolean pillPrefsLoaded = false;
     private int savedOverlayX = 0;
     private int savedOverlayY = -1;
@@ -489,6 +495,16 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         onConfirmCallback = cb;
     }
 
+    /** Callback for done/ask pill buttons: resumeVoice=true（「语音」开麦收听回答）, false（「继续」回到待命）. */
+    public interface ResumeListenCallback {
+        void onResumeListen(boolean resumeVoice);
+    }
+    private static volatile ResumeListenCallback onResumeListenCallback = null;
+
+    public static void setOnResumeListenCallback(ResumeListenCallback cb) {
+        onResumeListenCallback = cb;
+    }
+
     /** Callback interface for the pill's hide button (switch to background chip mode). */
     public interface QuietCallback {
         void onQuiet(boolean quiet);
@@ -509,6 +525,8 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     /** Tiny floating dot shown while the pill is hidden (background mode).
      *  Immune to DND/notification rules because it rides the accessibility overlay.
      *  Tap -> restore the full pill. Color reflects current agent state. */
+    /** 后台指示球：底部导航同款 Siri 球（conic 彩色外环旋转 + radial 内球呼吸）。
+     *  running → 旋转；confirm/wait_user → 暂停旋转提示用户；done/终止 → 缩放淡出消失。 */
     public void showMiniDot(final String state) {
         mainHandler.post(() -> {
             try {
@@ -518,15 +536,33 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 if (miniDotView != null && !miniDotView.isAttachedToWindow()) {
                     try { wm.removeViewImmediate(miniDotView); } catch (Throwable ignored) {}
                     miniDotView = null;
+                    cancelMiniDotSpin();
                 }
                 if (miniDotView == null) {
-                    View dot = new View(this);
-                    GradientDrawable bg = new GradientDrawable();
-                    bg.setShape(GradientDrawable.OVAL);
-                    bg.setColor(miniDotColor(state));
-                    bg.setStroke(dp(1), 0x8838BDF8);
-                    dot.setBackground(bg);
-                    dot.setAlpha(0.82f);
+                    View dot = new View(this) {
+                        @Override
+                        protected void onDraw(android.graphics.Canvas canvas) {
+                            float cx = getWidth() / 2f;
+                            float cy = getHeight() / 2f;
+                            float outerR = Math.min(cx, cy) - dp(1);
+                            // 外环：conic 彩色（与底部 siri-orb-btn 同色标）
+                            android.graphics.Paint ring = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                            ring.setStyle(android.graphics.Paint.Style.STROKE);
+                            ring.setStrokeWidth(dp(3));
+                            ring.setShader(new android.graphics.SweepGradient(cx, cy, new int[]{
+                                    0xFF38BDF8, 0xFF818CF8, 0xFFEC4899, 0xFFF59E0B, 0xFF34D399, 0xFF38BDF8}, null));
+                            canvas.drawCircle(cx, cy, outerR, ring);
+                            // 内球：radial 高光（与 siri-orb-btn i 同色标）
+                            android.graphics.Paint core = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                            core.setShader(new android.graphics.RadialGradient(
+                                    cx - outerR * 0.28f, cy - outerR * 0.34f, outerR,
+                                    new int[]{0xF2FFFFFF, 0x8CA5B4FC, 0xD90F172A}, null,
+                                    android.graphics.Shader.TileMode.CLAMP));
+                            float breathe = 1f + 0.06f * breatheFactor;
+                            canvas.drawCircle(cx, cy, (outerR - dp(2)) * breathe, core);
+                        }
+                    };
+                    dot.setAlpha(0.94f);
                     dot.setClickable(true);
                     dot.setOnClickListener(v -> {
                         v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
@@ -534,7 +570,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                         if (cb != null) cb.onQuiet(false);
                     });
                     WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                            dp(24), dp(24),
+                            dp(28), dp(28),
                             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                                     | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
@@ -544,32 +580,84 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
                     }
                     lp.gravity = Gravity.TOP | Gravity.END;
-                    lp.x = dp(12);
-                    lp.y = getStatusBarHeight() + dp(6);
+                    lp.x = dp(10);
+                    lp.y = getStatusBarHeight() + dp(4);
                     wm.addView(dot, lp);
                     miniDotView = dot;
-                } else {
-                    GradientDrawable bg = new GradientDrawable();
-                    bg.setShape(GradientDrawable.OVAL);
-                    bg.setColor(miniDotColor(state));
-                    bg.setStroke(dp(1), 0x8838BDF8);
-                    miniDotView.setBackground(bg);
+                    startMiniDotSpin(dot);
                 }
+                // 状态驱动：running 旋转；confirm/等待用户 暂停旋转（提示需要关注）
+                if ("running".equals(state) || "listening".equals(state) || "speaking".equals(state)
+                        || "ask".equals(state)) {
+                    resumeMiniDotSpin();
+                } else {
+                    pauseMiniDotSpin();
+                }
+                if (miniDotView != null) miniDotView.invalidate();
             } catch (Throwable ignored) {}
         });
     }
 
-    private static int miniDotColor(String state) {
-        if ("confirm".equals(state)) return 0xFFF59E0B;
-        if ("running".equals(state)) return 0xFF38BDF8;
-        if ("speaking".equals(state)) return 0xFF10B981;
-        return 0xFF22D3EE; // listening
+    private ObjectAnimator miniDotSpin = null;
+    private ValueAnimator miniDotBreathe = null;
+    private float breatheFactor = 0f;
+
+    private void startMiniDotSpin(View dot) {
+        cancelMiniDotSpin();
+        miniDotSpin = ObjectAnimator.ofFloat(dot, View.ROTATION, 0f, 360f);
+        miniDotSpin.setDuration(6000L);
+        miniDotSpin.setRepeatCount(ValueAnimator.INFINITE);
+        miniDotSpin.setInterpolator(new android.view.animation.LinearInterpolator());
+        miniDotSpin.start();
+        miniDotBreathe = ValueAnimator.ofFloat(0f, 1f);
+        miniDotBreathe.setDuration(1300L);
+        miniDotBreathe.setRepeatCount(ValueAnimator.INFINITE);
+        miniDotBreathe.setRepeatMode(ValueAnimator.REVERSE);
+        miniDotBreathe.addUpdateListener(a -> {
+            breatheFactor = (float) a.getAnimatedValue();
+            if (miniDotView != null) miniDotView.invalidate();
+        });
+        miniDotBreathe.start();
+    }
+
+    private void resumeMiniDotSpin() {
+        if (miniDotSpin != null && miniDotSpin.isPaused()) miniDotSpin.resume();
+        if (miniDotBreathe != null && miniDotBreathe.isPaused()) miniDotBreathe.resume();
+    }
+
+    private void pauseMiniDotSpin() {
+        if (miniDotSpin != null && miniDotSpin.isRunning()) miniDotSpin.pause();
+        if (miniDotBreathe != null && miniDotBreathe.isRunning()) miniDotBreathe.pause();
+    }
+
+    private void cancelMiniDotSpin() {
+        if (miniDotSpin != null) { miniDotSpin.cancel(); miniDotSpin = null; }
+        if (miniDotBreathe != null) { miniDotBreathe.cancel(); miniDotBreathe = null; }
+    }
+
+    /** 完成/终止：彩色球缩放淡出动态消失（不再是常驻圆点）。 */
+    public void hideMiniDotAnimated() {
+        mainHandler.post(() -> {
+            View dot = miniDotView;
+            miniDotView = null;
+            cancelMiniDotSpin();
+            if (dot == null || wm == null) return;
+            try {
+                dot.animate().scaleX(1.7f).scaleY(1.7f).alpha(0f).setDuration(420L)
+                        .withEndAction(() -> {
+                            try { wm.removeViewImmediate(dot); } catch (Throwable ignored) {}
+                        }).start();
+            } catch (Throwable ignored) {
+                try { wm.removeViewImmediate(dot); } catch (Throwable ignored2) {}
+            }
+        });
     }
 
     public void hideMiniDot() {
         mainHandler.post(() -> {
             View dot = miniDotView;
             miniDotView = null;
+            cancelMiniDotSpin();
             if (dot != null && wm != null) {
                 try { wm.removeViewImmediate(dot); } catch (Throwable ignored) {}
             }
@@ -690,6 +778,9 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     overlayStopBtn = null;
                     overlayYesBtn = null;
                     overlayNoBtn = null;
+                    overlayResumeBtn = null;
+                    overlayVoiceBtn = null;
+                    overlayBackAppBtn = null;
                     overlayScreenRect = new Rect();
                 }
                 if (overlayView == null) {
@@ -864,6 +955,72 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     });
                     pill.addView(hideBtn, hideLp);
 
+                    // Done-card buttons: task ended (ok or failed) — pill stays until user acts.
+                    TextView resumeBtn = new TextView(this);
+                    resumeBtn.setText("继续");
+                    resumeBtn.setSingleLine(true);
+                    resumeBtn.setTextColor(Color.WHITE);
+                    resumeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+                    resumeBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+                    GradientDrawable resumeBg = new GradientDrawable();
+                    resumeBg.setColor(0xFF10B981);
+                    resumeBg.setCornerRadius(dp(999));
+                    resumeBtn.setBackground(resumeBg);
+                    LinearLayout.LayoutParams resumeLp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    resumeLp.setMarginStart(dp(6));
+                    resumeBtn.setOnClickListener(v -> {
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        ResumeListenCallback cb = onResumeListenCallback;
+                        if (cb != null) cb.onResumeListen(false);
+                    });
+                    pill.addView(resumeBtn, resumeLp);
+
+                    // 「语音」按钮：模型反问需要用户补充时出现（ask 模式），按住即开麦回答。
+                    TextView voiceBtn = new TextView(this);
+                    voiceBtn.setText("语音");
+                    voiceBtn.setSingleLine(true);
+                    voiceBtn.setTextColor(Color.WHITE);
+                    voiceBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+                    voiceBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+                    GradientDrawable voiceBg = new GradientDrawable();
+                    voiceBg.setColor(0xFF0EA5E9);
+                    voiceBg.setCornerRadius(dp(999));
+                    voiceBtn.setBackground(voiceBg);
+                    LinearLayout.LayoutParams voiceLp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    voiceLp.setMarginStart(dp(6));
+                    voiceBtn.setOnClickListener(v -> {
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        ResumeListenCallback cb = onResumeListenCallback;
+                        if (cb != null) cb.onResumeListen(true);
+                    });
+                    pill.addView(voiceBtn, voiceLp);
+
+                    TextView backAppBtn = new TextView(this);
+                    backAppBtn.setText("返回");
+                    backAppBtn.setSingleLine(true);
+                    backAppBtn.setTextColor(Color.WHITE);
+                    backAppBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+                    backAppBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+                    GradientDrawable appBg = new GradientDrawable();
+                    appBg.setColor(0xFF6366F1);
+                    appBg.setCornerRadius(dp(999));
+                    backAppBtn.setBackground(appBg);
+                    LinearLayout.LayoutParams appLp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    appLp.setMarginStart(dp(5));
+                    backAppBtn.setOnClickListener(v -> {
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        try {
+                            Intent i = new Intent(this, MainActivity.class);
+                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                            i.putExtra("pocket_navigate", "chat");
+                            startActivity(i);
+                        } catch (Throwable ignored) {}
+                    });
+                    pill.addView(backAppBtn, appLp);
+
                     int[] initSz = getRealScreenSize();
                     int pillWidth = Math.min(dp(392), Math.max(dp(280), initSz[0] - dp(24)));
                     WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
@@ -956,6 +1113,10 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     overlayStopBtn = stopBtn;
                     overlayYesBtn = yesBtn;
                     overlayNoBtn = noBtn;
+                    overlayResumeBtn = resumeBtn;
+                    overlayVoiceBtn = voiceBtn;
+                    overlayBackAppBtn = backAppBtn;
+                    overlayHideBtn = hideBtn;
                     applyPillStyle();
                     pill.post(this::refreshOverlayBounds);
                 }
@@ -976,11 +1137,17 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 boolean isConfirm = "confirm".equals(safeMode);
                 boolean isRunningMode = "running".equals(safeMode);
                 boolean isSpeakingMode = "speaking".equals(safeMode);
+                boolean isDoneMode = "done".equals(safeMode);
+                boolean isAskMode = "ask".equals(safeMode);
                 if (overlayYesBtn != null) overlayYesBtn.setVisibility(isConfirm ? View.VISIBLE : View.GONE);
                 if (overlayNoBtn != null) overlayNoBtn.setVisibility(isConfirm ? View.VISIBLE : View.GONE);
                 if (overlaySendBtn != null) overlaySendBtn.setVisibility(isSpeakingMode ? View.VISIBLE : View.GONE);
                 if (overlayInterruptBtn != null) overlayInterruptBtn.setVisibility(isRunningMode ? View.VISIBLE : View.GONE);
                 if (overlayStopBtn != null) overlayStopBtn.setVisibility(isConfirm ? View.GONE : View.VISIBLE);
+                if (overlayResumeBtn != null) overlayResumeBtn.setVisibility(isDoneMode ? View.VISIBLE : View.GONE);
+                if (overlayVoiceBtn != null) overlayVoiceBtn.setVisibility(isAskMode ? View.VISIBLE : View.GONE);
+                if (overlayBackAppBtn != null) overlayBackAppBtn.setVisibility((isDoneMode || isAskMode) ? View.VISIBLE : View.GONE);
+                if (overlayHideBtn != null) overlayHideBtn.setVisibility((isDoneMode || isAskMode) ? View.GONE : View.VISIBLE);
                 if (overlayDot != null) {
                     int dotColor = 0xFF38BDF8;
                     if (isSpeakingMode) dotColor = 0xFF10B981;

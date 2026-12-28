@@ -53,17 +53,28 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   // 原生手机任务核心：一次性执行（后台静默），等待真实结果返回 {ok, summary}。
   async function phoneGoalCore(st, goal, onProgress, abortHook) {
     if (!hasPhoneAgent()) {
-      return { ok: false, summary: '手机操作需要在本 App 内使用（真机 + 无障碍权限）。' };
+      return { ok: false, summary: '手机操作需要在本 App 内使用（真机 + 无障碍权限）。', process: [] };
     }
     const status = await PhoneAgent.getStatus().catch(()=>null);
     if (!status?.accessibilityEnabled) {
-      return { ok: false, summary: '请先开启无障碍权限：可从首页「语音控机」按引导开启。' };
+      return { ok: false, summary: '请先开启无障碍权限：可从首页「语音控机」按引导开启。', process: [] };
     }
     return new Promise(resolve => {
       let settled = false;
       let timer = null;
       let listenerHandle = null;
       let statusHandle = null;
+      let traceHandle = null;
+      // 收集原生执行过程（每步思考/搜索/生成文档日志），随结果返回给「过程」折叠块。
+      const traces = [];
+      try {
+        Promise.resolve(PhoneAgent.addListener('nativeTrace', evt => {
+          if (traces.length < 80) traces.push(String(evt.line || ''));
+        })).then(handle => {
+          if (settled) handle?.remove?.().catch?.(() => {});
+          else traceHandle = handle;
+        }).catch(() => {});
+      } catch { /* ignore */ }
       const done = (ok, summary) => {
         if (settled) return;
         settled = true;
@@ -76,7 +87,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           statusHandle.remove?.().catch?.(() => {});
           statusHandle = null;
         }
-        resolve({ ok, summary });
+        if (traceHandle) {
+          traceHandle.remove?.().catch?.(() => {});
+          traceHandle = null;
+        }
+        resolve({ ok, summary, process: traces });
       };
       if (abortHook) {
         abortHook.abort = () => {
@@ -142,6 +157,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     replyMsg.streaming = false;
     if (r.summary === '已停止执行') replyMsg.stopped = true;
     replyMsg.content = `${r.ok?'✅':'⚠️'} ${r.summary}`;
+    replyMsg.process = r.process || [];
+    replyMsg.procMs = Date.now() - startedAt;
+    const d = new Date();
+    replyMsg.doneAt = `${d.getHours()}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`;
+    replyMsg.ok = r.ok;
     save();
     if (visible(st, current(st))) {
       const root = getRoot();
@@ -407,6 +427,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   }
   function metrics(m) {
     if (m.streaming) return m.ttftMs ? `首字 TTFT ${m.ttftMs}ms · 流式生成中…` : '最多等待 5 分钟，可随时停止';
+    if (m.model==='手机助手' && m.procMs) {
+      const secs = (m.procMs/1000).toFixed(1);
+      return [m.ok===false?'失败':'已完成', `用时 ${secs}s`, m.doneAt?`完成 ${m.doneAt}`:''].filter(Boolean).join(' · ');
+    }
     return [m.stopped?'已停止':'',m.buffered?'整包响应':m.ttftMs?`${m.firstOutputKind==='reasoning'?'思考首字':'TTFT'} ${m.ttftMs}ms`:'',
       m.totalMs?`总计 ${(m.totalMs/1000).toFixed(2)}s`:'',m.tpsLabel,
       m.status?`HTTP ${m.status}`:'',m.model,m.effort ? '思考强度 '+effortChoices.find(([v])=>v===m.effort)?.[1] : ''].filter(Boolean).join(' · ');
@@ -505,6 +529,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         ${ai&&!m.streaming&&m.content&&!m.stopped&&!m.error?'<small>已完成</small>':''}
         ${ai&&!m.streaming&&m.content?`<button type="button" data-copy-msg="${esc(m.id)}" aria-label="复制回复">${icon(Copy)}复制</button>`:''}
       </header>
+      ${ai && Array.isArray(m.process) && m.process.length ? `<details class="chat-process"><summary>过程</summary><pre>${esc(m.process.join('\n'))}</pre></details>` : ''}
       ${ai?`<details class="chat-reasoning" ${m.reasoning?'':'hidden'}><summary>推理内容</summary><pre>${esc(m.reasoning)}</pre></details>`:''}
       ${ai?`<div class="chat-tool-slot">${renderToolLogs(m.toolLogs)}${renderToolCards(m.toolCards)}</div>`:''}
       ${m.files?.length?`<div class="chat-attachments">${chips(m.files)}</div>`:''}

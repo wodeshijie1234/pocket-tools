@@ -213,3 +213,11 @@ details.chat-tool-card.is-links[open] summary{margin-bottom:8px}
 .chat-msg-text.is-md .md-table{width:100%;border-collapse:collapse;font-size:12.5px}
 .chat-msg-text.is-md .md-table th,.chat-msg-text.is-md .md-table td{padding:6px 9px;border-bottom:1px solid var(--stroke,rgba(15,23,42,.08));text-align:left}
 .chat-msg-text.is-md .md-table th{background:rgba(64,90,79,.08);font-weight:650}
+
+/* 手机助手消息：可折叠执行过程（思考/工具调用/步骤） */
+.chat-process {margin:2px 0 6px}
+.chat-process summary {color:var(--blue);font-size:0.72rem;font-weight:600;cursor:pointer;user-select:none;list-style:none;display:inline-block}
+.chat-process summary::-webkit-details-marker {display:none}
+.chat-process summary::before {content:'▸ '}
+.chat-process[open] summary::before {content:'▾ '}
+.chat-process pre {margin:6px 0 0;padding:8px 10px;border-radius:10px;background:#f1f5f9;border:1px solid #e2e8f0;font-size:0.72rem;line-height:1.55;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:#1e293b;font-weight:500}

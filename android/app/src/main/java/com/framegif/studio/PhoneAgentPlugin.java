@@ -145,6 +145,9 @@ public class PhoneAgentPlugin extends Plugin {
         });
         sRunner = nativeRunner;
         PhoneAgentAccessibilityService.setOnQuietCallback(quiet -> dispatchQuiet(quiet));
+        PhoneAgentAccessibilityService.setOnResumeListenCallback(resumeVoice -> IO.execute(() -> {
+            if (nativeRunner != null) nativeRunner.continueSession(resumeVoice);
+        }));
         PhoneAgentAccessibilityService.setOnStopCallback(() -> {
             IO.execute(() -> {
                 stopAudioCaptureInternal(true);
