@@ -50,24 +50,33 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     try { localStorage.setItem('pocket.chat_phone_mode', phoneMode?'1':'0'); } catch { /* ignore */ }
   }
 
-  // 原生手机任务核心：一次性执行（后台静默），等待真实结果返回 {ok, summary}。
+  // 原生手机任务核心：一次性执行（后台静默），等待真实结果返回 {ok, summary, process}。
   async function phoneGoalCore(st, goal) {
     if (!hasPhoneAgent()) {
-      return { ok: false, summary: '手机操作需要在本 App 内使用（真机 + 无障碍权限）。' };
+      return { ok: false, summary: '手机操作需要在本 App 内使用（真机 + 无障碍权限）。', process: [] };
     }
     const status = await PhoneAgent.getStatus().catch(()=>null);
     if (!status?.accessibilityEnabled) {
-      return { ok: false, summary: '请先开启无障碍权限：可从首页「语音控机」按引导开启。' };
+      return { ok: false, summary: '请先开启无障碍权限：可从首页「语音控机」按引导开启。', process: [] };
     }
     return new Promise(resolve => {
       let settled = false;
       let timer = null;
+      // 收集原生执行过程（每步思考/搜索/生成文档的日志），随结果返回给聊天展示。
+      const traces = [];
+      let traceListener = null;
+      try {
+        traceListener = PhoneAgent.addListener('nativeTrace', evt => {
+          if (traces.length < 80) traces.push(String(evt.line || ''));
+        });
+      } catch { /* ignore */ }
       const done = (ok, summary) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         listener?.remove?.();
-        resolve({ ok, summary });
+        traceListener?.remove?.();
+        resolve({ ok, summary, process: traces });
       };
       const listener = PhoneAgent.addListener('goalResult', evt => {
         done(!!evt.ok, `${String(evt.summary||'已完成')}`);
@@ -107,6 +116,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const r = await phoneGoalCore(st, goal);
     replyMsg.streaming = false;
     replyMsg.content = `${r.ok?'✅':'⚠️'} ${r.summary}`;
+    replyMsg.process = r.process || [];
     save();
     if (visible(st, current(st))) {
       const root = getRoot();
@@ -453,6 +463,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         ${ai&&!m.streaming&&m.content&&!m.stopped&&!m.error?'<small>已完成</small>':''}
         ${ai&&!m.streaming&&m.content?`<button type="button" data-copy-msg="${esc(m.id)}" aria-label="复制回复">${icon(Copy)}复制</button>`:''}
       </header>
+      ${ai && Array.isArray(m.process) && m.process.length ? `<details class="chat-process"><summary>过程</summary><pre>${esc(m.process.join('\n'))}</pre></details>` : ''}
       ${ai?`<details class="chat-reasoning" ${m.reasoning?'':'hidden'}><summary>推理内容</summary><pre>${esc(m.reasoning)}</pre></details>`:''}
       ${ai?`<div class="chat-tool-slot">${renderToolLogs(m.toolLogs)}${renderToolCards(m.toolCards)}</div>`:''}
       ${m.files?.length?`<div class="chat-attachments">${chips(m.files)}</div>`:''}
