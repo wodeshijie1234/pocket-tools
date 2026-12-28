@@ -65,9 +65,16 @@ body.cinema-fullscreen #tool-stage[data-name=cinema] > #tool-content {
 }
 .cin-search-form:focus-within {border-color:var(--accent)}
 .cin-search-form > .cin-ico {color:var(--text-3)}
-#tool-content .cin-search-form input {
+#tool-content .cin-search-form input,
+#tool-content .cin-search-form input:focus,
+#tool-content .cin-search-form input:focus-visible {
   flex:1;min-width:0;border:0!important;background:transparent!important;color:var(--text)!important;
-  padding:0 2px!important;font-size:0.84rem;box-shadow:none!important;min-height:34px;outline:none;
+  padding:0 2px!important;font-size:0.84rem;box-shadow:none!important;min-height:34px;
+  outline:none!important;-webkit-appearance:none;appearance:none;
+}
+#tool-content .cin-search-form input::-webkit-search-cancel-button,
+#tool-content .cin-search-form input::-webkit-search-decoration {
+  -webkit-appearance:none;appearance:none;display:none;
 }
 #tool-content .cin-search-form input::placeholder {color:var(--text-3)}
 .cin-search-clear {

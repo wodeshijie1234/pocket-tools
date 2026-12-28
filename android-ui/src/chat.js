@@ -336,7 +336,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   function removeThread(st,t,keepThread=false) {
     const previousThreads=st.threads, previousId=st.chatId;
     st.threads=keepThread
-      ? st.threads.map(item=>item===t ? {...t,messages:[],contextStart:0,updated:Date.now()} : item)
+      ? st.threads.map(item=>item===t ? {...t,title:'',messages:[],contextStart:0,updated:Date.now()} : item)
       : st.threads.filter(item=>item!==t);
     ensureThreads(st);
     if (!save()) {

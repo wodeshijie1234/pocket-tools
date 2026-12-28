@@ -137,6 +137,8 @@ public class NativePhoneAgentRunner {
     private volatile String wakeWordPhrase = "小袋小袋";
     private volatile boolean wakeStandbyMode = false;
     private volatile boolean wakeAwake = false;
+    private volatile int antiInterferenceLevel = 2; // 始终锁定极强防干扰
+    private volatile boolean awaitingReply = false;
     private volatile boolean oneShot = false;
     private volatile boolean skipFgsStart = false;  // 定时任务由无障碍服务轮询执行，不要拉起 mic 型 FGS（Android 14+ 后台会崩）
     // true = 任务来自聊天入口（文字触发）：全程不碰麦克风；需要用户补充时悬浮条显示「语音」按钮。
@@ -231,6 +233,10 @@ public class NativePhoneAgentRunner {
 
     public String getWakeWordPhrase() {
         return wakeWordPhrase;
+    }
+
+    public void setAntiInterferenceLevel(int level) {
+        this.antiInterferenceLevel = Math.max(0, Math.min(2, level));
     }
 
     /** Match custom wake phrase(s) (comma/space separated, punctuation & common homophone tolerant). */
@@ -414,6 +420,7 @@ public class NativePhoneAgentRunner {
             if (savedPhrase != null && !savedPhrase.trim().isEmpty()) {
                 this.wakeWordPhrase = savedPhrase.trim();
             }
+            this.antiInterferenceLevel = 2;
         } catch (Throwable ignored) {}
     }
 
@@ -698,7 +705,17 @@ public class NativePhoneAgentRunner {
                         return;
                     }
                     text = validated;
+                } else if (antiInterferenceLevel >= 1 && !awaitingReply && !looksLikeDirectedCommand(text, antiInterferenceLevel >= 2)) {
+                    // 语义防干扰守门员：强力/极强模式下拦截旁边人无指令意图的闲聊
+                    if (specScreenFuture != null) specScreenFuture.cancel(true);
+                    transcribing.set(false);
+                    trace("🛡 防干扰拦截旁人闲聊(" + sttMs + "ms): " + text);
+                    showOverlay("持续聆听中…", "已屏蔽旁人闲聊 · 请贴近说出明确指令", "listening");
+                    notifyStatus("已屏蔽旁人闲聊，请继续说指令…", "listening");
+                    listener.onRequestListen();
+                    return;
                 }
+                awaitingReply = false;
                 currentTurnTraces.clear();
                 trace("🎙 录" + recMs + "ms → 识" + sttMs + "ms：「" + text + "」");
                 showOverlay("听到：「" + text + "」", "准备执行…", "running");
@@ -1076,6 +1093,7 @@ public class NativePhoneAgentRunner {
                         return;
                     }
                     // 仅当模型输出 reply 反问用户时，保持麦克风开启等待用户回答
+                    awaitingReply = true;
                     showOverlay("持续聆听中…", summary, "listening");
                     notifyStatus(summary + " · 请直接回答", "listening");
                     sleepQuiet(800);
@@ -2257,6 +2275,31 @@ public class NativePhoneAgentRunner {
             return clean;
         }
         return null;
+    }
+
+    /**
+     * 语义级旁人闲聊守门员（0ms 本地正则）：
+     * - 强力(level 1)：拦截明显无操控/查询/助手意图的旁人日常搭话；
+     * - 极强(level 2)：要求包含明确动作词、应用名、查询词或唤醒前缀。
+     */
+    private static final Pattern COMMAND_INTENT_RE = Pattern.compile(
+            "(帮我|请帮|小袋|口袋|打开|启动|关闭|关掉|退出|退下|停止|取消|别动|暂停|继续|返回|回桌面|锁屏|截屏|截图|音量|静音|"
+            + "发消息|发给|发送|微信|短信|电话|拨打|QQ|抖音|小红书|淘宝|京东|美团|支付宝|高德|百度|哔哩|B站|微博|知乎|拼多多|网易云|QQ音乐|日历|相册|相机|计算器|浏览器|设置|WPS|"
+            + "搜一下|搜索|查一下|查询|看一下|看看|查看|找一下|帮我找|汇总|总结|整理|统计|分析|翻译|计算|画一个|写一个|生成|导出|保存|分享|打开文件|"
+            + "定时|提醒|闹钟|几点|天气|新闻|热榜|电影|影院|播放|下一首|上一首|下一个|上一个|点赞|收藏|跳过|下滑|上滑|往下|往上|左滑|右滑|点一下|点击|输入|打字|"
+            + "什么意思|怎么|为什么|多少|哪里|是谁|有哪些)",
+            Pattern.CASE_INSENSITIVE);
+
+    private boolean looksLikeDirectedCommand(String raw, boolean strict) {
+        if (raw == null) return false;
+        String s = raw.trim().replaceAll("[，。！？,.!?\\s]+", "");
+        if (s.length() < 2) return false;
+        if (EXIT_RE.matcher(s).matches() || CANCEL_RE.matcher(s).matches()) return true;
+        if (matchWakeWord(raw) != null) return true;
+        if (COMMAND_INTENT_RE.matcher(s).find()) return true;
+        if (strict) return false;
+        // 强力模式下，带问号的较完整提问放行，纯短闲聊拦截
+        return raw.contains("？") || raw.contains("?");
     }
 
     private static boolean isFillerNoise(String raw) {

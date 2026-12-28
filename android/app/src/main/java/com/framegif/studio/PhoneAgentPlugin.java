@@ -12,6 +12,7 @@ import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.media.audiofx.AcousticEchoCanceler;
+import android.media.audiofx.AutomaticGainControl;
 import android.media.audiofx.NoiseSuppressor;
 import android.net.Uri;
 import android.os.Build;
@@ -63,6 +64,7 @@ public class PhoneAgentPlugin extends Plugin {
     private volatile long lastResumeReviveMs = 0L;
     private volatile AudioRecord activeAudioRecord = null;
     private static volatile boolean deviceMutesVoiceComm = false;
+    private volatile int antiInterferenceLevel = 2; // 始终锁定极强防干扰（关闭AGC + 严格近场门限 + 语义拦截旁人）
     private final AtomicInteger consecutiveZeroBreaks = new AtomicInteger(0);
     private Thread audioThread;
     private NativePhoneAgentRunner nativeRunner;
@@ -890,7 +892,9 @@ public class PhoneAgentPlugin extends Plugin {
         activeAudioRecord = rec;
         final AcousticEchoCanceler[] aecHolder = new AcousticEchoCanceler[] { usedVoiceComm ? attachAec(rec) : null };
         final NoiseSuppressor[] nsHolder = new NoiseSuppressor[] { attachNs(rec) };
+        final AutomaticGainControl[] agcHolder = new AutomaticGainControl[] { disableAgc(rec) };
         final boolean initialVoiceComm = usedVoiceComm;
+        final int antiLvl = 2;
 
         final int mySeq = captureSeq.incrementAndGet();
         recordingAudio.set(true);
@@ -921,9 +925,11 @@ public class PhoneAgentPlugin extends Plugin {
             long lastMediaActiveMs = mediaAtStart ? System.currentTimeMillis() : 0L;
             // Only duck speaker media briefly AFTER human speech onset (never keep Douyin/Cinema ducked or paused while idle!)
             Object duckToken = null;
-            double noiseFloor = 120.0;
+            double noiseFloor = 140.0;
             double peakSpeechRms = 0.0;
             double maxSpeechRms = 0.0;
+            double sumSpeechRms = 0.0;
+            int voicedFrames = 0;
             long speechMs = 0L;
             long silenceMs = 0L;
 
@@ -985,12 +991,14 @@ public class PhoneAgentPlugin extends Plugin {
                                 if (fallback != null) {
                                     if (aecHolder[0] != null) { try { aecHolder[0].release(); } catch (Throwable ignored) {} aecHolder[0] = null; }
                                     if (nsHolder[0] != null) { try { nsHolder[0].release(); } catch (Throwable ignored) {} nsHolder[0] = null; }
+                                    if (agcHolder[0] != null) { try { agcHolder[0].release(); } catch (Throwable ignored) {} agcHolder[0] = null; }
                                     try { recHolder[0].stop(); } catch (Throwable ignored) {}
                                     try { recHolder[0].release(); } catch (Throwable ignored) {}
                                     recHolder[0] = fallback;
                                     activeAudioRecord = fallback;
                                     aecHolder[0] = attachAec(fallback);
                                     nsHolder[0] = attachNs(fallback);
+                                    agcHolder[0] = disableAgc(fallback);
                                     onVoiceComm = false;
                                     calibFrames = 0;
                                     preRoll.clear();
@@ -1024,12 +1032,14 @@ public class PhoneAgentPlugin extends Plugin {
                             if (vc != null) {
                                 if (aecHolder[0] != null) { try { aecHolder[0].release(); } catch (Throwable ignored) {} aecHolder[0] = null; }
                                 if (nsHolder[0] != null) { try { nsHolder[0].release(); } catch (Throwable ignored) {} nsHolder[0] = null; }
+                                if (agcHolder[0] != null) { try { agcHolder[0].release(); } catch (Throwable ignored) {} agcHolder[0] = null; }
                                 try { recHolder[0].stop(); } catch (Throwable ignored) {}
                                 try { recHolder[0].release(); } catch (Throwable ignored) {}
                                 recHolder[0] = vc;
                                 activeAudioRecord = vc;
                                 aecHolder[0] = attachAec(vc);
                                 nsHolder[0] = attachNs(vc);
+                                agcHolder[0] = disableAgc(vc);
                                 onVoiceComm = true;
                                 swappedFallback = false; // re-arm dead-AEC probe for OEMs muting VOICE_COMMUNICATION
                                 probeFrames = 0;
@@ -1041,44 +1051,45 @@ public class PhoneAgentPlugin extends Plugin {
                             }
                         }
                     }
-                    // Wideband adaptive onset + peak-relative end-of-speech (cuts off in 0.45s cleanly even on short 2-word commands!)
+                    // Wideband adaptive onset + near-field distance gate (rejects distant bystanders in noisy/multi-person rooms!)
+                    final double lvlMinOnset = antiLvl >= 2 ? 1150.0 : (antiLvl == 1 ? 720.0 : 460.0);
+                    final double lvlMaxOnset = antiLvl >= 2 ? 2600.0 : (antiLvl == 1 ? 1800.0 : 1100.0);
+                    final double lvlSnrMult  = antiLvl >= 2 ? 3.6    : (antiLvl == 1 ? 3.0    : 2.55);
                     if (!speechDetected) {
                         preRoll.add(rawChunk);
                         if (preRoll.size() > maxPreRollChunks) preRoll.remove(0);
-                        double maxCalibFloor = mediaPlaying ? 420.0 : 280.0;
+                        // Allow noiseFloor to adapt upward in noisy rooms so ambient bystanders never stay above threshold!
+                        double maxCalibFloor = mediaPlaying ? 980.0 : (antiLvl >= 1 ? 880.0 : 420.0);
                         if (calibFrames < 4) {
-                            // Never let immediate user speech poison noiseFloor! Cap calibration floor and allow instant speech onset.
                             double capped = Math.min(rms, maxCalibFloor);
                             noiseFloor = calibFrames == 0 ? capped : (noiseFloor * 0.65 + capped * 0.35);
                             calibFrames++;
-                            if (!(rms >= Math.max(420.0, noiseFloor * 2.2) && speechLikeZcr)) {
+                            if (!(rms >= Math.max(lvlMinOnset * 1.15, noiseFloor * lvlSnrMult) && speechLikeZcr)) {
                                 continue;
                             }
                         }
                         double volRatio = mediaPlaying ? speakerMediaVolumeRatio(am) : 0.0;
                         double onsetGate;
-                        int requiredFrames;
+                        int requiredFrames = 3; // ~192ms continuous near-field speech
                         if (bargeInMode) {
                             onsetGate = mediaPlaying
-                                    ? Math.max(600.0 + volRatio * 200.0, Math.min(1200.0, noiseFloor * 2.55))
-                                    : Math.max(540.0, Math.min(1150.0, noiseFloor * 2.55));
-                            requiredFrames = 3; // ~192ms deliberate near-field speech
+                                    ? Math.max(lvlMinOnset + 160.0 + volRatio * 220.0, Math.min(lvlMaxOnset, noiseFloor * lvlSnrMult))
+                                    : Math.max(lvlMinOnset + 80.0, Math.min(lvlMaxOnset, noiseFloor * lvlSnrMult));
                         } else {
-                            // Near-field anti-interference gate: reject distant bystander chatter while keeping normal close speech responsive.
                             onsetGate = mediaPlaying
-                                    ? Math.max(560.0 + volRatio * 200.0, Math.min(1200.0, noiseFloor * 2.55))
-                                    : Math.max(460.0, Math.min(1100.0, noiseFloor * 2.55));
-                            requiredFrames = 3;
+                                    ? Math.max(lvlMinOnset + 120.0 + volRatio * 200.0, Math.min(lvlMaxOnset, noiseFloor * lvlSnrMult))
+                                    : Math.max(lvlMinOnset, Math.min(lvlMaxOnset, noiseFloor * lvlSnrMult));
                         }
                         if (rms >= onsetGate && (speechLikeZcr || rms >= onsetGate * 1.45)) {
                             onsetFrames++;
                             if (onsetFrames >= requiredFrames) {
                                 speechDetected = true;
                                 speechActiveNow = true;
-                                // Credit onset frames into speechMs so crisp 2-syllable commands ("返回/点赞/静音") never stall to 8s!
                                 speechMs = requiredFrames * chunkMs;
                                 peakSpeechRms = rms;
                                 maxSpeechRms = rms;
+                                sumSpeechRms = rms;
+                                voicedFrames = 1;
                                 silenceMs = 0L;
                                 mediaDuringSpeech = mediaPlaying || (now - lastMediaActiveMs < 500L);
                                 if (mediaPlaying && duckToken == null) {
@@ -1113,13 +1124,15 @@ public class PhoneAgentPlugin extends Plugin {
                         pcm.write(rawChunk, 0, rawChunk.length);
                         if (rms > maxSpeechRms) maxSpeechRms = rms;
                         // Never decay peakSpeechRms during silence (prevents holdGate sinking below ambient noise and hanging to 8000ms!)
-                        double holdGate = Math.max(Math.max(300.0, noiseFloor * 2.0), peakSpeechRms * 0.28);
+                        double holdGate = Math.max(Math.max(lvlMinOnset * 0.58, noiseFloor * 2.15), peakSpeechRms * 0.28);
                         if (rms >= holdGate) {
                             if (rms > peakSpeechRms) {
                                 peakSpeechRms = rms;
                             } else {
                                 peakSpeechRms = peakSpeechRms * 0.96 + rms * 0.04;
                             }
+                            sumSpeechRms += rms;
+                            voicedFrames++;
                             speechMs += chunkMs;
                             silenceMs = 0L;
                         } else {
@@ -1142,6 +1155,7 @@ public class PhoneAgentPlugin extends Plugin {
                 }
                 if (aecHolder[0] != null) { try { aecHolder[0].release(); } catch (Throwable ignored) {} }
                 if (nsHolder[0] != null) { try { nsHolder[0].release(); } catch (Throwable ignored) {} }
+                if (agcHolder[0] != null) { try { agcHolder[0].release(); } catch (Throwable ignored) {} }
                 try { recHolder[0].stop(); } catch (Throwable ignored) {}
                 try { recHolder[0].release(); } catch (Throwable ignored) {}
                 abandonDuckFocus(am, duckToken);
@@ -1151,9 +1165,16 @@ public class PhoneAgentPlugin extends Plugin {
 
             byte[] pcmBytes = pcm.toByteArray();
             long elapsedMs = speechMs + silenceMs;
-            // Post-capture near-field energy gate: locally drop distant bystander voices & brief ambient bumps before any STT!
-            double nearFieldPeakReq = Math.max(540.0, noiseFloor * 2.75);
-            boolean nearFieldValid = speechDetected && pcmBytes.length >= 6400 && speechMs >= 240L && maxSpeechRms >= nearFieldPeakReq;
+            // Post-capture dual near-field gate (peak RMS + sustained average RMS) to drop distant bystanders before STT!
+            double avgSpeechRms = voicedFrames > 0 ? (sumSpeechRms / voicedFrames) : 0.0;
+            double minPeak = antiLvl >= 2 ? 1450.0 : (antiLvl == 1 ? 920.0 : 560.0);
+            double minAvg  = antiLvl >= 2 ? 820.0  : (antiLvl == 1 ? 520.0 : 340.0);
+            double peakSnr = antiLvl >= 2 ? 3.8    : (antiLvl == 1 ? 3.2   : 2.75);
+            double avgSnr  = antiLvl >= 2 ? 2.6    : (antiLvl == 1 ? 2.2   : 1.9);
+            double nearFieldPeakReq = Math.max(minPeak, noiseFloor * peakSnr);
+            double nearFieldAvgReq  = Math.max(minAvg,  noiseFloor * avgSnr);
+            boolean nearFieldValid = speechDetected && pcmBytes.length >= 6400 && speechMs >= 260L
+                    && maxSpeechRms >= nearFieldPeakReq && avgSpeechRms >= nearFieldAvgReq;
             if (nativeRunner != null && nativeRunner.isSessionActive()) {
                 if (!nearFieldValid) {
                     nativeRunner.onAudioWavCaptured(null, elapsedMs, mediaDuringSpeech);
@@ -1320,6 +1341,21 @@ public class PhoneAgentPlugin extends Plugin {
         return null;
     }
 
+    /** Explicitly disable hardware AGC so distant bystanders are NOT boosted to foreground volume! */
+    private AutomaticGainControl disableAgc(AudioRecord rec) {
+        if (rec == null) return null;
+        try {
+            if (AutomaticGainControl.isAvailable()) {
+                AutomaticGainControl agc = AutomaticGainControl.create(rec.getAudioSessionId());
+                if (agc != null) {
+                    agc.setEnabled(false);
+                    return agc;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     private void stopAudioCaptureInternal(boolean discard) {
         Thread t;
         AudioRecord recToStop;
@@ -1400,8 +1436,8 @@ public class PhoneAgentPlugin extends Plugin {
             int a = Math.abs(s);
             if (a > peak) peak = a;
         }
-        if (peak < 700 || peak >= 22000) return;
-        float gain = Math.min(2.8f, 22000f / peak);
+        if (peak < 900 || peak >= 22000) return;
+        float gain = Math.min(2.2f, 22000f / peak);
         if (gain <= 1.15f) return;
         for (int i = 0; i + 1 < pcm.length; i += 2) {
             int s = (pcm[i] & 0xff) | (pcm[i + 1] << 8);
@@ -1671,14 +1707,36 @@ public class PhoneAgentPlugin extends Plugin {
     public void getWakeWordConfig(PluginCall call) {
         boolean enabled = false;
         String phrase = "小袋小袋";
+        int antiLvl = 1;
         try {
             android.content.SharedPreferences sp = getContext().getSharedPreferences("pocket_voice_prefs", Context.MODE_PRIVATE);
             enabled = sp.getBoolean("wake_word_enabled", false);
             phrase = sp.getString("wake_word_phrase", "小袋小袋");
+            antiLvl = sp.getInt("anti_interference_level", 1);
         } catch (Throwable ignored) {}
         JSObject ret = new JSObject();
         ret.put("enabled", enabled);
         ret.put("phrase", phrase == null || phrase.trim().isEmpty() ? "小袋小袋" : phrase.trim());
+        ret.put("antiInterferenceLevel", Math.max(0, Math.min(2, antiLvl)));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void setAntiInterferenceLevel(PluginCall call) {
+        int lvl = Math.max(0, Math.min(2, call.getInt("level", 1)));
+        antiInterferenceLevel = lvl;
+        try {
+            getContext().getSharedPreferences("pocket_voice_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putInt("anti_interference_level", lvl)
+                    .apply();
+        } catch (Throwable ignored) {}
+        if (nativeRunner != null) {
+            nativeRunner.setAntiInterferenceLevel(lvl);
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("level", lvl);
         call.resolve(ret);
     }
 

@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.9.2';
+export const APP_VERSION = '5.9.3';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.9.3',
+    date: '2026-12-28',
+    title: '默认极强语音防干扰 + 清空对话重置标题 + 影院搜索框排版修复',
+    items: ['语音收音永久默认启用极强防干扰（关闭硬件自动增益 AGC + 严格近场双门限 + 本地语义拦截旁人闲聊）；修复清空当前对话后顶部残留旧标题以及口袋影院搜索框输入时双边框与双清除按钮错位问题。']
+  },
   {
     version: '5.9.2',
     date: '2026-12-28',
