@@ -9,31 +9,33 @@ function escHtml(s) {
 
 function renderInline(raw) {
   let s = escHtml(raw);
-  // Extract inline code first so *, _, ~, URLs inside code are untouched
-  const codes = [];
-  s = s.replace(/`([^`\n]+)`/g, (_, code) => {
-    const idx = codes.length;
-    codes.push(`<code class="md-inline-code">${code}</code>`);
-    return `\u0000C${idx}\u0000`;
-  });
+  // 1) Extract inline code first so *, _, ~, URLs inside code are untouched
+  const placeholders = [];
+  const stash = html => {
+    const idx = placeholders.length;
+    placeholders.push(html);
+    return `\u0000P${idx}\u0000`;
+  };
+  s = s.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code class="md-inline-code">${code}</code>`));
 
-  // Markdown links [label](https://...)
+  // 2) Extract Markdown links [label](https://...) into placeholders BEFORE bare-URL & italic rules
+  //    so [https://a.com](https://a.com) never creates nested <a> tags and URLs with _/* stay intact!
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) =>
-    `<a class="md-link" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`
+    stash(`<a class="md-link" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`)
   );
 
-  // Bare URLs (not already inside href="...")
+  // 3) Extract bare URLs into placeholders too so _/* inside URLs never turn into <em>
   s = s.replace(/(^|[\s(>：:])(https?:\/\/[^\s<)"'，。！？；、]+)/g, (_, pre, url) =>
-    `${pre}<a class="md-link" href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`
+    `${pre}${stash(`<a class="md-link" href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`)}`
   );
 
-  // Bold, strikethrough, italic
+  // 4) Bold, strikethrough, italic
   s = s.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/~~([^~\n]+?)~~/g, '<del>$1</del>');
   s = s.replace(/(^|[^*])\*([^*\n]+?)\*(?!\*)/g, '$1<em>$2</em>');
 
-  // Restore inline code
-  s = s.replace(/\u0000C(\d+)\u0000/g, (_, i) => codes[Number(i)] || '');
+  // 5) Restore placeholders
+  s = s.replace(/\u0000P(\d+)\u0000/g, (_, i) => placeholders[Number(i)] || '');
   return s;
 }
 

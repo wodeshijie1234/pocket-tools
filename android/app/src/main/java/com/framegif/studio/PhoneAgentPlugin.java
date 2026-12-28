@@ -249,6 +249,26 @@ public class PhoneAgentPlugin extends Plugin {
         return "设置 → 无障碍(或辅助功能) → 已下载的应用 / 已安装的服务 → 口袋妖怪 · 语音控机助手 → 开启";
     }
 
+    private static String buildA11yBrandTips() {
+        String s = oemSignature();
+        if (s.contains("honor") || s.contains("huawei")) {
+            return "若开关置灰或找不到：① 先到「设置 → 系统和更新 → 纯净模式」关掉「增强防护」；② 点下方「开关置灰？去解除受限」→ 右上角 ⋮ →「允许受限制的设置」；③ 点「防后台关闭」关掉「自动管理」并开启「允许自启动 + 允许后台活动」";
+        }
+        if (s.contains("xiaomi") || s.contains("redmi") || s.contains("poco")) {
+            return "若开关置灰提示「受限设置」：先点一下置灰开关，再点下方「解除受限」在应用详情右上角 ⋮ 或页面底部点「允许受限制的设置」即可";
+        }
+        if (s.contains("oppo") || s.contains("oneplus") || s.contains("realme")) {
+            return "若开关置灰：点下方「解除受限」→ 右上角 ⋮ →「允许受限制的设置」；建议同时点「防后台关闭」设为允许完全后台行为";
+        }
+        if (s.contains("vivo") || s.contains("iqoo")) {
+            return "若开关置灰：点下方「解除受限」→ 右上角 ⋮ →「允许受限制的设置」；建议同时点「防后台关闭」开启允许后台高耗电";
+        }
+        if (s.contains("samsung")) {
+            return "若开关置灰：点下方「解除受限」→ 右上角 ⋮ →「允许受限制的设置」；点「防后台关闭」设为不受限制可防锁屏断连";
+        }
+        return "若开关置灰提示「受限设置」：先点一下置灰开关，再点下方「解除受限」在右上角 ⋮ 或页面底部允许即可";
+    }
+
     private boolean startActivitySafe(Intent intent) {
         if (intent == null) return false;
         try {
@@ -295,6 +315,7 @@ public class PhoneAgentPlugin extends Plugin {
             ret.put("brand", Build.BRAND == null ? "" : Build.BRAND);
             ret.put("brandLabel", buildBrandLabel());
             ret.put("a11yPathHint", buildA11yPathHint());
+            ret.put("a11yBrandTips", buildA11yBrandTips());
             call.resolve(ret);
         });
     }
@@ -323,6 +344,36 @@ public class PhoneAgentPlugin extends Plugin {
         });
     }
 
+    private java.util.List<Intent> buildOemAccessibilityIntents() {
+        String s = oemSignature();
+        java.util.List<Intent> list = new java.util.ArrayList<>();
+        // Standard Android ACTION_ACCESSIBILITY_SETTINGS (clean, ZERO :settings:* extras) works across
+        // HarmonyOS, MagicOS, HyperOS, ColorOS, OriginOS, OneUI, and AOSP without triggering fragment SecurityException.
+        list.add(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        if (s.contains("honor")) {
+            list.add(new Intent().setClassName("com.hihonor.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$MoreAssistanceSettingsActivity"));
+        } else if (s.contains("huawei")) {
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+            list.add(new Intent().setClassName("com.huawei.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$MoreAssistanceSettingsActivity"));
+        } else if (s.contains("xiaomi") || s.contains("redmi") || s.contains("poco")) {
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.MiuiSettings"));
+        } else if (s.contains("oppo") || s.contains("oneplus") || s.contains("realme")) {
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+            list.add(new Intent().setClassName("com.oplus.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+        } else if (s.contains("vivo") || s.contains("iqoo")) {
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+        } else if (s.contains("samsung")) {
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+        } else {
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+        }
+        return list;
+    }
+
     @PluginMethod
     public void openAccessibilitySettings(PluginCall call) {
         mainHandler.post(() -> {
@@ -332,17 +383,8 @@ public class PhoneAgentPlugin extends Plugin {
             try {
                 android.widget.Toast.makeText(getContext(), "👉 " + pathHint, android.widget.Toast.LENGTH_LONG).show();
             } catch (Throwable ignored) {}
-            // IMPORTANT: Do NOT attach :settings:fragment_args_key / :settings:show_fragment_args extras!
-            // Honor MagicOS & Huawei HarmonyOS reject or drop Accessibility intents containing AOSP fragment extras.
-            // Launch directly from foreground Activity with clean multi-OEM fallbacks so it NEVER fails silently.
             String target = "";
-            Intent[] candidates = new Intent[]{
-                    new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
-                    new Intent().setClassName("com.hihonor.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"),
-                    new Intent().setClassName("com.android.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"),
-                    new Intent().setClassName("com.huawei.settings", "com.android.settings.Settings$AccessibilitySettingsActivity")
-            };
-            for (Intent candidate : candidates) {
+            for (Intent candidate : buildOemAccessibilityIntents()) {
                 if (startActivitySafe(candidate)) {
                     target = "accessibility";
                     break;
@@ -355,6 +397,7 @@ public class PhoneAgentPlugin extends Plugin {
                 JSObject ret = new JSObject();
                 ret.put("ok", true);
                 ret.put("target", target);
+                ret.put("brandLabel", buildBrandLabel());
                 ret.put("hint", pathHint);
                 call.resolve(ret);
             } else {

@@ -254,10 +254,45 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     }
   }
 
+  function pruneOldToolCardImages() {
+    let pruned = 0;
+    const cardsWithData = [];
+    for (const st of relayState.stations || []) {
+      for (const th of st.threads || []) {
+        for (const msg of th.messages || []) {
+          for (const card of msg.toolCards || []) {
+            if (card?.kind === 'image' && typeof card.dataUrl === 'string' && card.dataUrl.length > 2048) {
+              cardsWithData.push({ ts: msg.ts || 0, card });
+            }
+          }
+        }
+      }
+    }
+    cardsWithData.sort((a, b) => a.ts - b.ts);
+    const dropCount = Math.max(0, cardsWithData.length - 4);
+    for (let i = 0; i < dropCount; i++) {
+      delete cardsWithData[i].card.dataUrl;
+      pruned++;
+    }
+    return pruned;
+  }
+
   function saveRelay() {
-    const saved = writeJson(RELAY_STORE_KEY, relayState);
-    if (saved) onBentoUpdate?.();
-    return saved;
+    try {
+      localStorage.setItem(RELAY_STORE_KEY, JSON.stringify(relayState));
+      onBentoUpdate?.();
+      return true;
+    } catch {
+      if (pruneOldToolCardImages() > 0) {
+        try {
+          localStorage.setItem(RELAY_STORE_KEY, JSON.stringify(relayState));
+          onBentoUpdate?.();
+          return true;
+        } catch { /* fall through */ }
+      }
+      showToast('存储空间不足，最新修改未能保存。请释放空间后重试。', true);
+      return false;
+    }
   }
 
   function setAlert(kind,value) {

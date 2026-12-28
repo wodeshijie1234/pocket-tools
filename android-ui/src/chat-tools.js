@@ -779,11 +779,20 @@ function runManageCountdown(args) {
   if (isDelete) {
     const id = String(args?.id || '').trim();
     const before = list.length;
+    let deletedTitle = title || id;
     list = list.filter(item => {
-      if (id && item.id === id) return false;
-      if (title && String(item.title || '').trim() === title) return false;
+      if (id && item.id === id) { deletedTitle = item.title || deletedTitle; return false; }
+      if (title && String(item.title || '').trim() === title) { deletedTitle = item.title; return false; }
       return true;
     });
+    // Fallback: unique partial title match (e.g. user says "删掉跨年" for "跨年倒计时")
+    if (list.length === before && title) {
+      const partial = list.filter(item => String(item.title || '').includes(title));
+      if (partial.length === 1) {
+        deletedTitle = partial[0].title;
+        list = list.filter(item => item !== partial[0]);
+      }
+    }
     if (list.length === before) {
       return { ok: false, summary: `未找到倒计时「${title || id}」`, result: { error: '未找到匹配的倒计时条目', total: list.length } };
     }
@@ -793,7 +802,7 @@ function runManageCountdown(args) {
         window.dispatchEvent(new CustomEvent('pocket-days-updated'));
       }
     } catch { /* ignore */ }
-    return { ok: true, summary: `已删除倒计时「${title || id}」`, result: { deleted: title || id, total: list.length } };
+    return { ok: true, summary: `已删除倒计时「${deletedTitle}」`, result: { deleted: deletedTitle, total: list.length } };
   }
 
   if (isAdd) {

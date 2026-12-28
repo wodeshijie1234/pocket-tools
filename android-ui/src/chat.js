@@ -461,16 +461,28 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         if (m.content) msgEl.innerHTML = renderChatMarkdown(m.content);
         else msgEl.textContent = placeholder;
       }
-      const details=el.querySelector('details');
-      details.hidden=!m.reasoning;
-      details.querySelector('pre').textContent=m.reasoning;
+      const details=el.querySelector('details.chat-reasoning');
+      if (details) {
+        details.hidden=!m.reasoning;
+        details.querySelector('pre').textContent=m.reasoning;
+      }
       const slot=el.querySelector('.chat-tool-slot');
-      if (slot) slot.innerHTML=renderToolLogs(m.toolLogs)+renderToolCards(m.toolCards);
+      if (slot) {
+        const sig = JSON.stringify([
+          (m.toolLogs || []).map(l => [l.id, l.state, l.ok, l.summary]),
+          (m.toolCards || []).length
+        ]);
+        if (slot.dataset.sig !== sig) {
+          slot.dataset.sig = sig;
+          slot.innerHTML = renderToolLogs(m.toolLogs) + renderToolCards(m.toolCards);
+        }
+      }
       el.querySelector('.chat-telemetry').textContent=metrics(m);
     } else {
-      const expanded=el.querySelector('details').open;
+      const expanded=Boolean(el.querySelector('details.chat-reasoning')?.open);
       el.insertAdjacentHTML('afterend',bubble(m,true));
-      el.nextElementSibling.querySelector('details').open=expanded;
+      const nextReason = el.nextElementSibling?.querySelector('details.chat-reasoning');
+      if (nextReason) nextReason.open=expanded;
       el.remove();
     }
     if (follow) scrollToEnd(list);
@@ -689,6 +701,30 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         // Reset content for next final assistant turn so tool-call preamble doesn't duplicate
         reply.content = '';
         if (visible(st, t)) updateReply(getRoot(), reply);
+      }
+
+      // Final safety net: if tools ran and the model still produced empty text (e.g. reasoning-only turn),
+      // force ONE clean no-tools synthesis pass so the user NEVER gets raw tool-log lines as the reply!
+      if (result?.ok && !result.aborted && !run.cancelled && collectedToolTranscript.length && !String(result.text || reply.content || '').trim()) {
+        const synthMessages = [
+          ...baseMessages.map(m => ({ ...m })),
+          { role: 'user', content: '以下是系统已执行的工具返回结果，请直接基于这些结果用清晰简洁的中文回答我的问题：\n' + collectedToolTranscript.join('\n') }
+        ];
+        run.task = streamConversation({
+          url, apiKey,
+          payload: { model, messages: synthMessages, ...options, stream: true },
+          onDelta(delta) {
+            if (!active()) return;
+            if (delta.fullText !== undefined) reply.content = delta.fullText;
+            if (delta.reasoningText !== undefined) reply.reasoning = delta.reasoningText;
+            if (delta.model) reply.model = delta.model;
+            if (visible(st, t)) updateReply(getRoot(), reply);
+          }
+        });
+        if (visible(st, t)) controls(getRoot(), st, t);
+        const synthRes = await run.task.promise;
+        if (!active()) return;
+        if (synthRes?.ok && synthRes.text?.trim()) result = synthRes;
       }
 
       if (!result) result = { ok: false, aborted: run.cancelled, totalMs: Math.round(performance.now() - startedAt), error: '' };

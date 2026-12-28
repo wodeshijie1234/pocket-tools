@@ -1195,9 +1195,9 @@ function withHardTimeout(promise, ms, errMsg) {
                 <small>你的手机已开启开关，但系统后台策略暂停了无障碍服务。请先点「防后台关闭」设为不受限制，再去无障碍里「关闭再重开」一次即可恢复</small>
                 <small>${esc(brandTag)}${esc(fullPath)}</small>
               ` : `
-                <strong>开启无障碍权限（仅需 1 步，开启后永久生效）</strong>
+                <strong>开启无障碍权限（开启后永久生效）</strong>
                 <small>${esc(brandTag)}${esc(fullPath)}</small>
-                ${needsRestrictedStep ? `<small>提示：若开关置灰提示「受限设置」，先点一下置灰开关，再点下方「解除受限设置」在右上角 <b>⋮</b> 或页面底部允许即可</small>` : ''}
+                ${needsRestrictedStep ? `<small>${esc(status.a11yBrandTips || '提示：若开关置灰提示「受限设置」，先点一下置灰开关，再点下方「解除受限设置」在右上角 ⋮ 或页面底部允许即可')}</small>` : ''}
               `}
             </div>
             <div class="sd-perm-actions">

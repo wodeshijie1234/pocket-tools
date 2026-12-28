@@ -100,12 +100,17 @@ public class PocketSettingsPlugin extends Plugin {
             java.util.List<Intent> chain = new java.util.ArrayList<>();
 
             if ("battery".equals(action)) {
+                PowerManager pm = getContext().getSystemService(PowerManager.class);
+                boolean alreadyExempt = pm != null && pm.isIgnoringBatteryOptimizations(pkg);
                 if (oem.contains("honor")) {
                     chain.add(new Intent().setClassName("com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"));
                     chain.add(new Intent().setClassName("com.hihonor.systemmanager", "com.hihonor.systemmanager.power.ui.HwPowerManagerActivity"));
                 } else if (oem.contains("huawei")) {
                     chain.add(new Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"));
                     chain.add(new Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.power.ui.HwPowerManagerActivity"));
+                }
+                if (!alreadyExempt) {
+                    chain.add(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + pkg)));
                 }
                 chain.add(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
             } else if ("security".equals(action)) {
