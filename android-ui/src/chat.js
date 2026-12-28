@@ -1,8 +1,24 @@
 import {createElement, Images, Camera, Paperclip, Plus, X, Trash2, Pencil, List, Sparkles, Settings, FileText, MessageSquarePlus, Search, ArrowUp, Check, Folder, ChevronLeft, Copy, Square, RotateCcw, ChevronDown, Settings2} from 'lucide';
+import {registerPlugin} from '@capacitor/core';
 import {buildRelayEndpoint} from './net-bridge.js';
 import {streamConversation, chatFailure} from './chat-stream.js';
 import {confirmAction} from './tool-dialogs.js';
 import {canAttach, acceptDocuments, appendFiles, buildMessages, fileLabel, metadata, readFile, removeFiles, storeFiles} from './chat-files.js';
+
+const PhoneAgent = registerPlugin('PhoneAgent');
+const hasPhoneAgent = () => Array.isArray(window.Capacitor?.PluginHeaders) && window.Capacitor.PluginHeaders.some(p=>p.name==='PhoneAgent');
+const visionLikely = m => /gpt|gemini|claude|glm|vision|-vl|vl-|qwen.*vl|o1|o3|4o|grok|kimi|moonshot|doubao|autoglm/i.test(String(m||''));
+// Tells the chat model it may delegate real device actions to the phone agent.
+const PHONE_SYSTEM_NOTE = '\n\n[手机操作工具]你运行在一部安卓手机的助手App里，具备直接操作手机的能力（打开App、点击、输入文字、搜索、发送消息、滑动、返回桌面、截屏、音量等设备动作）。当且仅当用户的请求需要真实操作这部手机时，你只输出一行标签：<phone-goal>把用户意图改写成一句给手机执行器的具体中文指令</phone-goal>，标签之外不要输出任何解释或步骤；普通问答、聊天、写作类请求绝不输出该标签。涉及支付、转账、删除等敏感动作也照常输出标签（执行器会先向用户确认）。';
+
+function phoneGoalOf(text, ok) {
+  const closed = String(text||'').match(/<phone-goal>([\s\S]*?)<\/phone-goal>/);
+  if (closed) return closed[1].trim();
+  if (ok && String(text||'').includes('<phone-goal>')) {
+    return (String(text).split('<phone-goal>')[1]||'').replace(/<\/phone-goal>[\s\S]*$/,'').trim();
+  }
+  return '';
+}
 
 const effortChoices = [
   ['', '使用默认设置', '跟随模型设置', '默认'],
@@ -24,6 +40,100 @@ const icon = glyph => createElement(glyph, {'aria-hidden':'true','stroke-width':
 export function createChatHub({state, station, save, render, getRoot, showToast, esc, uid}) {
   const drafts = new Map();
   const pending = new Map();
+  // 手机操作模式：开启后消息不发给大模型，直接交给原生手机助手执行。
+  let phoneMode = false;
+  try { phoneMode = localStorage.getItem('pocket.chat_phone_mode') === '1'; } catch { /* ignore */ }
+  function setPhoneMode(v) {
+    phoneMode = !!v;
+    try { localStorage.setItem('pocket.chat_phone_mode', phoneMode?'1':'0'); } catch { /* ignore */ }
+  }
+
+  // 通过原生桥执行一次手机任务；onDone(summary, ok) 在任务结束（或超时）时回调。
+  async function executePhoneGoal(st, goal, replyMsg, onDone) {
+    const finish = (content, ok) => {
+      replyMsg.streaming = false;
+      replyMsg.content = content;
+      save();
+      if (visible(st, current(st))) {
+        const root = getRoot();
+        if (root && root.querySelector('[data-msg-id="'+CSS.escape(replyMsg.id)+'"]')) updateReply(root, replyMsg);
+        else render();
+      }
+      onDone?.(ok);
+    };
+    if (!hasPhoneAgent()) {
+      return finish('⚠️ 手机操作需要在本 App 内使用（真机 + 无障碍权限）。', false);
+    }
+    const status = await PhoneAgent.getStatus().catch(()=>null);
+    if (!status?.accessibilityEnabled) {
+      return finish('⚠️ 请先开启无障碍权限：可从首页「语音控机」按引导开启，开启后回来说出指令即可。', false);
+    }
+    let settled = false;
+    let timer = null;
+    const listener = await PhoneAgent.addListener('goalResult', evt => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      listener.remove();
+      finish(`${evt.ok?'✅':'⚠️'} ${String(evt.summary||'已完成')}`, !!evt.ok);
+    });
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      listener.remove();
+      finish('⚠️ 手机助手没有返回结果（可能超时或无障碍服务被系统关闭）。', false);
+    }, 150000);
+    try {
+      const useStation = st.baseUrl && st.apiKey && st.activeModel;
+      const res = await PhoneAgent.runNativeGoal({
+        mode:'oneshot',
+        goal,
+        plannerUrl: useStation ? buildRelayEndpoint(st.baseUrl,'/chat/completions') : '',
+        plannerKey: useStation ? st.apiKey : '',
+        plannerModel: useStation ? st.activeModel : '',
+        plannerVision: visionLikely(st.activeModel)
+      });
+      if (res?.ok === false) {
+        settled = true;
+        clearTimeout(timer);
+        listener.remove();
+        finish(res.reason === 'busy'
+          ? '⚠️ 手机助手正忙，请等当前任务完成后再试。'
+          : res.reason === 'no_a11y'
+            ? '⚠️ 无法启动手机助手：请先开启无障碍权限。'
+            : '⚠️ 无法启动手机助手。', false);
+      }
+    } catch(err) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        listener.remove();
+        finish('⚠️ '+(err?.message || '调用手机助手失败'), false);
+      }
+    }
+  }
+
+  // 手机操作模式入口：整条消息作为目标交给原生手机助手。
+  async function sendPhoneGoal(st,t,d,goal) {
+    const user = {id:uid('m'),role:'user',content:goal,ts:Date.now()};
+    const replyMsg = {id:uid('m'),role:'assistant',model:'手机助手',content:'📱 手机助手执行中…',streaming:true,ts:Date.now()};
+    d.text = '';
+    const root0 = getRoot();
+    const input = root0?.querySelector('#relay-chat-input');
+    if (input) {input.value='';input.style.height='';}
+    const list = root0?.querySelector('#relay-chat-scroll');
+    if (visible(st,t) && list) {
+      list.querySelector('.chat-empty')?.remove();
+      list.insertAdjacentHTML('beforeend',bubble(user)+bubble(replyMsg));
+      scrollToEnd(list);
+    }
+    t.messages.push(user,replyMsg);
+    t.updated = Date.now();
+    if (!save()) {t.messages.splice(-2);return;}
+    if (root0) tray(root0,st,t);
+    await executePhoneGoal(st, goal, replyMsg);
+  }
+
   const current = st => st.threads.find(t=>t.id===st.chatId) || st.threads[0];
   const visible = (st,t) => getRoot() && state.subTab==='chat' && station()===st && current(st)===t;
   const newThread = (messages=[],contextStart=0) => ({
@@ -317,6 +427,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             ${!st.activeModel?'<option disabled selected value="">未选择模型</option>':''}
             ${models.map(m=>`<option value="${esc(m)}" ${m===st.activeModel?'selected':''}>${esc(m)}</option>`).join('')}
           </select>
+          <button type="button" id="chat-phone-btn" class="chat-phone-btn ${phoneMode?'active':''}" aria-pressed="${phoneMode}" title="手机操作模式：消息直接交给手机助手执行，不发大模型">📱<span>手机</span></button>
           <button type="button" id="chat-model-btn" class="choice-trigger chat-model-trigger" data-picker="relay-quick-model" aria-haspopup="dialog" aria-controls="chat-model-dialog" aria-label="选择对话模型，${esc(st.activeModel || '未选择模型')}" title="${esc(st.activeModel || '选择对话模型')}"><span>${esc(st.activeModel || '选择模型')}</span>${icon(ChevronDown)}</button>
           <select id="chat-effort" aria-label="思考强度" ${st.activeModel?'':'disabled'}
             data-help="仅对当前站点的这个模型生效。支持的档位由接口决定，强度越高可能越慢、费用越高。">
@@ -354,7 +465,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     if (!el) return;
     const follow=el===list.lastElementChild && list.scrollHeight-list.scrollTop-list.clientHeight<64;
     if (m.streaming) {
-      el.querySelector('.chat-msg-text').textContent=m.content || (m.reasoning?'正在思考…':'正在等待首字响应…');
+      const shown = m.content?.includes('<phone-goal') ? '📱 正在准备手机操作…' : m.content;
+      el.querySelector('.chat-msg-text').textContent=shown || (m.reasoning?'正在思考…':'正在等待首字响应…');
       const details=el.querySelector('details');
       details.hidden=!m.reasoning;
       details.querySelector('pre').textContent=m.reasoning;
@@ -372,7 +484,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const busy=d.loading || !!(run && !run.task);
     for (const btn of root.querySelectorAll('[data-retry-msg]')) btn.disabled=!!run || d.loading;
     const send=root.querySelector('#relay-send-btn');
-    send.disabled=busy || !(st.apiKey && st.baseUrl && st.activeModel) || (!d.text.trim() && !d.files.length);
+    const phoneReady = phoneMode && d.text.trim() && !d.files.length;
+    send.disabled=busy || !(phoneReady || (st.apiKey && st.baseUrl && st.activeModel)) || (!d.text.trim() && !d.files.length);
     send.hidden=!!run?.task;
     root.querySelector('#relay-stop-btn').hidden=!run?.task;
     root.querySelector('#relay-chat-input').readOnly=!!(run && !run.task);
@@ -399,6 +512,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   async function send(st,t,retryId='') {
     const d=draft(t);
     if (pending.has(t.id) || d.loading || (!retryId && !d.text.trim() && !d.files.length)) return;
+    // 手机操作模式：纯文本消息直接交给原生手机助手，不走大模型。
+    if (!retryId && phoneMode && d.text.trim() && !d.files.length) {
+      return sendPhoneGoal(st,t,d,d.text.trim());
+    }
     if (!st.baseUrl || !st.apiKey || !st.activeModel) return showToast('请配置接口并选择模型',true);
     const position=retryId ? t.messages.findIndex(m=>m.id===retryId) : t.messages.length;
     const original=t.messages[position];
@@ -425,7 +542,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           files.push(file);
         }
       }
-      const messages=await buildMessages(t,user,files,st.systemPrompt,retryId ? position-1 : position);
+      const messages=await buildMessages(t,user,files,
+        (st.systemPrompt||'') + (hasPhoneAgent() ? PHONE_SYSTEM_NOTE : ''),
+        retryId ? position-1 : position);
       if (!active()) return;
       if (retryId) t.messages[position]=reply;
       else {
@@ -485,6 +604,25 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       reply.reasoning=result.reasoning || reply.reasoning;
       if (result.aborted || run.cancelled) reply.stopped=true;
       else if (!result.ok) reply.error=chatFailure(result,effort,apiKey);
+      // 自动识别：模型判定需要真实操作手机时返回 <phone-goal> 标签，剥离后交给原生手机助手执行。
+      const goalText = phoneGoalOf(reply.content, !reply.error && !reply.stopped);
+      if (goalText) {
+        if (!hasPhoneAgent()) {
+          reply.content = (reply.content.split('<phone-goal>')[0].trim()) + '\n\n⚠️ 手机操作需要在本 App 内使用（真机 + 无障碍权限）。';
+        } else {
+          reply.content = reply.content.split('<phone-goal>')[0].trim() || '📱 已把任务交给手机助手。';
+          const agentMsg={id:uid('m'),role:'assistant',model:'手机助手',content:'📱 手机助手执行中…',streaming:true,ts:Date.now()};
+          t.messages.push(agentMsg);
+          t.updated=Date.now();
+          if (!save()) t.messages.splice(-1);
+          else if (visible(st,t)) {
+            const root=getRoot();
+            const list=root?.querySelector('#relay-chat-scroll');
+            if (list) {list.insertAdjacentHTML('beforeend',bubble(agentMsg));scrollToEnd(list);}
+          }
+          executePhoneGoal(st, goalText, agentMsg).catch(()=>{});
+        }
+      }
       const count=reply.content.length+reply.reasoning.length;
       const seconds=Math.max(0.15,((reply.totalMs-(reply.ttftMs||0)) || reply.totalMs || 0)/1000);
       if (count) reply.tpsLabel=`${(count/seconds).toFixed(1)} 字/s`;
@@ -601,6 +739,14 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     $('#chat-config-btn').onclick=()=>root.querySelector('[data-rsub="config"]').click();
     $('#chat-list-btn').onclick=()=>showThreads(root,st);
     $('#chat-new-btn').onclick=()=>openThread(st);
+    const phoneBtn=$('#chat-phone-btn');
+    if (phoneBtn) phoneBtn.onclick=()=>{
+      setPhoneMode(!phoneMode);
+      phoneBtn.classList.toggle('active',phoneMode);
+      phoneBtn.setAttribute('aria-pressed',String(phoneMode));
+      showToast(phoneMode?'手机操作模式已开启：发送的消息将直接交给手机助手执行':'手机操作模式已关闭：恢复正常对话');
+      input.focus({preventScroll:true});
+    };
     $('#relay-clear-chat').onclick=async()=>{
       if (!await confirmAction('清空这段会话？',title(t),'保留会话，消息和附件将永久删除。','清空')) return;
       if (!removeThread(st,t,true)) return;

@@ -136,3 +136,11 @@
   .chat-empty {padding:4px}
   .chat-empty > svg {display:none}
 }
+
+/* 手机操作模式切换按钮 */
+.chat-phone-btn {display:flex;align-items:center;gap:4px;flex:none;min-height:36px;padding:0 10px;border-radius:12px;font-size:0.8rem;font-weight:550;color:var(--blue);background:var(--blue-soft);border:none;cursor:pointer}
+.chat-phone-btn span {font-size:0.8rem}
+.chat-phone-btn.active {color:#fff;background:var(--blue)}
+@media(max-height:540px) {
+  #tool-content .chat-phone-btn {min-height:30px;height:30px;padding:0 7px}
+}

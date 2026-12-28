@@ -549,7 +549,53 @@ public class PhoneAgentPlugin extends Plugin {
             call.reject("指令为空");
             return;
         }
-        if (nativeRunner != null) {
+        if (nativeRunner == null) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("reason", "unavailable");
+            call.resolve(ret);
+            return;
+        }
+        // "oneshot" (chat entry): run a single goal, fire goalResult, auto teardown.
+        // default (skydive keyboard): legacy behavior — keep the voice session alive after the goal.
+        boolean oneshot = "oneshot".equals(call.getString("mode", ""));
+        if (oneshot) {
+            if (PhoneAgentAccessibilityService.isAgentBusy() || nativeRunner.isBusy()) {
+                JSObject ret = new JSObject();
+                ret.put("ok", false);
+                ret.put("reason", "busy");
+                call.resolve(ret);
+                return;
+            }
+            PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+            if (svc == null) {
+                JSObject ret = new JSObject();
+                ret.put("ok", false);
+                ret.put("reason", "no_a11y");
+                call.resolve(ret);
+                return;
+            }
+            // Optional planner override from the chat station config (tried before built-in engines).
+            String pUrl = call.getString("plannerUrl", "");
+            String pKey = call.getString("plannerKey", "");
+            String pModel = call.getString("plannerModel", "");
+            boolean pVision = call.getBoolean("plannerVision", true);
+            final boolean useOverride = !pUrl.trim().isEmpty() && !pKey.trim().isEmpty() && !pModel.trim().isEmpty();
+            if (useOverride) {
+                nativeRunner.setPlannerOverride(pUrl, pKey, pModel, pVision);
+            } else {
+                nativeRunner.clearPlannerOverride();
+            }
+            nativeRunner.setGoalResultListener((summary, ok) -> {
+                if (useOverride) nativeRunner.clearPlannerOverride();
+                JSObject evt = new JSObject();
+                evt.put("summary", summary);
+                evt.put("ok", ok);
+                notifyListeners("goalResult", evt);
+            });
+            stopAudioCaptureInternal(true);
+            nativeRunner.runGoalOneShot(goal);
+        } else {
             stopAudioCaptureInternal(true);
             nativeRunner.runGoal(goal);
         }

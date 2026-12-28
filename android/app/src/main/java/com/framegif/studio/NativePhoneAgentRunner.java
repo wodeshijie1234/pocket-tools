@@ -112,6 +112,54 @@ public class NativePhoneAgentRunner {
     private volatile String lastSttTag = "Qwen3";
     private volatile long lastPrewarmMs = 0L;
 
+    // ---- Chat-triggered one-shot goal support (流式对话入口) ----
+    public interface GoalResultListener {
+        void onGoalResult(String summary, boolean ok);
+    }
+    private volatile GoalResultListener goalResultListener = null;
+    private volatile boolean oneShot = false;
+    private volatile String ovUrl = "";
+    private volatile String ovKey = "";
+    private volatile String ovModel = "";
+    private volatile boolean ovVision = true;
+
+    /** Planner override coming from the chat station config; tried BEFORE the built-in DS/relay planners. */
+    public void setPlannerOverride(String url, String key, String model, boolean vision) {
+        this.ovUrl = url == null ? "" : url.trim();
+        this.ovKey = key == null ? "" : key.trim();
+        this.ovModel = model == null ? "" : model.trim();
+        this.ovVision = vision;
+    }
+
+    public void clearPlannerOverride() {
+        this.ovUrl = "";
+        this.ovKey = "";
+        this.ovModel = "";
+    }
+
+    public void setGoalResultListener(GoalResultListener l) {
+        this.goalResultListener = l;
+    }
+
+    /** Run a single goal from the chat entry: no continuous mic listening, auto session teardown, fires goalResult. */
+    public void runGoalOneShot(String rawGoal) {
+        oneShot = true;
+        runGoalInternal(rawGoal, null);
+    }
+
+    private void fireGoalResult(String summary, boolean ok) {
+        GoalResultListener l = goalResultListener;
+        goalResultListener = null;
+        if (l != null) {
+            String s = summary == null || summary.trim().isEmpty() ? "已完成" : summary.trim();
+            try { l.onGoalResult(s, ok); } catch (Throwable ignored) {}
+        }
+        if (oneShot) {
+            oneShot = false;
+            stopSession("one_shot_done");
+        }
+    }
+
     public NativePhoneAgentRunner(Context ctx, Listener listener) {
         this.appCtx = ctx.getApplicationContext();
         this.listener = listener;
@@ -372,6 +420,10 @@ public class NativePhoneAgentRunner {
                     showOverlay("执行波动 · 自动续听", err, "listening");
                     notifyStatus(err + " · 继续说下一句", "listening");
                     sleepQuiet(550);
+                    if (oneShot) {
+                        fireGoalResult("执行失败：" + err, false);
+                        return;
+                    }
                     if (myGen == runGen.get() && sessionActive.get()) {
                         listener.onRequestListen();
                     }
@@ -401,11 +453,19 @@ public class NativePhoneAgentRunner {
 
         // 0ms Voice Exit / Cancel
         if (EXIT_RE.matcher(clean).matches()) {
+            if (oneShot) {
+                fireGoalResult("已退出语音控机", true);
+                return;
+            }
             stopSession("已退出语音控机");
             return;
         }
         if (CANCEL_RE.matcher(clean).matches()) {
             runningTask.set(false);
+            if (oneShot) {
+                fireGoalResult("已停手，未继续执行", false);
+                return;
+            }
             showOverlay("已停手 · 持续聆听中", "请直接说新指令", "listening");
             notifyStatus("已停手 · 请说新指令", "listening");
             sleepQuiet(200);
@@ -592,6 +652,10 @@ public class NativePhoneAgentRunner {
                         showOverlay("已取消该操作", "请继续说下一句", "listening");
                         notifyStatus("已取消 · 继续说下一句", "listening");
                         sleepQuiet(300);
+                        if (oneShot) {
+                            fireGoalResult("已取消该操作", false);
+                            return;
+                        }
                         if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
                         return;
                     }
@@ -620,6 +684,10 @@ public class NativePhoneAgentRunner {
                     }
                     notifyStatus(summary + " · 继续说下一句", "listening");
                     sleepQuiet("reply".equals(action) ? 800 : 300);
+                    if (oneShot) {
+                        fireGoalResult(summary, true);
+                        return;
+                    }
                     if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
                     return;
                 }
@@ -664,6 +732,10 @@ public class NativePhoneAgentRunner {
             showOverlay("本轮已完成", "继续说下一句指令", "listening");
             notifyStatus("本轮已完成 · 继续说下一句", "listening");
             sleepQuiet(300);
+            if (oneShot) {
+                fireGoalResult("本轮已完成", true);
+                return;
+            }
             if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
         }
     }
@@ -798,6 +870,10 @@ public class NativePhoneAgentRunner {
         showOverlay(ok ? "✓ 已" + label : "未生效：" + label, "继续说下一句指令", "listening");
         notifyStatus(ok ? "已" + label : "未生效：" + label, "listening");
         sleepQuiet(280);
+        if (oneShot) {
+            fireGoalResult((ok ? "已" : "未生效：") + label, ok);
+            return;
+        }
         if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
     }
 
@@ -922,6 +998,19 @@ public class NativePhoneAgentRunner {
         String tree = formatSpatialNodes(nodes, sw, sh);
         userSb.append(tree.isEmpty() ? "(无障碍树为空，请按截图红色标号或0~1000坐标操作)" : tree);
         userSb.append("\n\n输出单行 JSON：");
+
+        // 0. Chat station planner override (流式对话站点配置优先，失败自动落回内置引擎)
+        if (!ovUrl.isEmpty() && !ovKey.isEmpty() && !ovModel.isEmpty()) {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("model", ovModel);
+                payload.put("max_tokens", 700);
+                payload.put("messages", buildMessages(sysPrompt, userSb.toString(), (ovVision && attachImg) ? b64 : ""));
+                String body = postJson(ovUrl, ovKey, payload.toString(), 4500, 9500);
+                JSONObject act = parseLlmPlan(body);
+                if (act != null) return act;
+            } catch (Throwable ignored) {}
+        }
 
         // 1. Primary: Official DeepSeek-V4.1-Flash
         //    - Fast path: thinking.type=disabled (~570ms text / ~1.2s SoM vision, zero wasted reasoning tokens!)
