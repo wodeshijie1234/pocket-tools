@@ -73,6 +73,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private WindowManager wm;
     private LinearLayout overlayView;
+    private GradientDrawable overlayBg;
     private WindowManager.LayoutParams overlayLp;
     private LinearLayout customizerView;
     private TextView overlayLabel;
@@ -87,6 +88,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     private int savedOverlayX = 0;
     private int savedOverlayY = -1;
     private float pillAlpha = 0.94f;
+    private float pillTextAlpha = 1.00f;
     private float pillScale = 1.00f;
     private volatile Rect overlayScreenRect = new Rect();
     private volatile String currentOverlayMode = "running";
@@ -110,7 +112,8 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         pillPrefsLoaded = true;
         try {
             SharedPreferences sp = getSharedPreferences(PILL_PREFS, MODE_PRIVATE);
-            pillAlpha = Math.max(0.30f, Math.min(1.00f, sp.getFloat("alpha", 0.94f)));
+            pillAlpha = Math.max(0.10f, Math.min(1.00f, sp.getFloat("alpha", 0.94f)));
+            pillTextAlpha = Math.max(0.20f, Math.min(1.00f, sp.getFloat("textAlpha", 1.00f)));
             pillScale = Math.max(0.72f, Math.min(1.28f, sp.getFloat("scale", 1.00f)));
             savedOverlayX = sp.getInt("x", 0);
             savedOverlayY = sp.getInt("y", -1);
@@ -121,6 +124,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         try {
             getSharedPreferences(PILL_PREFS, MODE_PRIVATE).edit()
                     .putFloat("alpha", pillAlpha)
+                    .putFloat("textAlpha", pillTextAlpha)
                     .putFloat("scale", pillScale)
                     .putInt("x", savedOverlayX)
                     .putInt("y", savedOverlayY)
@@ -131,8 +135,19 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     private void applyPillStyle() {
         if (overlayView == null || overlayLp == null) return;
         float s = Math.max(0.72f, Math.min(1.28f, pillScale));
-        float a = Math.max(0.30f, Math.min(1.00f, pillAlpha));
-        overlayView.setAlpha(a);
+        float bgA = Math.max(0.10f, Math.min(1.00f, pillAlpha));
+        float txtA = Math.max(0.20f, Math.min(1.00f, pillTextAlpha));
+        // Keep root alpha at 1.0 so background opacity and text/button opacity stay 100% independent!
+        overlayView.setAlpha(1.0f);
+        if (overlayBg != null) {
+            int fillByte = Math.max(0, Math.min(255, Math.round(bgA * 240f)));
+            int strokeByte = Math.max(0, Math.min(255, Math.round(bgA * 102f)));
+            overlayBg.setColor((fillByte << 24) | 0x00101624);
+            overlayBg.setStroke(dp(1), (strokeByte << 24) | 0x0038BDF8);
+        }
+        for (int i = 0; i < overlayView.getChildCount(); i++) {
+            overlayView.getChildAt(i).setAlpha(txtA);
+        }
         int padH = dp(Math.max(6, Math.round(10 * s)));
         int padV = dp(Math.max(4, Math.round(7 * s)));
         overlayView.setPadding(padH, padV, padH, padV);
@@ -206,9 +221,9 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 head.addView(closeX);
                 card.addView(head);
 
-                // Alpha row (30% ~ 100%)
+                // Background Alpha row (10% ~ 100%)
                 final TextView alphaLbl = new TextView(this);
-                alphaLbl.setText("透明度：" + Math.round(pillAlpha * 100) + "%");
+                alphaLbl.setText("胶囊背景透明度：" + Math.round(pillAlpha * 100) + "%");
                 alphaLbl.setTextColor(0xFFE2E8F0);
                 alphaLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
                 LinearLayout.LayoutParams lblLp1 = new LinearLayout.LayoutParams(
@@ -217,18 +232,43 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 card.addView(alphaLbl, lblLp1);
 
                 final SeekBar alphaBar = new SeekBar(this);
-                alphaBar.setMax(70); // 30..100
-                alphaBar.setProgress(Math.max(0, Math.min(70, Math.round(pillAlpha * 100) - 30)));
+                alphaBar.setMax(90); // 10..100
+                alphaBar.setProgress(Math.max(0, Math.min(90, Math.round(pillAlpha * 100) - 10)));
                 alphaBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                     @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                        pillAlpha = (30 + p) / 100f;
-                        alphaLbl.setText("透明度：" + (30 + p) + "%");
+                        pillAlpha = (10 + p) / 100f;
+                        alphaLbl.setText("胶囊背景透明度：" + (10 + p) + "%");
                         applyPillStyle();
                     }
                     @Override public void onStartTrackingTouch(SeekBar sb) {}
                     @Override public void onStopTrackingTouch(SeekBar sb) { savePillPrefs(); }
                 });
                 card.addView(alphaBar, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                // Text Alpha row (20% ~ 100%)
+                final TextView textAlphaLbl = new TextView(this);
+                textAlphaLbl.setText("文字透明度：" + Math.round(pillTextAlpha * 100) + "%");
+                textAlphaLbl.setTextColor(0xFFE2E8F0);
+                textAlphaLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+                LinearLayout.LayoutParams lblLpTxt = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                lblLpTxt.topMargin = dp(8);
+                card.addView(textAlphaLbl, lblLpTxt);
+
+                final SeekBar textAlphaBar = new SeekBar(this);
+                textAlphaBar.setMax(80); // 20..100
+                textAlphaBar.setProgress(Math.max(0, Math.min(80, Math.round(pillTextAlpha * 100) - 20)));
+                textAlphaBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                    @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                        pillTextAlpha = (20 + p) / 100f;
+                        textAlphaLbl.setText("文字透明度：" + (20 + p) + "%");
+                        applyPillStyle();
+                    }
+                    @Override public void onStartTrackingTouch(SeekBar sb) {}
+                    @Override public void onStopTrackingTouch(SeekBar sb) { savePillPrefs(); }
+                });
+                card.addView(textAlphaBar, new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
                 // Scale row (72% ~ 128%)
@@ -275,6 +315,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 resetBtn.setBackground(resetBg);
                 resetBtn.setOnClickListener(v -> {
                     pillAlpha = 0.94f;
+                    pillTextAlpha = 1.00f;
                     pillScale = 1.00f;
                     savedOverlayX = 0;
                     savedOverlayY = getStatusBarHeight() + dp(10);
@@ -282,7 +323,8 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                         overlayLp.x = savedOverlayX;
                         overlayLp.y = savedOverlayY;
                     }
-                    alphaBar.setProgress(64);
+                    alphaBar.setProgress(84);
+                    textAlphaBar.setProgress(80);
                     scaleBar.setProgress(28);
                     applyPillStyle();
                     savePillPrefs();
@@ -658,6 +700,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     pill.setPadding(dp(12), dp(8), dp(8), dp(8));
                     GradientDrawable bg = new GradientDrawable();
                     bg.setColor(0xF0101624);
+                    overlayBg = bg;
                     bg.setCornerRadius(dp(22));
                     bg.setStroke(dp(1), 0x8838BDF8);
                     pill.setBackground(bg);

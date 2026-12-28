@@ -943,7 +943,7 @@ function withHardTimeout(promise, ms, errMsg) {
       renderOverlay();
       try {
         const toolMsgs = [
-          { role: 'system', content: '你是口袋妖怪全能语音助手（当前运行在免无障碍兼容模式，如鸿蒙5）。需要实时时间、联网搜索、影院搜片、去水印、查监控、管理倒计时时直接调用工具；拿到结果后用1~3句清晰简洁的中文回答用户。' },
+          { role: 'system', content: '你是口袋妖怪全能语音助手（当前运行在免无障碍语音模式）。需要实时时间、联网搜索、影院搜片、去水印、查监控、管理倒计时时直接调用工具；拿到结果后用1~3句清晰简洁的中文回答用户。' },
           { role: 'user', content: goal }
         ];
         let ans = '';
@@ -1500,14 +1500,10 @@ function withHardTimeout(promise, ms, errMsg) {
     overlay.id = 'skydive-overlay';
     document.body.appendChild(overlay);
     if (!status.accessibilityEnabled) {
-      if (status.isHarmonyContainer || getNoA11yPref()) {
+      if (getNoA11yPref()) {
         skipPermGuide = true;
         liveCaption = '免无障碍语音模式已就绪，请直接说话…';
         renderOverlay();
-        if (status.isHarmonyContainer && !getNoA11yPref()) {
-          setNoA11yPref(true);
-          showToast?.('检测到鸿蒙 5 兼容环境，已自动切换免无障碍全能语音模式');
-        }
         await beginListening();
         return;
       }

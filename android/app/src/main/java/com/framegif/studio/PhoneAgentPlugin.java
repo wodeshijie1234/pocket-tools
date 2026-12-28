@@ -287,25 +287,6 @@ public class PhoneAgentPlugin extends Plugin {
         return "若开关置灰提示「受限设置」：先点一下置灰开关，再点下方「解除受限」在右上角 ⋮ 或页面底部允许即可";
     }
 
-    private boolean isHarmonyContainer() {
-        try {
-            // Detect HarmonyOS NEXT (5.0+) Android containers (卓易通 / 出境易 / 鸿蒙5兼容层)
-            String disp = (Build.DISPLAY == null ? "" : Build.DISPLAY) + " " + (Build.FINGERPRINT == null ? "" : Build.FINGERPRINT);
-            if (disp.toLowerCase(Locale.ROOT).contains("harmonyos 5") || disp.toLowerCase(Locale.ROOT).contains("next")) {
-                return true;
-            }
-            PackageManager pm = getContext().getPackageManager();
-            String[] containerPkgs = new String[]{"com.droi.tong", "com.droi.adocker", "com.excean.gspace"};
-            for (String p : containerPkgs) {
-                try {
-                    pm.getPackageInfo(p, 0);
-                    return true;
-                } catch (Throwable ignored) {}
-            }
-        } catch (Throwable ignored) {}
-        return false;
-    }
-
     private boolean startActivitySafe(Intent intent) {
         if (intent == null) return false;
         try {
@@ -353,7 +334,6 @@ public class PhoneAgentPlugin extends Plugin {
             ret.put("brandLabel", buildBrandLabel());
             ret.put("a11yPathHint", buildA11yPathHint());
             ret.put("a11yBrandTips", buildA11yBrandTips());
-            ret.put("isHarmonyContainer", isHarmonyContainer());
             call.resolve(ret);
         });
     }

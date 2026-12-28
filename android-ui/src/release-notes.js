@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.6.8';
+export const APP_VERSION = '5.6.9';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.6.9',
+    date: '2026-12-28',
+    title: '悬浮胶囊新增独立文字透明度调节 + 清理冗余适配',
+    items: ['长按悬浮胶囊新增「文字透明度」独立滑块（20%–100%），胶囊背景与文字透明度互不影响；清理未使用的鸿蒙容器检测逻辑。']
+  },
   {
     version: '5.6.8',
     date: '2026-12-28',
