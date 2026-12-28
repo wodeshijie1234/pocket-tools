@@ -71,58 +71,49 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     return new Promise(resolve => {
       let settled = false;
       let timer = null;
-      let listenerHandle = null;
-      let statusHandle = null;
-      let traceHandle = null;
+      const removeHandle = h => {
+        if (!h) return;
+        try {
+          if (typeof h.remove === 'function') Promise.resolve(h.remove()).catch(() => {});
+          else if (typeof h.then === 'function') h.then(x => x?.remove?.()).catch(() => {});
+        } catch { /* ignore */ }
+      };
       // 收集原生执行过程（每步思考/搜索/生成文档日志），随结果返回给「过程」折叠块。
       const traces = [];
-      try {
-        Promise.resolve(PhoneAgent.addListener('nativeTrace', evt => {
-          if (traces.length < 80) traces.push(String(evt.line || ''));
-        })).then(handle => {
-          if (settled) handle?.remove?.().catch?.(() => {});
-          else traceHandle = handle;
-        }).catch(() => {});
-      } catch { /* ignore */ }
+      let traceListener = null;
+      let statusListener = null;
+      let listener = null;
       const done = (ok, summary) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        if (listenerHandle) {
-          listenerHandle.remove?.().catch?.(() => {});
-          listenerHandle = null;
-        }
-        if (statusHandle) {
-          statusHandle.remove?.().catch?.(() => {});
-          statusHandle = null;
-        }
-        if (traceHandle) {
-          traceHandle.remove?.().catch?.(() => {});
-          traceHandle = null;
-        }
+        removeHandle(listener); listener = null;
+        removeHandle(statusListener); statusListener = null;
+        removeHandle(traceListener); traceListener = null;
         resolve({ ok, summary, process: traces });
       };
+      try {
+        traceListener = PhoneAgent.addListener('nativeTrace', evt => {
+          if (traces.length < 80) traces.push(String(evt.line || ''));
+        });
+      } catch { /* ignore */ }
       if (abortHook) {
         abortHook.abort = () => {
           PhoneAgent.stopNativeSession().catch(() => {});
           done(false, '已停止执行');
         };
       }
-      Promise.resolve(PhoneAgent.addListener('goalResult', evt => {
+      listener = PhoneAgent.addListener('goalResult', evt => {
         done(!!evt.ok, `${String(evt.summary||'已完成')}`);
-      })).then(handle => {
-        if (settled) handle?.remove?.().catch?.(() => {});
-        else listenerHandle = handle;
-      }).catch(() => {});
+      });
       if (typeof onProgress === 'function') {
-        Promise.resolve(PhoneAgent.addListener('nativeStatus', evt => {
-          if (!settled && evt?.caption) onProgress(String(evt.caption));
-        })).then(handle => {
-          if (settled) handle?.remove?.().catch?.(() => {});
-          else statusHandle = handle;
-        }).catch(() => {});
+        try {
+          statusListener = PhoneAgent.addListener('nativeStatus', evt => {
+            if (!settled && evt?.caption) onProgress(String(evt.caption));
+          });
+        } catch { /* ignore */ }
       }
-      timer = setTimeout(() => done(false, '手机助手没有返回结果（可能超时或无障碍服务被系统关闭）。'), 90000);
+      timer = setTimeout(() => done(false, '手机助手没有返回结果（可能超时或无障碍服务被系统关闭）。'), 150000);
       const useStation = st && st.baseUrl && st.apiKey && st.activeModel;
       const goalPayload = {
         mode:'oneshot',
@@ -156,6 +147,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
 
   // 通过原生桥执行一次手机任务；onDone(summary, ok) 在任务结束（或超时）时回调。
   async function executePhoneGoal(st, goal, replyMsg, onDone, abortHook) {
+    const startedAt = Date.now();
     const r = await phoneGoalCore(st, goal, caption => {
       replyMsg.content = `📱 ${caption}`;
       if (visible(st, current(st))) {
