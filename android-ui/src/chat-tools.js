@@ -137,9 +137,9 @@ export const CHAT_TOOL_SCHEMAS = [
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['list', 'add'], description: 'list 查看全部倒计时，add 新增一条倒计时' },
-          title: { type: 'string', description: '新增倒计时时的标题' },
-          date: { type: 'string', description: '目标日期，格式 YYYY-MM-DD' },
+          action: { type: 'string', enum: ['list', 'add', 'delete'], description: 'list 查看全部倒计时，add 新增一条倒计时，delete 删除一条倒计时' },
+          title: { type: 'string', description: '倒计时标题（新增或删除时填写）' },
+          date: { type: 'string', description: '目标日期，支持 YYYY-MM-DD（如 2027-02-06）或 明天/后天/3天后/1月1日' },
           repeat: { type: 'string', enum: ['none', 'yearly', 'monthly'], description: '重复周期，默认 none' }
         },
         required: ['action']
@@ -489,9 +489,18 @@ async function compressDataUrlForStorage(dataUrl, maxSide = 768, quality = 0.82)
   });
 }
 
+function normalizeResolution(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (/^\d{3,4}x\d{3,4}$/.test(s)) return s;
+  if (/竖|portrait|vertical|9:16|3:4/.test(s)) return '880x1184';
+  if (/横|landscape|horizontal|16:9|4:3/.test(s)) return '1184x880';
+  return '1024x1024';
+}
+
 async function runGenerateImage(prompt, size = '1024x1024') {
   const p = String(prompt || '').trim();
   if (!p) return { ok: false, summary: '提示词为空', result: { error: 'prompt is required' } };
+  const resolution = normalizeResolution(size);
   let baseUrl = ZIMAGE_DEFAULT_URL;
   let apiKey = ZIMAGE_DEFAULT_KEY;
   try {
@@ -508,7 +517,7 @@ async function runGenerateImage(prompt, size = '1024x1024') {
     url: endpoint,
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ prompt: p, resolution: size || '1024x1024' }),
+    body: JSON.stringify({ prompt: p, resolution }),
     timeoutMs: 180000
   });
   if (!res?.ok) {
@@ -531,7 +540,7 @@ async function runGenerateImage(prompt, size = '1024x1024') {
     return {
       ok: true,
       summary: '图片已生成',
-      result: { ok: true, prompt: p, resolution: size || '1024x1024', note: '图片已直接渲染在对话卡片中展示给用户' },
+      result: { ok: true, prompt: p, resolution, note: '图片已直接渲染在对话卡片中展示给用户' },
       card: { kind: 'image', prompt: p, dataUrl: compactDataUrl }
     };
   } catch {
@@ -541,7 +550,8 @@ async function runGenerateImage(prompt, size = '1024x1024') {
 
 function runCheckServiceMonitor() {
   try {
-    const store = JSON.parse(localStorage.getItem(MONITOR_STORE_KEY) || '{}');
+    const raw = localStorage.getItem(MONITOR_STORE_KEY) || localStorage.getItem('frame_service_monitor_v1') || '{}';
+    const store = JSON.parse(raw);
     const services = Array.isArray(store.services) ? store.services : [];
     if (!services.length) {
       return { ok: true, summary: '暂未添加任何监控项', result: { total: 0, items: [] } };
@@ -570,30 +580,113 @@ function runCheckServiceMonitor() {
   }
 }
 
+function fmtYmd(d) {
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function normalizeDateString(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  // Relative Chinese/English dates: 今天 / 明天 / 后天 / 大后天 / N天后
+  if (/^(今天|今日|today)$/i.test(s)) return fmtYmd(today);
+  if (/^(明天|明日|tomorrow)$/i.test(s)) return fmtYmd(new Date(today.getTime() + 86400000));
+  if (/^(后天)$/.test(s)) return fmtYmd(new Date(today.getTime() + 2 * 86400000));
+  if (/^(大后天)$/.test(s)) return fmtYmd(new Date(today.getTime() + 3 * 86400000));
+  const relDays = s.match(/^(\d{1,4})\s*(?:天后|日后|days?)$/i);
+  if (relDays) return fmtYmd(new Date(today.getTime() + Number(relDays[1]) * 86400000));
+
+  // Full Y-M-D with -, /, ., or 年月日 (with optional time suffix)
+  const full = s.match(/(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/);
+  if (full) {
+    const y = Number(full[1]), m = Number(full[2]), d = Number(full[3]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      const check = new Date(y, m - 1, d);
+      if (check.getFullYear() === y && check.getMonth() === m - 1 && check.getDate() === d) {
+        return fmtYmd(check);
+      }
+    }
+  }
+
+  // Month + Day without year: 1月5日 / 01-05 / 1/5
+  const md = s.match(/^(\d{1,2})\s*[-/.月]\s*(\d{1,2})[日号]?$/);
+  if (md) {
+    const m = Number(md[1]), d = Number(md[2]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      let target = new Date(today.getFullYear(), m - 1, d);
+      if (target < today) target = new Date(today.getFullYear() + 1, m - 1, d);
+      return fmtYmd(target);
+    }
+  }
+
+  // Last resort: native Date.parse for ISO/RFC strings
+  const ts = Date.parse(s);
+  if (Number.isFinite(ts)) return fmtYmd(new Date(ts));
+  return '';
+}
+
 function runManageCountdown(args) {
-  const action = args?.action === 'add' ? 'add' : 'list';
+  const rawAct = String(args?.action || '').trim().toLowerCase();
+  const title = String(args?.title || args?.name || args?.label || args?.event || '').trim();
+  const rawDate = args?.date || args?.target_date || args?.targetDate || args?.time || args?.datetime || '';
+  const isDelete = /^(delete|remove|del|rm|删除)$/.test(rawAct);
+  const isAdd = /^(add|create|new|set|新增|添加)$/.test(rawAct) || (!rawAct && Boolean(title && rawDate));
+
   let list = [];
   try {
-    const saved = JSON.parse(localStorage.getItem(DAYS_KEY) || '[]');
+    const saved = JSON.parse(localStorage.getItem(DAYS_KEY) || localStorage.getItem('frame_days_cards_v1') || '[]');
     if (Array.isArray(saved)) list = saved;
   } catch { /* ignore */ }
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
-  if (action === 'add') {
-    const title = String(args?.title || '').trim();
-    const date = String(args?.date || '').trim();
-    if (!title || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      return { ok: false, summary: '标题或日期格式无效', result: { error: '需要 title 和 YYYY-MM-DD 格式的 date' } };
+  if (isDelete) {
+    const id = String(args?.id || '').trim();
+    const before = list.length;
+    list = list.filter(item => {
+      if (id && item.id === id) return false;
+      if (title && String(item.title || '').trim() === title) return false;
+      return true;
+    });
+    if (list.length === before) {
+      return { ok: false, summary: `未找到倒计时「${title || id}」`, result: { error: '未找到匹配的倒计时条目', total: list.length } };
+    }
+    try {
+      localStorage.setItem(DAYS_KEY, JSON.stringify(list));
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('pocket-days-updated'));
+      }
+    } catch { /* ignore */ }
+    return { ok: true, summary: `已删除倒计时「${title || id}」`, result: { deleted: title || id, total: list.length } };
+  }
+
+  if (isAdd) {
+    const date = normalizeDateString(rawDate);
+    if (!title || !date) {
+      return {
+        ok: false,
+        summary: !title ? '缺少倒计时标题' : `无法识别日期「${rawDate}」`,
+        result: { error: !title ? '请提供倒计时标题 (title)' : `无法解析日期「${rawDate}」，请传 YYYY-MM-DD（如 2027-02-06）` }
+      };
     }
     const repeat = ['none', 'yearly', 'monthly'].includes(args?.repeat) ? args.repeat : 'none';
     const item = { id: 'day_' + Date.now().toString(36), title, date, repeat, category: '日程' };
     list.unshift(item);
-    try { localStorage.setItem(DAYS_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+    try {
+      localStorage.setItem(DAYS_KEY, JSON.stringify(list));
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('pocket-days-updated'));
+      }
+    } catch { /* ignore */ }
+    const [y, m, d] = date.split('-').map(Number);
+    const diffDays = Math.round((new Date(y, m - 1, d).getTime() - today.getTime()) / 86400000);
     return {
       ok: true,
       summary: `已新增倒计时「${title}」(${date})`,
-      result: { added: item, total: list.length }
+      result: { added: { ...item, diffDays }, total: list.length }
     };
   }
 
@@ -601,7 +694,7 @@ function runManageCountdown(args) {
     const [y, m, d] = String(item.date || '').split('-').map(Number);
     const target = y && m && d ? new Date(y, m - 1, d) : null;
     const diffDays = target ? Math.round((target.getTime() - today.getTime()) / 86400000) : null;
-    return { title: item.title, date: item.date, repeat: item.repeat || 'none', diffDays };
+    return { id: item.id, title: item.title, date: item.date, repeat: item.repeat || 'none', diffDays };
   });
   return {
     ok: true,
@@ -650,13 +743,44 @@ async function runControlPhone(goal) {
   };
 }
 
-export async function executeChatTool(name, rawArgs) {
-  let args = {};
-  if (rawArgs && typeof rawArgs === 'object') {
-    args = rawArgs;
-  } else if (typeof rawArgs === 'string' && rawArgs.trim()) {
-    try { args = JSON.parse(rawArgs); } catch { args = {}; }
+function parseToolArguments(rawArgs) {
+  if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) return rawArgs;
+  if (typeof rawArgs !== 'string') return {};
+  let s = rawArgs.trim();
+  if (!s) return {};
+  // Strip optional markdown code fences
+  const fence = s.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fence) s = fence[1].trim();
+  const tryParse = str => {
+    try {
+      const v = JSON.parse(str);
+      // Unwrap double-encoded JSON strings returned by some OpenAI-compatible relays!
+      if (typeof v === 'string') {
+        const inner = JSON.parse(v);
+        if (inner && typeof inner === 'object') return inner;
+      }
+      if (v && typeof v === 'object') return v;
+    } catch { /* ignore */ }
+    return null;
+  };
+  let parsed = tryParse(s);
+  if (parsed) return parsed;
+  // Clean trailing commas before } or ]
+  const cleaned = s.replace(/,\s*([}\]])/g, '$1');
+  parsed = tryParse(cleaned);
+  if (parsed) return parsed;
+  // Extract first {...} object block if surrounded by stray text
+  const first = cleaned.indexOf('{');
+  const last = cleaned.lastIndexOf('}');
+  if (first >= 0 && last > first) {
+    parsed = tryParse(cleaned.slice(first, last + 1));
+    if (parsed) return parsed;
   }
+  return {};
+}
+
+export async function executeChatTool(name, rawArgs) {
+  const args = parseToolArguments(rawArgs);
   if (typeof window.__mockChatTool === 'function') {
     return window.__mockChatTool(name, args);
   }
@@ -673,15 +797,15 @@ export async function executeChatTool(name, rawArgs) {
           result: { formatted, iso: now.toISOString(), weekday: weekdays[now.getDay()], timestamp: now.getTime() }
         };
       }
-      case 'web_search': return await runWebSearch(args.query);
-      case 'fetch_webpage': return await runFetchWebpage(args.url);
-      case 'search_github_ai': return await runSearchGithubAi(args.query);
-      case 'parse_watermark_free': return await runParseWatermarkFree(args.url);
-      case 'search_cinema': return await runSearchCinema(args.keyword);
-      case 'generate_image': return await runGenerateImage(args.prompt, args.size);
+      case 'web_search': return await runWebSearch(args.query || args.q || args.keyword || args.keywords || args.search || args.text);
+      case 'fetch_webpage': return await runFetchWebpage(args.url || args.link || args.href || args.uri);
+      case 'search_github_ai': return await runSearchGithubAi(args.query || args.q || args.keyword || args.topic || args.name);
+      case 'parse_watermark_free': return await runParseWatermarkFree(args.url || args.link || args.text || args.share_text || args.input);
+      case 'search_cinema': return await runSearchCinema(args.keyword || args.query || args.wd || args.name || args.title || args.q);
+      case 'generate_image': return await runGenerateImage(args.prompt || args.description || args.text || args.content, args.size || args.resolution);
       case 'check_service_monitor': return runCheckServiceMonitor();
       case 'manage_countdown': return runManageCountdown(args);
-      case 'control_phone': return await runControlPhone(args.goal);
+      case 'control_phone': return await runControlPhone(args.goal || args.command || args.instruction || args.action || args.text);
       default:
         return { ok: false, summary: `未知工具：${name}`, result: { error: `Unknown tool: ${name}` } };
     }

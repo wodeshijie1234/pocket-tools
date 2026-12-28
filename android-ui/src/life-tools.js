@@ -94,6 +94,16 @@ export function createLifeToolsController({ showToast, onBentoUpdate }) {
   let showDayForm = false;
   let editingDay = null;
 
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pocket-days-updated', () => {
+      const fresh = readStore(DAYS_KEY, []);
+      if (Array.isArray(fresh)) {
+        daysList = fresh;
+        onBentoUpdate?.();
+      }
+    });
+  }
+
   function commitDays(next) {
     if (!writeStore(DAYS_KEY,next)) return false;
     daysList=next;
