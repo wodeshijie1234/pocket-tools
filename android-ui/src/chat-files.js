@@ -146,7 +146,11 @@ function messageTokens(m) {
   if (!m) return 0;
   let n = estimateTokens(m.content || '');
   if (Array.isArray(m.files)) {
-    for (const f of m.files) n += f?.kind === 'image' ? 800 : Math.min(4000, Math.ceil((f?.size || 0) / 3));
+    for (const f of m.files) {
+      if (f?.kind === 'image') n += 800;
+      else if (f?.kind === 'text') n += 24 + (typeof f.data === 'string' ? estimateTokens(f.data) : Math.ceil((f.size || 0) / 2));
+      else n += Math.min(4000, Math.ceil((f?.size || 0) / 3));
+    }
   }
   return n;
 }
@@ -162,28 +166,29 @@ async function buildMessages(thread, user, files, systemPrompt, end=thread.messa
     history = thread.messages.slice(startBase, end);
   } else {
     // Keep as many recent messages as fit within the selected token context window (reserving 15% for output + current prompt)
-    const reserve = estimateTokens(systemPrompt) + messageTokens(user) + Math.min(8192, Math.floor(contextLimitTokens * 0.15));
-    let budget = Math.max(1024, contextLimitTokens - reserve);
+    const reserve = estimateTokens(systemPrompt) + messageTokens({...user, files}) + Math.min(8192, Math.floor(contextLimitTokens * 0.15));
+    let budget = contextLimitTokens - reserve;
+    if (budget < 0) throw new Error('本条消息或附件超过所选上下文，请缩短内容或调整上下文大小。');
     let sliceStart = end;
-    for (let i = end - 1; i >= startBase; i--) {
-      const cost = messageTokens(thread.messages[i]);
-      if (sliceStart < end && cost > budget) break;
+    // Never extend a trimmed history with an over-budget question or an orphan answer.
+    for (let i = end - 1; i > startBase; i--) {
+      const question = thread.messages[i-1], answer = thread.messages[i];
+      if (answer.role !== 'assistant' || question.role !== 'user') continue;
+      const cost = messageTokens(question) + messageTokens(answer);
+      if (cost > budget) break;
       budget -= cost;
-      sliceStart = i;
-    }
-    if (sliceStart < end && thread.messages[sliceStart]?.role === 'assistant') {
-      sliceStart = sliceStart > startBase ? sliceStart - 1 : sliceStart + 1;
+      sliceStart = --i;
     }
     history = thread.messages.slice(sliceStart, end);
   }
   // A follow-up like “继续” needs the unanswered question. Only an explicit retry
   // resends a failed turn's attachments, which may have caused the rejection.
   const recent=[];
-  let unanswered='';
+  let unanswered=[];
   function withQuestion(message) {
-    if (!unanswered) return message;
-    const prefix=unanswered;
-    unanswered='';
+    if (!unanswered.length) return message;
+    const prefix=unanswered.join('\n\n');
+    unanswered=[];
     if (message.content===prefix) return message;
     return {...message,content:prefix+'\n\n'+message.content};
   }
@@ -192,9 +197,11 @@ async function buildMessages(thread, user, files, systemPrompt, end=thread.messa
     if (previous.role!=='user' || answer.role!=='assistant' || answer.stopped || answer.streaming) continue;
     if (answer.error) {
       if (previous.defaultPrompt) continue;
-      const question=withQuestion(previous);
-      if (answer.content?.trim()) recent.push({...question,files:[]},answer);
-      else unanswered=question.content;
+      if (answer.content?.trim()) recent.push({...withQuestion(previous),files:[]},answer);
+      else if (previous.content && unanswered.at(-1)!==previous.content) {
+        unanswered.push(previous.content);
+        if (unanswered.length>6) unanswered.shift();
+      }
     } else if (answer.content) {
       recent.push(withQuestion(previous),answer);
     }

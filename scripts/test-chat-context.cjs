@@ -36,6 +36,12 @@ async function main(){
   const tail=await buildMessages(thread(history),current('继续'),[],'');
   assert.doesNotMatch(tail[0].content,/第3题/);
   assert.match(tail[0].content,/第4题.*第9题.*继续/s);
+  const big=thread([current('字'.repeat(50000)),{role:'assistant',content:'词'.repeat(50000)}]);
+  assert.deepEqual(await buildMessages(big,current('继续'),[],'',2,32768),[{role:'user',content:'继续'}]);
+  assert.equal((await buildMessages(big,current('继续'),[],'',2,131072)).length,3);
+  assert.equal((await buildMessages(big,current('继续'),[],'',2,-1)).length,3);
+  await assert.rejects(buildMessages(thread([]),current('字'.repeat(50000)),[],'',0,32768),/超过所选上下文/);
+  await assert.rejects(buildMessages(thread([]),current('读附件'),[{kind:'text',size:150000,data:'字'.repeat(50000)}],'',0,32768),/超过所选上下文/);
   console.log('Failed-turn continuation, partial output, retry context and system prompt passed.');
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

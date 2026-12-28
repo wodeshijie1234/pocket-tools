@@ -29,18 +29,19 @@ public class ScheduledTaskPlugin extends Plugin {
         String type = call.getString("type", "agent");
         String repeat = call.getString("repeat", "once");
         String source = call.getString("source", "chat");
-        // ⚠ 不能用 getDouble：JSON 整数被解析为 Long，getDouble 只认 Double 实例会返回 null（大时间戳必踩）
-        long triggerAt = call.getData().optLong("triggerAt", 0L);
-        if (triggerAt > 1_000_000_000L && triggerAt < 100_000_000_000L) triggerAt *= 1000L; // 秒级时间戳自动转毫秒
-        if (triggerAt <= System.currentTimeMillis()) {
-            JSObject err = new JSObject();
-            err.put("ok", false);
-            err.put("error", "triggerAt 已经过去（收到=" + triggerAt + "，系统当前=" + System.currentTimeMillis() + "，原始数据=" + call.getData().toString() + "）");
-            call.resolve(err);
-            return;
-        }
         try {
-            JSONObject task = ScheduledTaskStore.add(getContext(), goal, type, triggerAt, repeat, source);
+            JSONObject data = call.getData();
+            String request = data.optString("request", "");
+            if ("chat".equals(source) && !request.isEmpty()) {
+                if (!FileDelivery.validSchedule(request, goal, "notify".equals(type)))
+                    throw new IllegalArgumentException("未能核对定时指令、目标或收件人，未创建任务");
+                repeat = request.matches("(?s).*(每天|每日).*") ? "daily" : "once";
+            }
+            long triggerAt = TaskTime.resolve(data.optString("time", ""), data.optDouble("delayMinutes", 0),
+                    data.optLong("triggerAt", 0), data.optInt("dayOffset", -1), data.optString("request", ""),
+                    "daily".equals(repeat), java.time.ZonedDateTime.now());
+            JSONObject task = ScheduledTaskStore.replaceOrAdd(getContext(), data.optString("replaceId", ""),
+                    goal, type, triggerAt, repeat, source);
             JSObject ret = new JSObject();
             ret.put("ok", true);
             ret.put("id", task.optString("id"));
@@ -78,9 +79,9 @@ public class ScheduledTaskPlugin extends Plugin {
     @PluginMethod
     public void remove(PluginCall call) {
         String id = call.getString("id", "");
-        ScheduledTaskStore.remove(getContext(), id);
+        boolean ok = ScheduledTaskStore.cancel(getContext(), id);
         JSObject ret = new JSObject();
-        ret.put("ok", true);
+        ret.put("ok", ok);
         call.resolve(ret);
     }
 

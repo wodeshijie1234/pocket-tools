@@ -24,6 +24,9 @@
 .chat-bubble [data-retry-msg] svg {width:15px;height:15px}
 .chat-bubble [data-retry-msg]:disabled {opacity:.5}
 .chat-telemetry:empty {display:none}
+.chat-bubble.is-user {position:relative}
+.chat-sent-time,.chat-telemetry {font-variant-numeric:tabular-nums;user-select:none;-webkit-user-select:none}
+.chat-sent-time {position:absolute;right:2px;top:calc(100% + 3px);white-space:nowrap;font-size:.7rem;line-height:1.4;color:var(--text-2)}
 #tool-content .relay-composer {position:relative;display:block;border-radius:21px;padding:9px 10px 10px;background:var(--paper);box-shadow:var(--float)}
 #tool-content .relay-composer:focus-within {box-shadow:inset 0 0 0 1px #93ac90}
 #tool-content .relay-composer textarea {resize:none;outline:0;border:0;padding:7px;background:none;font-size:1rem;line-height:1.5;border-radius:0;min-height:40px;max-height:108px}
@@ -221,7 +224,7 @@ details.chat-tool-card.is-links[open] summary{margin-bottom:8px}
 .chat-tool-link-item small{display:block;font-size:11px;color:#64748b;margin-top:2px;line-height:1.4}
 
 /* Streaming Markdown Typography inside AI Bubbles */
-.chat-msg-text.is-md{white-space:normal;word-break:break-word;line-height:1.68;user-select:text;-webkit-user-select:text;-webkit-touch-callout:default}
+.chat-msg-text.is-md{white-space:normal;word-break:break-word;line-height:1.68;user-select:text;-webkit-user-select:text}
 .chat-msg-text.is-md *,.chat-bubble.is-user .chat-msg-text{user-select:text;-webkit-user-select:text}
 .chat-msg-text.is-md .md-p{margin:0 0 8px}
 .chat-msg-text.is-md .md-p:last-child{margin-bottom:0}
@@ -299,19 +302,20 @@ dialog.html-fullscreen-modal::backdrop{background:rgba(15,23,42,.5)}
 .sched-modal-body { max-height: 58vh; overflow-y: auto; }
 .sched-tag.done { background: var(--soft, #eef2f6); color: var(--muted, #64748b); }
 
-/* 长按部分划词浮条 + 引用追问条 */
-.chat-sel-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 12px 6px;padding:7px 10px;border-radius:12px;background:#1f2e28;color:#eef5f0;box-shadow:0 6px 18px rgba(15,23,42,.18);font-size:12px}
+/* 选词菜单不占消息列表或输入框的布局空间。 */
+.chat-msg-text,.chat-msg-text *{-webkit-touch-callout:none}
+.chat-sel-bar{position:fixed;z-index:40;display:flex;align-items:center;isolation:isolate;background:var(--accent-lo);color:var(--on-accent);border-radius:13px;box-shadow:0 4px 14px #142d3c29,0 1px 3px #142d3c1a;user-select:none;-webkit-user-select:none;touch-action:manipulation}
 .chat-sel-bar[hidden]{display:none}
-.chat-sel-preview{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#d6e4dc}
-.chat-sel-actions{display:flex;align-items:center;gap:5px;flex-shrink:0}
-.chat-sel-ask{border:0;background:#40a070;color:#fff;padding:4px 11px;border-radius:8px;font-size:12px;font-weight:650;cursor:pointer}
-.chat-sel-copy{border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.1);color:#eef5f0;padding:4px 9px;border-radius:8px;font-size:12px;cursor:pointer}
-.chat-sel-close{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border:0;background:transparent;color:#b8ccc1;border-radius:7px;cursor:pointer}
-.chat-sel-close svg{width:14px;height:14px}
-.chat-quote-bar{display:flex;align-items:center;gap:8px;margin:0 0 6px;padding:6px 10px;border-radius:10px;background:rgba(64,90,79,.08);border-left:3px solid #2f6b56;font-size:12px;color:#2c4238}
+.chat-sel-bar:not(.overlap)::before{content:"";position:absolute;z-index:-1;left:var(--arrow-x);bottom:-4px;width:10px;height:10px;border-radius:2px;background:inherit;transform:translateX(-50%) rotate(45deg)}
+.chat-sel-bar.below::before{bottom:auto;top:-4px}
+#chat-sel-bar button{transition:background-color .12s;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:.9rem;font-weight:550;color:inherit;min-height:44px;padding:0 15px;border:0;background:none;border-radius:inherit;white-space:nowrap}
+#chat-sel-bar button:active:enabled{background:#80808040;transform:none}
+.chat-sel-bar button+button::before{content:"";position:absolute;left:50%;height:17px;width:1px;background:currentColor;opacity:.25}
+.chat-sel-bar svg{width:16px;height:16px}
+.chat-quote-bar{display:flex;align-items:center;gap:8px;margin:0 0 6px;padding:6px 10px;border-radius:10px;background:var(--sage);border-left:3px solid var(--accent);font-size:12px;color:var(--text)}
 .chat-quote-bar[hidden]{display:none}
 .chat-quote-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.chat-quote-clear{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border:0;background:transparent;color:#52695e;border-radius:6px;cursor:pointer;flex-shrink:0}
+.chat-quote-clear{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border:0;background:transparent;color:var(--accent);border-radius:6px;cursor:pointer;flex-shrink:0}
 .chat-quote-clear svg{width:14px;height:14px}
 
 /* 会话列表双栏（对话 / 语音） */

@@ -50,6 +50,8 @@ async function main(){
     emit(299999+i*89000,{content:String(i)});
   }
   requests.get(latest.requestId)({ok:true,status:200,totalMs:834000});
+  // Successful native calls drain outstanding bridge events for 25 ms before settling.
+  await turn();advance(25);
   const finished=await native.promise;
   assert.equal(finished.ttftMs,299999);
   assert.equal(finished.text,'123456');
@@ -116,4 +118,6 @@ async function main(){
   }
   console.log('Simulated native and browser streams: 299.999s first token, 834s generation, 300s timeout, 90s idle, cancellation, error hints and fixed probe deadline passed.');
 }
-main().catch(error=>{console.error(error);process.exitCode=1;});
+let complete=false;
+process.once('beforeExit',()=>{if(!complete){console.error('Unsettled stream test');process.exitCode=1;}});
+main().then(()=>{complete=true;}).catch(error=>{console.error(error);process.exitCode=1;});

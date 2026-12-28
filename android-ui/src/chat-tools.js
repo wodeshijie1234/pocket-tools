@@ -14,6 +14,27 @@ function hasNativePhoneAgent() {
   return Array.isArray(headers) && headers.some(p => p.name === 'PhoneAgent');
 }
 
+// Route the whole request once. The native runner checks the unmodified
+// instruction again and never accepts a destination from the model.
+export function isFileDeliveryRequest(request) {
+  const text=String(request || '').trim().replace(/[。！!，,\s]+$/,'');
+  const document = /(?:导出|保存|制作|生成|整理|汇总|做|写|转|输出|建|存|给我|需要|刚才|上一份|上一个)[\s\S]{0,80}(?:文档|表格|文件|excel|word|xlsx|docx|markdown|md|csv|txt|html|svg|json|pdf|pptx?)/i.test(text)
+    || (/(写|生成|起草|制作|做|整理|拟)[^，,。！？]{0,52}(报告|总结|简报|计划书|合同|方案|清单|申请书|工作计划|周报|月报|简历|论文|策划书|财务报表)/.test(text)
+      && !/(消息|发文字|纯文字|以文字|发一段话|直接发内容|不要文件)/.test(text));
+  const reverse = /给(?:微信|qq)(?:上的|上|里的|里|的)?(?:好友|联系人|朋友)?[^给，。！,!?？]{1,32}(?:发送|发|转发|分享)(?:一份|一个|份|个)(?:新的|新)?(?:文档|表格|文件|excel|word|xlsx|docx|markdown|csv|pdf|txt|md|html|svg|json)/i.test(text);
+  return (document || reverse) && /(?:转发|分享|发送|传送|发|传)(?:一下)?(?:给|到)|(?:通过|使用|用)?(?:微信|[Qq]{2})(?:转发|分享|发送)$|给[^给，。！,!?？]{1,32}(?:发送|发(?:一份|一个|这份|这个|一下|下|个|份)|转发|分享|发$)/.test(text)
+    && !/(?:定时|每天|每日|每周|提醒我|[0-9一二两三四五六七八九十半]+\s*个?(?:分钟|小时|秒)(?:以)?后|(?:今天|明天|后天|今晚|明早|明晚|早上|上午|中午|晚上|下午)\s*[0-9一二两三四五六七八九十]+(?:点|时|:|：))/.test(text);
+}
+
+// Only Android knows which launchable apps are available. Keep that inventory on the device.
+export async function lookupTool(request, fallback = false) {
+  if (!request || request.length > 120 || /(?:https?:\/\/|引用片段|密钥|密码|验证码|sk-)/i.test(request)) return '';
+  const plugin = window.Capacitor?.PluginHeaders?.find(p => p.name === 'PhoneAgent');
+  if (!plugin?.methods?.some(m => m.name === 'getLookupRoute')) return '';
+  const {tool} = await PhoneAgent.getLookupRoute({request, fallback}).catch(() => ({}));
+  return tool === 'web_search' || tool === 'control_phone' ? tool : '';
+}
+
 export const CHAT_TOOL_META = {
   get_current_time: { label: '获取当前时间', icon: '🕒' },
   web_search: { label: '联网实时搜索', icon: '🌐' },
@@ -42,7 +63,7 @@ export const CHAT_TOOL_SCHEMAS = [
     type: 'function',
     function: {
       name: 'web_search',
-      description: '实时联网搜索互联网公开信息（新闻、天气、价格、教程、文档、最新资讯等）。',
+      description: '使用内置搜索获取实时公开信息（新闻、天气、价格、排片等）。没有合适的本机应用时直接调用此工具，禁止改用手机浏览器搜索。',
       parameters: {
         type: 'object',
         properties: {
@@ -152,7 +173,7 @@ export const CHAT_TOOL_SCHEMAS = [
     type: 'function',
     function: {
       name: 'control_phone',
-      description: '在安卓手机上执行真实操控指令（打开任意 App、发微信消息、刷抖音、调音量、截屏、返回桌面等）。仅当用户明确要求操控手机时调用。',
+      description: '在安卓手机上执行真实操控指令（打开任意 App、发微信消息、刷抖音、调音量、截屏、返回桌面等）。仅当用户明确要求操控手机时调用。禁止为了查询信息而擅自打开浏览器，应改用 web_search。',
       parameters: {
         type: 'object',
         properties: {
@@ -186,13 +207,13 @@ export const CHAT_TOOL_SCHEMAS = [
     type: 'function',
     function: {
       name: 'save_file',
-      description: '将生成的 HTML、SVG 动画、Markdown、TXT、CSV、JSON、Word(docx) 或 Excel(xlsx) 文件直接真实保存到手机「下载/口袋妖怪/」目录；可选择保存后立即用浏览器/WPS打开，或弹出系统分享面板直接发给微信好友。凡用户要求「保存到手机/导出文件/保存成xxx.html/发给某人」时必须先调用此工具把文件真正落盘！',
+      description: '将生成的 HTML、SVG 动画、Markdown、TXT、CSV、JSON、PDF、Word(docx) 或 Excel(xlsx) 文件直接真实保存到手机「下载/口袋妖怪/」目录；可选择保存后立即用浏览器/WPS打开，或弹出系统分享面板供用户手动选择，打开面板不代表发送成功。仅用户明确要求保存或导出文件时调用。普通查询和汇总直接在对话中返回。',
       parameters: {
         type: 'object',
         properties: {
           filename: { type: 'string', description: '文件名（含扩展名），例如 dino-ride.html、报告.md、数据.xlsx、汇总.docx' },
           content: { type: 'string', description: '完整文件内容（xlsx 时为英文逗号分隔 CSV 文本，html/svg 时为完整可运行源码）' },
-          docType: { type: 'string', description: '可选扩展名：html / svg / md / txt / csv / json / xlsx / docx' },
+          docType: { type: 'string', description: '可选扩展名：html / svg / md / txt / csv / json / xlsx / docx / pdf' },
           openAfter: { type: 'boolean', description: '是否在保存后立即弹出系统浏览器/WPS 打开该文件' },
           shareAfter: { type: 'boolean', description: '是否在保存后立即弹出系统分享面板（便于直接转发给微信好友）' }
         },
@@ -205,7 +226,7 @@ export const CHAT_TOOL_SCHEMAS = [
 export const FALLBACK_TOOL_PROMPT = [
   '【可用工具协议】当需要实时信息、网页读取、去水印解析、影院搜片、AI生图、查监控、管理倒计时、保存文件到手机或操控手机时，可输出工具调用块（可输出多个）：',
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
-  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal)、schedule_task(goal,triggerAt,type,repeat)。',
+  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal)、schedule_task(goal,time,delayMinutes,type,repeat)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。'
 ].join('\n');
 
@@ -326,7 +347,19 @@ function parseBingHtml(html) {
   return results;
 }
 
-async function runWebSearch(query) {
+async function runWebSearch(query, abortHook) {
+  if (!abortHook) return searchSources(query);
+  // Some native HTTP requests cannot be interrupted. Ignore late results and skip any next source.
+  const stopped = new Promise(resolve => {
+    abortHook.abort = () => {
+      abortHook.stopped = true;
+      resolve({ok:false,summary:'已停止搜索'});
+    };
+  });
+  return Promise.race([searchSources(query,abortHook),stopped]);
+}
+
+async function searchSources(query, abortHook) {
   const q = String(query || '').trim();
   if (!q) return { ok: false, summary: '搜索词为空', result: { error: 'query is required' } };
   const ua = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
@@ -385,6 +418,7 @@ async function runWebSearch(query) {
     } catch { /* fall through to Bing */ }
   }
 
+  if (abortHook?.stopped) return;
   // Clean `site:` syntax that Bing CN mishandles
   const cleanBingQuery = q.replace(/\bsite:[^\s]+/gi, '').trim() || q;
   // 1. Try Bing CN (reliable in mainland China without proxy!)
@@ -412,6 +446,7 @@ async function runWebSearch(query) {
     }
   } catch { /* fallback to DDG */ }
 
+  if (abortHook?.stopped) return;
   // 2. Fallback: DuckDuckGo HTML
   try {
     const ddgRes = await probeHttp({
@@ -665,7 +700,7 @@ function normalizeResolution(raw) {
   return '1024x1024';
 }
 
-async function runGenerateImage(prompt, size = '1024x1024') {
+async function runGenerateImage(prompt, size = '1024x1024', abortHook) {
   const p = String(prompt || '').trim();
   if (!p) return { ok: false, summary: '提示词为空', result: { error: 'prompt is required' } };
   const resolution = normalizeResolution(size);
@@ -693,6 +728,7 @@ async function runGenerateImage(prompt, size = '1024x1024') {
   }
   try {
     const data = JSON.parse(res.body || '{}');
+    if (abortHook?.stopped) return {ok:false,summary:'已停止执行'};
     const item = data?.data?.[0] || data?.images?.[0] || {};
     let dataUrl = '';
     const rawImgUrl = item.url || item.url_png || '';
@@ -700,15 +736,18 @@ async function runGenerateImage(prompt, size = '1024x1024') {
       dataUrl = `data:image/png;base64,${item.b64_json}`;
     } else if (rawImgUrl) {
       const imgUrl = /^https?:\/\//i.test(rawImgUrl) ? rawImgUrl : (cleanBase + (rawImgUrl.startsWith('/') ? '' : '/') + rawImgUrl);
-      const dl = await downloadAuthedImageDataUrl({ url: imgUrl, headers: { Authorization: `Bearer ${apiKey}` }, timeoutMs: 90000 });
+      const sameOrigin = new URL(imgUrl).origin === new URL(cleanBase).origin;
+      const dl = await downloadAuthedImageDataUrl({ url: imgUrl, headers: sameOrigin ? { Authorization: `Bearer ${apiKey}` } : {}, timeoutMs: 90000 });
       if (dl?.ok && dl.dataUrl) dataUrl = dl.dataUrl;
     }
     if (!dataUrl) return { ok: false, summary: '未获取到生成图片', result: { error: '生图接口未返回有效图片数据' } };
+    if (abortHook?.stopped) return {ok:false,summary:'已停止执行'};
     const compactDataUrl = await compressDataUrlForStorage(dataUrl, 768, 0.82);
     return {
       ok: true,
       summary: '图片已生成',
       result: { ok: true, prompt: p, resolution, note: '图片已直接渲染在对话卡片中展示给用户' },
+      ...(abortHook?.originalImage ? { originalDataUrl: dataUrl } : {}),
       card: { kind: 'image', prompt: p, dataUrl: compactDataUrl }
     };
   } catch {
@@ -891,8 +930,21 @@ function runManageCountdown(args) {
   };
 }
 
-async function runControlPhone(goal) {
-  const g = String(goal || '').trim();
+export function browserSubstitution(target, request) {
+  if (!/浏览器|chrome|firefox|夸克|browser|\bedge\b|com\.microsoft\.emmx/i.test(target)) return false;
+  return /(不要|别|禁止|无需|不用|不许).{0,10}(浏览器|chrome|夸克|firefox|火狐|edge)/i.test(request) ||
+    !/(打开|使用|用|启动|进入|通过|去|在|调用|切到).{0,10}(浏览器|chrome|夸克|firefox|火狐|edge)/i.test(request);
+}
+
+async function runControlPhone(goal, abortHook, request, document) {
+  let g = String(goal || '').trim();
+  if (!document && request && browserSubstitution(g, request)) {
+    const route = await lookupTool(request, true);
+    if (abortHook?.stopped) return {ok:false,summary:'已停止执行'};
+    if (route === 'web_search') return runWebSearch(request, abortHook);
+    if (route !== 'control_phone') return {ok:false,summary:'未请求打开浏览器',result:{error:'请使用内置 web_search 查询'}};
+    g = request;
+  }
   if (!g) return { ok: false, summary: '控机指令为空', result: { error: 'goal is required' } };
   if (typeof window.__mockPhoneAgent?.runNativeGoal === 'function') {
     await window.__mockPhoneAgent.runNativeGoal({ goal: g });
@@ -900,7 +952,7 @@ async function runControlPhone(goal) {
   }
   // 增强通道：聊天线程注册的执行体（一次性后台执行 + 等待真实结果 + 复用当前站点模型）。
   if (typeof window.__phoneGoalRunner === 'function') {
-    const r = await window.__phoneGoalRunner(g).catch(() => null);
+    const r = await window.__phoneGoalRunner(g, abortHook, request, document).catch(() => null);
     const ok = Boolean(r?.ok);
     return {
       ok,
@@ -908,10 +960,12 @@ async function runControlPhone(goal) {
       result: r || { ok: false, goal: g }
     };
   }
+  if (document) return {ok:false,summary:'无法核对发送结果，请在安卓对话页使用。'};
   if (!hasNativePhoneAgent()) {
     return { ok: false, summary: '仅安卓真机支持操控手机', result: { error: '当前为网页预览环境，无法执行安卓控机' } };
   }
   const st = await PhoneAgent.getStatus().catch(() => ({ accessibilityEnabled: false }));
+  if (abortHook?.stopped) return {ok:false,summary:'已停止执行'};
   if (!st?.accessibilityEnabled) {
     // Allow app launch / volume without Accessibility!
     const openM = g.match(/^(?:帮我|请)?(?:打开|启动|去)\s*([^\s，,。]{1,12})$/);
@@ -978,95 +1032,24 @@ function parseToolArguments(rawArgs) {
 }
 
 /** 定时任务：写入系统闹钟队列；到点由系统拉起执行（清后台也能触发）。 */
-async function runScheduleTask(args) {
+async function runScheduleTask(args, request='') {
   const goal = String(args.goal || '').trim();
   const type = String(args.type || 'agent') === 'notify' ? 'notify' : 'agent';
-  const repeat = String(args.repeat || 'once') === 'daily' ? 'daily' : 'once';
+  const repeat = /每天|每日/.test(request) || args.repeat === 'daily' ? 'daily' : 'once';
   if (!goal) return { ok: false, summary: '定时任务目标为空', result: { error: 'goal required' } };
-  // 触发时间自适应解析：毫秒戳 / 秒戳 / ISO 字符串 / 任意可读时间描述
-  const parseChineseClock = (str, dayOffsetHint = null) => {
-    const s = String(str || '').trim();
-    if (!s) return 0;
-    // ISO string with explicit timezone (Z or ±HH:MM): let Date.parse handle timezone conversion accurately
-    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
-      const p = Date.parse(s);
-      if (Number.isFinite(p)) return p;
-    }
-    const fullM = s.match(/(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})[日号\sT]+(\d{1,2})[:：点时](\d{1,2})?/);
-    if (fullM) {
-      const dt = new Date(Number(fullM[1]), Number(fullM[2]) - 1, Number(fullM[3]), Number(fullM[4]), Number(fullM[5] || 0), 0, 0);
-      if (!isNaN(dt.getTime())) return dt.getTime();
-    }
-    let dayOff = dayOffsetHint;
-    if (dayOff == null) {
-      if (/后天/.test(s)) dayOff = 2;
-      else if (/明天|明早|明晚/.test(s)) dayOff = 1;
-      else if (/今天|今晚/.test(s)) dayOff = 0;
-    }
-    const hm = s.match(/(?:(凌晨|早上|上午|中午|下午|傍晚|晚上|今晚|明早|明晚)\s*)?(\d{1,2})\s*(?:[:：]|点钟?|时)\s*(半|\d{1,2})?/);
-    if (hm) {
-      const period = hm[1] || '';
-      let h = Number(hm[2]);
-      const min = hm[3] === '半' ? 30 : Number(hm[3] || 0);
-      if (/下午|傍晚|晚上|今晚|明晚/.test(period) && h >= 1 && h <= 11) h += 12;
-      else if (/中午/.test(period) && h >= 1 && h <= 5) h += 12;
-      else if (/凌晨/.test(period) && h === 12) h = 0;
-      const dt = new Date();
-      dt.setSeconds(0, 0);
-      dt.setHours(Math.max(0, Math.min(23, h)), Math.max(0, Math.min(59, min)), 0, 0);
-      if (dayOff != null && Number.isFinite(Number(dayOff))) {
-        dt.setDate(dt.getDate() + Number(dayOff));
-      } else if (dt.getTime() <= Date.now() + 15000) {
-        dt.setDate(dt.getDate() + 1);
-      }
-      return dt.getTime();
-    }
-    return 0;
-  };
-
-  let triggerAt = 0;
-  const timeArg = String(args.time || args.at || args.scheduleTime || '').trim();
-  const delayNum = Number(args.delayMinutes ?? args.delay_minutes ?? args.delay);
-  const dayOffArg = args.dayOffset != null ? Number(args.dayOffset) : null;
-
-  if (timeArg) {
-    triggerAt = parseChineseClock(timeArg, dayOffArg);
-  }
-  if (!triggerAt && Number.isFinite(delayNum) && delayNum > 0) {
-    triggerAt = Date.now() + Math.min(43200, delayNum) * 60 * 1000;
-  }
-  if (!triggerAt) {
-    const raw = args.triggerAt;
-    const asNum = Number(raw);
-    if (Number.isFinite(asNum) && asNum > 0) {
-      triggerAt = asNum;
-      if (triggerAt > 1e9 && triggerAt < 1e11) triggerAt *= 1000;
-    } else if (raw != null) {
-      const s = String(raw).replace(/^["'\s]+|["'\s]+$/g, '');
-      triggerAt = parseChineseClock(s, dayOffArg);
-      if (!triggerAt) {
-        let parsed = Date.parse(s);
-        if (Number.isFinite(parsed) && parsed < Date.now() && /Z$/i.test(s)) {
-          const gap = Date.now() - parsed;
-          if (gap > 30 * 60000 && gap <= 14 * 3600000) parsed -= new Date().getTimezoneOffset() * 60000;
-        }
-        if (Number.isFinite(parsed)) triggerAt = parsed;
-      }
-    }
-  }
-  if (!triggerAt || triggerAt <= Date.now() + 5000) {
-    const hrM = goal.match(/(\d+(?:\.\d+)?)\s*(?:个)?小时后?/);
-    const minM = goal.match(/(\d+)\s*分钟后?/);
-    const clockFromGoal = parseChineseClock(goal, dayOffArg);
-    if (hrM) triggerAt = Date.now() + Math.round(Number(hrM[1]) * 3600 * 1000);
-    else if (minM) triggerAt = Date.now() + Math.min(1440, Number(minM[1])) * 60 * 1000;
-    else if (clockFromGoal > Date.now() + 5000) triggerAt = clockFromGoal;
-    else triggerAt = Date.now() + 10 * 60 * 1000;
-  }
+  // Android uses one strict parser for voice and chat, including local day boundaries.
   try {
     const ScheduledTask = registerPlugin('ScheduledTask');
-    const res = await ScheduledTask.schedule({ goal, type, triggerAt, repeat, source: 'chat' });
-    if (!res?.ok) throw new Error(`${res?.error || '创建失败'}（收到 triggerAt 原始值=${String(args.triggerAt)} → 解析=${triggerAt}，当前=${Date.now()}）`);
+    const raw = args.triggerAt;
+    const numeric = Number(raw);
+    const time = args.time || args.at || args.scheduleTime || (raw && !Number.isFinite(numeric) ? String(raw) : '');
+    const res = await ScheduledTask.schedule({
+      goal, type, repeat, source:'chat', request: request || (!time && !numeric && !args.delayMinutes ? goal : ''),
+      time, dayOffset:args.dayOffset ?? -1, delayMinutes:args.delayMinutes ?? args.delay_minutes ?? args.delay ?? 0,
+      triggerAt:Number.isFinite(numeric) ? numeric : 0
+    });
+    if (!res?.ok || !res.triggerAt) throw new Error(res?.error || '请指定有效的未来时间');
+    window.dispatchEvent(new Event('pocket-schedule-changed'));
     const when = new Date(res.triggerAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
     const whenDate = new Date(res.triggerAt).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
     return {
@@ -1090,14 +1073,15 @@ async function runSaveFile(args) {
   }
   if (hasNativePhoneAgent()) {
     const res = await PhoneAgent.saveDeliverable({ filename, content, docType, openAfter, shareAfter });
-    if (res?.ok === false) {
-      return { ok: false, summary: `保存失败：${res?.error || '未知错误'}`, result: { error: res?.error || 'save failed' } };
+    if (!res?.ok || res.savedToDownloads !== true) {
+      return { ok: false, summary: `保存失败：${res?.error || '未写入下载目录'}`, result: { error: res?.error || 'save failed' } };
     }
     const savedPath = res?.path || `Download/口袋妖怪/${res?.filename || filename}`;
     return {
       ok: true,
-      summary: `已保存至 ${savedPath}`,
-      result: { ok: true, filename: res?.filename || filename, path: savedPath, bytes: res?.bytes || content.length, opened: openAfter, shared: shareAfter }
+      summary: `已保存至 ${savedPath}` + (shareAfter || openAfter
+        ? (res.chooserStarted ? (shareAfter ? '，请在分享页选择收件人并确认' : '，已请求打开') : '，未能打开选择器') : ''),
+      result: { ok: true, filename: res?.filename || filename, path: savedPath, bytes: res?.bytes || content.length, openRequested: openAfter && !shareAfter, shareRequested: shareAfter, chooserStarted: res.chooserStarted === true, shared: false }
     };
   }
   try {
@@ -1116,12 +1100,19 @@ async function runSaveFile(args) {
   }
 }
 
-export async function executeChatTool(name, rawArgs) {
+export async function executeChatTool(name, rawArgs, request='', abortHook) {
   const args = parseToolArguments(rawArgs);
   if (typeof window.__mockChatTool === 'function') {
     return window.__mockChatTool(name, args);
   }
   try {
+    if (abortHook?.stopped) return {ok:false,summary:'已停止执行'};
+    if (name==='save_file' && isFileDeliveryRequest(request)) {
+      return await runControlPhone(request,abortHook,request,{
+        title:String(args.filename || args.title || '文档'),content:String(args.content || ''),
+        docType:String(args.docType || '')
+      });
+    }
     switch (name) {
       case 'get_current_time': {
         const now = new Date();
@@ -1134,17 +1125,25 @@ export async function executeChatTool(name, rawArgs) {
           result: { formatted, iso: now.toISOString(), weekday: weekdays[now.getDay()], timestamp: now.getTime() }
         };
       }
-      case 'web_search': return await runWebSearch(args.query || args.q || args.keyword || args.keywords || args.search || args.text);
+      case 'web_search': return await runWebSearch(args.query || args.q || args.keyword || args.keywords || args.search || args.text, abortHook);
       case 'fetch_webpage': return await runFetchWebpage(args.url || args.link || args.href || args.uri);
       case 'search_github_ai': return await runSearchGithubAi(args.query || args.q || args.keyword || args.topic || args.name);
       case 'parse_watermark_free': return await runParseWatermarkFree(args.url || args.link || args.text || args.share_text || args.input);
       case 'search_cinema': return await runSearchCinema(args.keyword || args.query || args.wd || args.name || args.title || args.q);
-      case 'generate_image': return await runGenerateImage(args.prompt || args.description || args.text || args.content, args.size || args.resolution);
+      case 'generate_image': return await runGenerateImage(args.prompt || args.description || args.text || args.content, args.size || args.resolution, abortHook);
       case 'check_service_monitor': return runCheckServiceMonitor();
       case 'manage_countdown': return runManageCountdown(args);
-      case 'control_phone': return await runControlPhone(args.goal || args.command || args.instruction || args.action || args.text);
-      case 'schedule_task': return await runScheduleTask(args);
-      case 'save_file': return await runSaveFile(args);
+      case 'control_phone': return await runControlPhone(args.goal || args.command || args.instruction || args.action || args.text, abortHook, request);
+      case 'schedule_task': return await runScheduleTask(args, request);
+      case 'save_file': {
+        const intent = String(request).replace(/\s+/g,'');
+        if (!/(导出|保存|下载到|(?:制作|生成|整理|做|给我|发我|要|写|转|输出|存).{0,80}(?:文档|表格|文件|excel|word|xlsx|docx|markdown|md|csv|txt|html|svg|json|pdf))/i.test(intent)
+            || /(?:不要|不需要|不用|无需|别|不必|禁止).{0,8}(?:生成|文件|表格|文档|保存|导出|excel|word)/i.test(intent)) {
+          return {ok:false, summary:'未要求文件，请直接在对话里汇总',result:{error:'请直接在对话里汇总，不要生成或分享文件'}};
+        }
+        return await runSaveFile({...args,shareAfter:!!args.shareAfter && /分享|转发|发给/.test(intent) && !/(?:不要|别|禁止|不用|无需|不必|不想|先不).{0,12}(?:分享|转发|发给)/.test(intent),
+          openAfter:!!args.openAfter && /打开|查看/.test(intent)});
+      }
       default:
         return { ok: false, summary: `未知工具：${name}`, result: { error: `Unknown tool: ${name}` } };
     }

@@ -26,7 +26,7 @@ public final class ScheduledTaskExecutor {
                         new NativePhoneAgentRunner.Listener() {
                             @Override public void onStatus(String caption, String state) { Log.i(TAG, "status: " + caption + " [" + state + "]"); }
                             @Override public void onTrace(String line) { Log.i(TAG, "trace: " + line); }
-                            @Override public void onRequestListen() { /* 定时执行完成后不回麦克风 */ }
+                            @Override public void onRequestListen(boolean manual) { /* 定时执行完成后不回麦克风 */ }
                             @Override public void onStopListen() { /* 由内核 stopSession 触发 */ }
                             @Override public void onSessionEnded(String reason) { /* 静默收场 */ }
                         });
@@ -35,16 +35,24 @@ public final class ScheduledTaskExecutor {
         }
     }
 
-    /** 到点执行一条任务（one-shot：后台静默 + 悬浮条展示 + 完成后 done 卡片）。 */
-    public static void run(Context ctx, String goal) {
-        if (goal == null || goal.trim().isEmpty()) return;
+    public static boolean isRunning() {
+        NativePhoneAgentRunner r = sRunner;
+        return r != null && r.isRunningTask();
+    }
+
+    public static boolean stopRunning() {
+        NativePhoneAgentRunner r = sRunner;
+        if (r == null || !r.isRunningTask()) return false;
+        r.stopSession("scheduled_cancel");
+        return true;
+    }
+
+    /** Execute one job at a time so completion callbacks cannot overwrite each other. */
+    public static synchronized boolean run(Context ctx, String goal) {
+        if (goal == null || goal.trim().isEmpty()) return false;
         NativePhoneAgentRunner r = runner(ctx);
-        // 若手机助手正忙（上一个任务还在跑），静默排队到其空闲（最多 60 秒）。
-        int waited = 0;
-        while (r.isRunningTask() && waited < 60000) {
-            try { Thread.sleep(500L); } catch (InterruptedException ignored) { return; }
-            waited += 500;
-        }
+        if (r.isRunningTask() || PhoneAgentPlugin.isInteractiveTaskRunning()) return false;
+        r.clearPlannerOverride();
         // 用「流式对话」配置的接口/模型给原生内核（定时任务没有 WebView 桥，取不到 JS 的 planner 参数）
         try {
             android.content.SharedPreferences sp = ctx.getApplicationContext()
@@ -56,23 +64,24 @@ public final class ScheduledTaskExecutor {
         } catch (Throwable ignored) {}
 
         final CountDownLatch finished = new CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicBoolean success = new java.util.concurrent.atomic.AtomicBoolean();
         r.setGoalResultListener((summary, ok) -> {
-            Log.i(TAG, "goalResult ok=" + ok + " summary=" + summary);
+            success.set(ok);
             finished.countDown();
         });
-        Log.i(TAG, "run start: " + goal.trim());
         try {
             r.runGoalScheduled(goal.trim());
-        } catch (Throwable t) {
-            Log.e(TAG, "run failed", t);
+            return finished.await(180, TimeUnit.SECONDS) && success.get();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (RuntimeException error) {
+            Log.e(TAG, "定时任务启动失败", error);
+            return false;
+        } finally {
             r.setGoalResultListener(null);
-            return;
+            if (r.isSessionActive()) r.stopSession("scheduled_end");
         }
-        try {
-            boolean done = finished.await(180, TimeUnit.SECONDS);
-            Log.i(TAG, "run end: finished=" + done);
-        } catch (InterruptedException ignored) { }
-        r.setGoalResultListener(null);
     }
 
     /** 按 id 认领并执行（alarm 与轮询双触发去重）。 */
@@ -80,14 +89,12 @@ public final class ScheduledTaskExecutor {
         JSONObject task = ScheduledTaskStore.get(ctx, taskId);
         if (task == null || !"pending".equals(task.optString("status"))) return;
         if (!ScheduledTaskStore.claim(ctx, taskId)) return;
+        boolean success = false;
         try {
-            if ("notify".equals(task.optString("type"))) {
-                ScheduledTaskStore.postNotify(ctx, task);
-            } else {
-                run(ctx, task.optString("goal", ""));
-            }
+            success = "notify".equals(task.optString("type"))
+                    ? ScheduledTaskStore.postNotify(ctx, task) : run(ctx, task.optString("goal", ""));
         } finally {
-            ScheduledTaskStore.completeOrReschedule(ctx, taskId);
+            ScheduledTaskStore.completeOrReschedule(ctx, taskId, success);
         }
     }
 
@@ -99,26 +106,7 @@ public final class ScheduledTaskExecutor {
             if (!"pending".equals(t.optString("status"))) continue;
             if (t.optLong("triggerAt", Long.MAX_VALUE) > now) continue;
             String id = t.optString("id");
-            String type = t.optString("type", "agent");
-            if (!ScheduledTaskStore.claim(ctx, id)) continue;
-            if ("notify".equals(type)) {
-                try {
-                    ScheduledTaskStore.postNotify(ctx, t);
-                } finally {
-                    ScheduledTaskStore.completeOrReschedule(ctx, id);
-                }
-            } else {
-                // 后台线程执行：pollDue 由无障碍服务主线程调用，不能阻塞（最长 180s）
-                final String fGoal = t.optString("goal", "");
-                final String fId = id;
-                new Thread(() -> {
-                    try {
-                        run(ctx, fGoal);
-                    } finally {
-                        ScheduledTaskStore.completeOrReschedule(ctx, fId);
-                    }
-                }, "sched-poll-exec").start();
-            }
+            new Thread(() -> runById(ctx, id), "sched-poll-exec").start();
         }
     }
 }

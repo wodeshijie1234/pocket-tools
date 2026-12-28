@@ -27,6 +27,7 @@ public final class ScheduledTaskStore {
     public static final String CHANNEL_NOTIFY = "pocket_scheduled_notify";
     private static final String PREFS = "pocket_scheduled_tasks";
     private static final String KEY_LIST = "tasks";
+    private static final String PROCESS_ID = java.util.UUID.randomUUID().toString();
 
     private ScheduledTaskStore() {}
 
@@ -36,7 +37,7 @@ public final class ScheduledTaskStore {
         JSONObject t = new JSONObject();
         try {
             long id = System.currentTimeMillis();
-            t.put("id", String.valueOf(id));
+            t.put("id", java.util.UUID.randomUUID().toString());
             t.put("goal", goal);
             t.put("type", type == null ? "agent" : type);
             t.put("triggerAt", triggerAt);
@@ -52,11 +53,27 @@ public final class ScheduledTaskStore {
         return ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    public static List<JSONObject> loadAll(Context ctx) {
+    public static synchronized List<JSONObject> loadAll(Context ctx) {
         List<JSONObject> out = new ArrayList<>();
         try {
             JSONArray arr = new JSONArray(prefs(ctx).getString(KEY_LIST, "[]"));
-            for (int i = 0; i < arr.length(); i++) out.add(arr.getJSONObject(i));
+            boolean recovered = false;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject t = arr.getJSONObject(i);
+                if ("executing".equals(t.optString("status")) && !PROCESS_ID.equals(t.optString("owner"))) {
+                    // The old process died. Don't re-run a potentially completed action.
+                    t.remove("owner");
+                    t.put("status", "failed");
+                    if ("daily".equals(t.optString("repeat"))) {
+                        t.put("lastFailed", true);
+                        t.put("triggerAt", nextDailyFutureMillis(t.optLong("triggerAt")));
+                        if (arm(ctx, t)) t.put("status", "pending");
+                    }
+                    recovered = true;
+                }
+                out.add(t);
+            }
+            if (recovered) saveAll(ctx, out);
         } catch (Throwable ignored) {}
         return out;
     }
@@ -97,15 +114,16 @@ public final class ScheduledTaskStore {
     }
 
     /** 注册（或重排）一条任务的闹钟。 */
-    public static void arm(Context ctx, JSONObject task) {
+    public static boolean arm(Context ctx, JSONObject task) {
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
-        if (am == null) return;
+        if (am == null) return false;
         long triggerAt = task.optLong("triggerAt", 0L);
-        if (triggerAt <= 0L) return;
-        PendingIntent pi = fireIntent(ctx, task);
+        if (triggerAt <= 0L) return false;
+        PendingIntent pi;
+        try { pi = fireIntent(ctx, task); } catch (RuntimeException e) { return false; }
         boolean exactAllowed = true;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            exactAllowed = am.canScheduleExactAlarms();
+            try { exactAllowed = am.canScheduleExactAlarms(); } catch (SecurityException e) { exactAllowed = false; }
         }
         try {
             if (exactAllowed) {
@@ -115,8 +133,9 @@ public final class ScheduledTaskStore {
                 am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
             }
         } catch (SecurityException ignored) {
-            try { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi); } catch (Throwable ignored2) {}
-        }
+            try { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi); } catch (RuntimeException e) { return false; }
+        } catch (RuntimeException e) { return false; }
+        return true;
     }
 
     private static void disarm(Context ctx, JSONObject task) {
@@ -130,11 +149,24 @@ public final class ScheduledTaskStore {
 
     /** 新增任务：写库 + 注册闹钟。 */
     public static synchronized JSONObject add(Context ctx, String goal, String type, long triggerAt, String repeat, String source) {
-        JSONObject task = make(goal, type, triggerAt, repeat, source);
+        return replaceOrAdd(ctx, "", goal, type, triggerAt, repeat, source);
+    }
+
+    public static synchronized JSONObject replaceOrAdd(Context ctx, String oldId, String goal, String type,
+                                                        long triggerAt, String repeat, String source) {
+        if (triggerAt <= System.currentTimeMillis()) throw new IllegalArgumentException("请设置未来的触发时间");
         List<JSONObject> all = loadAll(ctx);
+        JSONObject old = null;
+        if (!oldId.isEmpty()) {
+            for (JSONObject row : all) if (oldId.equals(row.optString("id"))) old = row;
+            if (old == null || "executing".equals(old.optString("status"))) throw new IllegalStateException("原任务已删除或正在执行");
+        }
+        JSONObject task = make(goal, type, triggerAt, repeat, source);
+        if (!arm(ctx, task)) throw new IllegalStateException("系统未能注册闹钟，原任务未变更");
+        if (old != null) all.remove(old);
         all.add(task);
         saveAll(ctx, all);
-        if ("pending".equals(task.optString("status"))) arm(ctx, task);
+        if (old != null) disarm(ctx, old);
         return task;
     }
 
@@ -143,8 +175,9 @@ public final class ScheduledTaskStore {
         List<JSONObject> all = loadAll(ctx);
         boolean changed = false;
         for (JSONObject t : all) {
-            if (id.equals(t.optString("id")) && "pending".equals(t.optString("status"))) {
-                try { t.put("status", "executing"); } catch (Throwable ignored) {}
+            if (id.equals(t.optString("id")) && "pending".equals(t.optString("status"))
+                    && t.optLong("triggerAt", Long.MAX_VALUE) <= System.currentTimeMillis()) {
+                try { t.put("owner", PROCESS_ID); t.put("status", "executing"); } catch (Throwable ignored) {}
                 changed = true;
             }
         }
@@ -175,43 +208,38 @@ public final class ScheduledTaskStore {
     }
 
     /** 触发完成后的统一收尾：daily 自动顺延到下一个未来同一时刻并重新注册，once 标记 done。 */
-    public static synchronized void completeOrReschedule(Context ctx, String id) {
+    public static synchronized void completeOrReschedule(Context ctx, String id, boolean success) {
         List<JSONObject> all = loadAll(ctx);
         JSONObject rearmTarget = null;
         boolean changed = false;
         for (JSONObject t : all) {
             if (!id.equals(t.optString("id"))) continue;
-            if ("cancelled".equals(t.optString("status"))) return;
+            if (!"executing".equals(t.optString("status"))) return;
+            t.remove("owner");
             try {
                 if ("daily".equals(t.optString("repeat"))) {
                     long next = nextDailyFutureMillis(t.optLong("triggerAt", System.currentTimeMillis()));
                     t.put("triggerAt", next);
                     t.put("status", "pending");
+                    t.put("lastFailed", !success);
                     rearmTarget = t;
                 } else {
-                    t.put("status", "done");
+                    t.put("status", success ? "done" : "failed");
                 }
                 changed = true;
             } catch (Throwable ignored) {}
         }
         if (changed) {
             saveAll(ctx, all);
-            if (rearmTarget != null) arm(ctx, rearmTarget);
+            if (rearmTarget != null && !arm(ctx, rearmTarget)) setStatus(ctx, id, "failed");
         }
-    }
-
-    /** 触发完成后的重排（兼容旧调用）：daily 任务排到明天同一时刻并重新注册。 */
-    public static synchronized void rescheduleDaily(Context ctx, JSONObject task) {
-        if (task == null || !"daily".equals(task.optString("repeat"))) return;
-        completeOrReschedule(ctx, task.optString("id"));
     }
 
     public static synchronized boolean cancel(Context ctx, String id) {
         JSONObject task = get(ctx, id);
-        if (task == null) return false;
-        disarm(ctx, task);
-        setStatus(ctx, id, "cancelled");
-        return true;
+        if (task == null || "executing".equals(task.optString("status"))) return false;
+        remove(ctx, id);
+        return get(ctx, id) == null;
     }
 
     public static synchronized void remove(Context ctx, String id) {
@@ -240,7 +268,9 @@ public final class ScheduledTaskStore {
                 } catch (Throwable ignored) {}
             }
             if (t.optLong("triggerAt", 0L) > now) {
-                arm(ctx, t);
+                if (!arm(ctx, t)) {
+                    try { t.put("status", "failed"); changed = true; } catch (org.json.JSONException ignored) {}
+                }
             }
         }
         if (changed) saveAll(ctx, all);
@@ -248,9 +278,9 @@ public final class ScheduledTaskStore {
 
     // ---- 提醒型触发（type=notify）----
 
-    public static void postNotify(Context ctx, JSONObject task) {
+    public static boolean postNotify(Context ctx, JSONObject task) {
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm == null) return;
+        if (nm == null || !nm.areNotificationsEnabled()) return false;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel ch = new NotificationChannel(CHANNEL_NOTIFY, "定时提醒",
                     NotificationManager.IMPORTANCE_HIGH);
@@ -258,6 +288,8 @@ public final class ScheduledTaskStore {
             ch.setSound(null, null);
             ch.enableVibration(true);
             nm.createNotificationChannel(ch);
+            NotificationChannel actual = nm.getNotificationChannel(CHANNEL_NOTIFY);
+            if (actual == null || actual.getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
         }
         Notification n = new NotificationCompat.Builder(ctx, CHANNEL_NOTIFY)
                 .setSmallIcon(R.mipmap.ic_launcher)
@@ -271,6 +303,7 @@ public final class ScheduledTaskStore {
                 .build();
         try {
             nm.notify(("sched_" + task.optString("id")).hashCode(), n);
-        } catch (Throwable ignored) {}
+            return true;
+        } catch (Throwable ignored) { return false; }
     }
 }

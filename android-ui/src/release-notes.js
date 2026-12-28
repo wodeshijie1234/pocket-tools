@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.9.4';
+export const APP_VERSION = '5.9.5';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.9.5',
+    date: '2026-12-29',
+    title: '语音收音分段与防干扰重构 + 多行对话框发送修复 + 文件交付与选词优化',
+    items: ['执行期间隐藏底部语音条消除遮挡发送按钮与误触关闭问题；重构语音收音策略、分段器、外放防干扰与文件交付/分享链路，优化定时任务时间解析、对话长按选词追问与离线头像缓存。']
+  },
   {
     version: '5.9.4',
     date: '2026-12-28',

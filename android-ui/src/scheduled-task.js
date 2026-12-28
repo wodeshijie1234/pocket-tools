@@ -192,7 +192,11 @@ export function createScheduledTaskController({ showToast }) {
       const res = await ScheduledTask.list();
       state.tasks = (res?.tasks || []).filter(t => t.status !== 'cancelled')
         .sort((a, b) => a.triggerAt - b.triggerAt);
-    } catch { state.tasks = []; }
+    } catch { showToast('任务列表读取失败，请稍后重试', true); }
+  }
+
+  function signalChange() {
+    window.dispatchEvent(new window.Event('pocket-schedule-changed'));
   }
 
   function html(root) {
@@ -229,6 +233,8 @@ export function createScheduledTaskController({ showToast }) {
           <span class="sched-tag ${t.type}">${t.type==='notify'?'提醒':'执行'}</span>
           ${t.repeat==='daily'?'<span class="sched-tag daily">每天</span>':''}
           ${t.status==='done'?'<span class="sched-tag done">已执行</span>':''}
+          ${t.status==='failed'?'<span class="sched-tag">执行失败</span>':t.lastFailed?'<span class="sched-tag">上次失败</span>':''}
+          ${t.status==='executing'?'<span class="sched-tag">执行中</span>':''}
           <button type="button" class="sched-edit" data-edit="${esc(t.id)}">编辑</button>
           <button type="button" class="sched-del" data-del="${esc(t.id)}">删除</button>
         </header>
@@ -305,8 +311,8 @@ export function createScheduledTaskController({ showToast }) {
         const res = await ScheduledTask.schedule({ goal: finalGoal, type, triggerAt, repeat, source: 'manual' });
         if (!res?.ok) throw new Error(res?.error || '创建失败');
         state.formOpen = false;
-        await refresh();
-        render(root);
+        signalChange();
+        await render(root);
         const when = fmtTime(res.triggerAt);
         showToast(`已创建：${when} ${type==='notify'?'提醒':'执行'}`);
       } catch (err) {
@@ -315,10 +321,17 @@ export function createScheduledTaskController({ showToast }) {
     });
     for (const btn of root.querySelectorAll('[data-del]')) {
       btn.onclick = async () => {
-        try { await ScheduledTask.cancel({ id: btn.dataset.del }); } catch { /* ignore */ }
-        await refresh();
-        render(root);
-        showToast('已取消该任务');
+        btn.disabled = true;
+        try {
+          const res = await ScheduledTask.cancel({id:btn.dataset.del});
+          if (!res?.ok) throw new Error('任务已不存在或正在执行');
+          signalChange();
+          await render(root);
+          showToast('已删除该任务');
+        } catch (err) {
+          btn.disabled = false;
+          showToast(err?.message || '删除失败，请重试', true);
+        }
       };
     }
     for (const btn of root.querySelectorAll('[data-edit]')) {
@@ -344,12 +357,11 @@ export function createScheduledTaskController({ showToast }) {
         if (!goal) return showToast('目标不能为空', true);
         if (!triggerAt || triggerAt <= Date.now()) return showToast('触发时间必须晚于现在', true);
         try {
-          const res = await ScheduledTask.schedule({ goal, type, triggerAt, repeat, source: 'manual' });
-          if (res?.ok === false) throw new Error(res?.error || '保存失败');
-          try { await ScheduledTask.cancel({ id: btn.dataset.save }); } catch { /* ignore */ }
+          const res = await ScheduledTask.schedule({ goal, type, triggerAt, repeat, source: 'manual', replaceId: btn.dataset.save });
+          if (!res?.ok) throw new Error(res?.error || '保存失败');
           state.editing = null;
-          await refresh();
-          render(root);
+          signalChange();
+          await render(root);
           showToast('已保存修改');
         } catch (err) {
           showToast(err?.message || '保存失败', true);

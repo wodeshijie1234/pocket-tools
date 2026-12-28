@@ -24,79 +24,85 @@ const getWakeWordCfg = () => {
 };
 const setWakeWordCfg = async cfg => {
   const next = { enabled: Boolean(cfg?.enabled), phrase: String(cfg?.phrase || '').trim() || '小袋小袋' };
-  try { localStorage.setItem(WAKE_WORD_KEY, JSON.stringify(next)); } catch { /* ignore */ }
-  let res = null;
+  if (!window.Capacitor?.PluginHeaders?.some(p => p.name === 'PhoneAgent')) return null;
   try {
-    if (Array.isArray(window.Capacitor?.PluginHeaders) && window.Capacitor.PluginHeaders.some(p => p.name === 'PhoneAgent')) {
-      if (next.enabled) {
-        const st = await PhoneAgent.getStatus?.().catch?.(() => null);
-        if (st && !st.micGranted) {
-          await PhoneAgent.requestMicPermission?.().catch?.(() => null);
-        }
-      }
-      res = await PhoneAgent.setWakeWordConfig?.(next).catch?.(() => null);
+    if (next.enabled) {
+      const st = await PhoneAgent.getStatus();
+      if (!st.micGranted && !(await PhoneAgent.requestMicPermission())?.granted) return { micGranted: false };
     }
-  } catch { /* ignore */ }
-  return { ...next, micGranted: res?.micGranted !== false, listening: Boolean(res?.listening) };
+    const res = await PhoneAgent.setWakeWordConfig(next);
+    if (!res?.ok || (next.enabled && res.micGranted === false)) return null;
+    localStorage.setItem(WAKE_WORD_KEY, JSON.stringify(next));
+    return { ...next, micGranted: res.micGranted, listening: Boolean(res.listening) };
+  } catch { return null; }
 };
 
 const REPO_SLUG = 'cc-catch-org/pocket-tools';
-const FALLBACK_CONTRIBUTORS = [
-  { login: 'cc-pocket', contributions: 0, avatar_url: 'https://github.com/cc-pocket.png?size=80', html_url: 'https://github.com/cc-pocket' },
-  { login: 'wodeshijie1234', contributions: 0, avatar_url: 'https://github.com/wodeshijie1234.png?size=80', html_url: 'https://github.com/wodeshijie1234' }
-];
-let cachedContributors = null;
-let cachedContributorsAt = 0;
+const bundledLogins = ['cc-pocket','wodeshijie1234'];
+const contributorKey = 'pocket.contributors.profiles.v1';
+let syncingContributors;
+const validLogins = list => Array.isArray(list) && list.length && list.length<=12 &&
+  list.every(login=>typeof login==='string' && /^[a-z0-9-]{1,39}$/i.test(login));
+function readContributors() {
+  try {
+    const data = JSON.parse(localStorage.getItem(contributorKey));
+    if (validLogins(data?.logins) && Number.isFinite(data.at) && data.at<=Date.now()) return data;
+  } catch { /* Use bundled profiles when storage is unavailable. */ }
+  return {logins:bundledLogins,at:0};
+}
+let contributors = readContributors();
 
 function escAttr(v) {
   return String(v ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function renderContributorRows(list) {
-  const items = Array.isArray(list) && list.length ? list : FALLBACK_CONTRIBUTORS;
-  return items.map(c => {
-    const login = escAttr(c.login || '');
-    const url = escAttr(c.html_url || `https://github.com/${c.login || ''}`);
-    const avatar = escAttr(c.avatar_url || `https://github.com/${c.login || ''}.png?size=80`);
-    const commits = Number(c.contributions || 0);
-    const meta = commits > 0 ? `${commits} commits` : 'Contributor';
-    return `<a class="sys-item sys-contrib-item" href="${url}" target="_blank" rel="noopener noreferrer">` +
-      `<img class="sys-contrib-avatar" src="${avatar}" alt="" loading="lazy" />` +
-      `<span class="sys-label"><strong>${login}</strong><small>${meta}</small></span>` +
-      `<span class="sys-value">GitHub</span>${icon(ChevronRight)}</a>`;
-  }).join('');
+function renderContributorRows(box) {
+  box.innerHTML = contributors.logins.map(login=>
+    `<a class="sys-item sys-contrib-item" href="https://github.com/${login}" target="_blank" rel="noopener noreferrer">
+      <span class="sys-contrib-avatar" aria-hidden="true">${login[0].toUpperCase()}<img alt=""></span>
+      <span class="sys-label"><strong>${login}</strong></span>
+      <span class="sys-value">GitHub</span>${icon(ChevronRight)}</a>`).join('');
+  box.querySelectorAll('img').forEach((img,i)=>{
+    const login=contributors.logins[i];
+    img.onerror=()=>img.remove();
+    img.src=bundledLogins.includes(login) ? '/contributors/'+login+'.webp' : 'https://github.com/'+login+'.png?size=96';
+  });
+}
+
+async function syncContributors() {
+  const res=await probeHttp({
+    url:`https://api.github.com/repos/${REPO_SLUG}/contributors?per_page=12`,
+    headers:{Accept:'application/vnd.github+json','User-Agent':'PocketTools/'+APP_VERSION},timeoutMs:8000
+  });
+  if (!res?.ok) return;
+  const logins=JSON.parse(res.body).map(user=>user.login);
+  if (!validLogins(logins)) return;
+  contributors={at:Date.now(),logins};
+  try {localStorage.setItem(contributorKey,JSON.stringify(contributors));} catch { /* in-memory only */ }
 }
 
 async function loadRepoContributors(pane) {
-  const box = pane.querySelector('#about-contributors');
-  if (!box) return;
-  const now = Date.now();
-  if (cachedContributors && now - cachedContributorsAt < 300000) {
-    box.innerHTML = renderContributorRows(cachedContributors);
-    return;
-  }
-  try {
-    const res = await probeHttp({
-      url: `https://api.github.com/repos/${REPO_SLUG}/contributors?per_page=12`,
-      method: 'GET',
-      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'PocketTools/' + APP_VERSION },
-      timeoutMs: 10000
-    });
-    if (!pane.isConnected) return;
-    if (res?.ok && res.body) {
-      const arr = JSON.parse(res.body);
-      if (Array.isArray(arr) && arr.length) {
-        cachedContributors = arr.map(x => ({
-          login: x.login,
-          contributions: x.contributions,
-          avatar_url: x.avatar_url,
-          html_url: x.html_url
-        }));
-        cachedContributorsAt = Date.now();
-        box.innerHTML = renderContributorRows(cachedContributors);
-      }
-    }
-  } catch { /* keep fallback list */ }
+  const box=pane.querySelector('#about-contributors');
+  renderContributorRows(box);
+  if (Date.now()-contributors.at < 300000) return;
+  syncingContributors ??= syncContributors().catch(()=>{}).finally(()=>{syncingContributors=null;});
+  await syncingContributors;
+  if (box.isConnected && contributors.at) renderContributorRows(box);
+}
+
+const voiceKey='pocket.voice.sensitivity.v1';
+const voiceLevels=['灵敏','均衡','强抗干扰'];
+const nativeVoice=()=>window.Capacitor?.PluginHeaders?.some(p=>p.name==='PhoneAgent');
+let voiceLevel=1,voiceRevision=0;
+try {
+  const saved=localStorage.getItem(voiceKey);
+  if (/^[012]$/.test(saved)) voiceLevel=Number(saved);
+} catch { /* default */ }
+function displayVoiceLevel(pane,level) {
+  if (!Number.isInteger(level) || !voiceLevels[level]) return;
+  voiceLevel=level;
+  try {localStorage.setItem(voiceKey,String(level));} catch { /* native preferences still apply */ }
+  for(const b of pane.querySelectorAll('[data-voice-level]')) b.setAttribute('aria-pressed',String(Number(b.dataset.voiceLevel)===level));
 }
 
 export const settingsTitles={settings:'设置',auth:'系统与授权管理',appearance:'外观与显示',notices:'通知管理',background:'后台与巡检',
@@ -132,8 +138,12 @@ const home=(p,alerts)=>{
       </div>
     </section>`,
     section('语音与唤醒',
-      toggle('wakeWord','语音唤醒词模式',wake.enabled,`开启后常驻后台待命，随时喊「${wake.phrase}」直接唤醒（不用点语音球）`)+
-      row('自定义唤醒词',wake.phrase,'wake-phrase','支持逗号分隔多个唤醒词，喊醒后永久持续对话，说「退下」回静默待命')),
+      toggle('wakeWord','语音唤醒词模式',wake.enabled,`在线识别唤醒词，外放时暂停识别。安静后喊「${escAttr(wake.phrase)}」唤醒`)+
+      row('自定义唤醒词',escAttr(wake.phrase),'wake-phrase','支持逗号分隔多个唤醒词，喊醒后持续对话，说「退下」回静默待命')+
+      `<div class="sys-option"><strong>语音灵敏度</strong>
+      <div class="sys-pick" role="group" aria-label="语音灵敏度">${voiceLevels.map((name,i)=>
+        `<button type="button" data-voice-level="${i}" aria-pressed="${i===voiceLevel}">${name}</button>`).join('')}</div></div>`,
+      '安静时选灵敏，日常选均衡。所有档位都隔离外放声音。播放时点波形或悬浮条的「语音」，等显示正在聆听后再说。'),
     section('系统与外观',
       categories('auth',ShieldCheck,'teal','全部权限授权、防杀自启动、版本更新与系统偏好')+
       categories('appearance',Palette,'violet',`${choices.theme[p.theme]}配色 · ${choices.mode[p.mode]} · ${choices.font[p.font]}字号`)+
@@ -167,7 +177,7 @@ function authPage(st, p) {
       <div class="auth-hero-top">
         <div>
           <strong>${!loaded ? '正在检测全部权限…' : (allReady ? '全部 5 项权限已就绪' : `已开启 ${readyCount} / ${items.length} 项权限`)}</strong>
-          <small>${allReady ? '当前已解锁满血体验，所有功能均可正常使用。' : `当前机型：${escAttr(s.brandLabel || 'Android')} · 逐项点开下方「去开启」即可完成授权。`}</small>
+          <small>${allReady ? '已完成所需授权。' : '点「去开启」可逐项设置权限。'}</small>
         </div>
         <button type="button" class="auth-refresh-btn" data-sys="auth-refresh">${icon(RefreshCw)}<span>刷新</span></button>
       </div>
@@ -179,7 +189,7 @@ function authPage(st, p) {
       ).join('')
     ),
     section('后台保活与系统入口',
-      row('自启动管理', '前往开启', 'startup', '小米 / 荣耀 / OPPO / vivo 建议打开自启动，避免重启或久放后唤醒失效') +
+      row('自启动管理', '前往开启', 'startup', '建议打开自启动，避免重启或久放后唤醒失效') +
       row('应用信息详情页', '打开', 'permissions', '若某项系统设置被拦截，可在此页面手动逐项授权') +
       categories('background', BatteryCharging, 'teal', '后台巡检调度状态与重新检测')
     ),
@@ -251,11 +261,10 @@ function about() {
       row('检查更新','在线检测新版','ota-check')+
       row('更新日志','查看新功能','changelog'),
       '发现新版本时将自动校验安装包完整性并安全覆盖升级，保留所有数据。')+
-    section('Contributions',`<div id="about-contributors">${renderContributorRows(cachedContributors || FALLBACK_CONTRIBUTORS)}</div>`,
-      `开源仓库：github.com/${REPO_SLUG} · 实时同步 GitHub 贡献者列表`)+
+    section('Contributions','<div id="about-contributors"></div>')+
     section('使用说明',[
       ['AI 对话与工具链','进入「首页 → 对话」即可全能对话；底部「🔧」开关一键切换全能模式（自动联网、去水印、影院搜片、生图、倒计时、控手机与生成 Excel / Word 文档）或纯聊天模式。'],
-      ['语音控机与助手','点底部居中语音球即可直接说话连续控机；开启「语音唤醒词模式」后支持常驻后台待命，随时喊自定义唤醒词即可唤醒执行。'],
+      ['语音控机与助手','点语音球，看到「正在聆听」后说出指令，每次最长 30 秒。外放时会暂停识别，点波形或「语音」可尝试暂停播放。开启唤醒后，待命时检测到的人声片段会送到在线识别服务核对唤醒词。'],
       ['影院与创作工具','「工具」页内置口袋影院（无广播放、弹幕、AI 找片）、全网去水印、离线中文图片识字、文档扫描转换、AI 表情包与动图工坊。'],
       ['监控与后台保活','「监控」页支持模型首字耗时与站点巡检；如需防系统杀后台或保活无障碍，请在「后台与权限」中放行电池优化与自启动。'],
       ['隐私与数据备份','聊天记录、密钥与作品均保存在本机；进入「存储与备份」可一键清理缓存或导出加密备份文件。']
@@ -308,6 +317,12 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
     const active=()=>pane.isConnected;
     const redraw=()=>{if(active())render(root,name,true);};
     const fail=e=>showToast(e?.message || '未能完成操作，请重试',true);
+    if(name==='settings' && nativeVoice()) {
+      const revision=voiceRevision;
+      PhoneAgent.getWakeWordConfig().then(cfg=>{
+        if(active() && revision===voiceRevision) displayVoiceLevel(pane,cfg?.antiInterferenceLevel);
+      }).catch(()=>{});
+    }
     if(name==='about') {
       void loadRepoContributors(pane);
     }
@@ -370,6 +385,16 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
       const {sys:action,switch:key,prefChoice,value,qTool}=button.dataset;
       button.disabled=true;
       try{
+        if(button.dataset.voiceLevel!==undefined) {
+          const level=Number(button.dataset.voiceLevel);
+          const revision=++voiceRevision;
+          if(nativeVoice()) {
+            const result=await PhoneAgent.setAntiInterferenceLevel({level});
+            if(!result?.ok || result.level!==level) throw new Error('语音灵敏度保存失败');
+          }
+          if(voiceRevision===revision) displayVoiceLevel(pane,level);
+          return;
+        }
         if(prefChoice) {
           setPref(prefChoice,value);redraw();return;
         }
@@ -380,8 +405,9 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
           } else if(key==='wakeWord') {
             const cur = getWakeWordCfg();
             const saved = await setWakeWordCfg({ enabled: enable, phrase: cur.phrase });
+            if (!saved) return showToast('唤醒设置未生效，请重试',true);
             showToast(enable
-              ? (saved.micGranted === false ? '请授予麦克风权限后再开启唤醒词' : `常驻语音唤醒已启动：随时喊「${saved.phrase}」即可唤醒`)
+              ? (saved.micGranted === false ? '请授予麦克风权限后再开启唤醒词' : !saved.listening ? '唤醒设置已保存' : `常驻语音唤醒已启动，喊「${saved.phrase}」即可唤醒`)
               : '已关闭常驻语音唤醒');
           } else if(['ai','http'].includes(key)) {
             if(!net.setAlert(key,enable))return;
@@ -438,7 +464,8 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
               const val = dlg.querySelector('#wake-phrase-input').value.trim();
               if (!val) return showToast('请输入至少一个唤醒词', true);
               const saved = await setWakeWordCfg({ enabled: true, phrase: val });
-              showToast(saved.micGranted === false ? `唤醒词已保存为「${saved.phrase}」，请授予麦克风权限` : `常驻唤醒已启动：随时喊「${saved.phrase}」即可唤醒`);
+              if (!saved || saved.micGranted === false) return showToast(saved ? '请先授予麦克风权限' : '唤醒设置未生效，请重试', true);
+              showToast(`已保存唤醒词「${saved.phrase}」`);
               dlg.close();
               redraw();
             };

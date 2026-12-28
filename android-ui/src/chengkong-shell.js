@@ -46,7 +46,10 @@ export function createChengkongShell({navigate,showToast,getSummaries,getLifeSum
   let aiHotFetching=false;
   let activeToolsFilter='全部';
 
+  let scheduleRevision=0;
+  window.addEventListener('pocket-schedule-changed', refreshSchedCard);
   async function refreshSchedCard(){
+    const request=++scheduleRevision;
     const card=document.querySelector('#home-sched-card');
     const cntEl=document.querySelector('#home-sched-count');
     if(!card) return;
@@ -57,32 +60,35 @@ export function createChengkongShell({navigate,showToast,getSummaries,getLifeSum
         const r=await ScheduledTask.list();
         if(Array.isArray(r?.tasks)) list=r.tasks.filter(t=>t && t.status!=='cancelled');
       }
-    } catch { /* fallback empty */ }
+    } catch { return; }
+    if (request!==scheduleRevision) return;
     if(cntEl) cntEl.textContent=list.length ? `全部 ${list.length} 个` : '新建';
     if(!list.length){
       card.innerHTML=`<button type="button" class="sd-next is-empty" data-q-tool="schedtask"><span class="sd-l"><small>定时任务</small><b>--:--</b></span><span class="sd-r"><strong>暂无待执行任务</strong><span>点击新建定时控机或提醒，清后台也能触发</span></span><span class="tg">新建</span></button>`;
       bind(card);
       return;
     }
-    const pending=list.filter(x=>x.status!=='done').sort((a,b)=>(a.triggerAt||0)-(b.triggerAt||0));
-    const done=list.filter(x=>x.status==='done').sort((a,b)=>(b.triggerAt||0)-(a.triggerAt||0));
+    const pending=list.filter(x=>['pending','executing'].includes(x.status)).sort((a,b)=>(a.triggerAt||0)-(b.triggerAt||0));
+    const done=list.filter(x=>['done','failed'].includes(x.status)).sort((a,b)=>(b.triggerAt||0)-(a.triggerAt||0));
     const first=pending[0] || done[0];
+    if(!first) return;
+    const statusText=t=>({done:'已执行',failed:'执行失败',executing:'执行中'})[t.status] || (t.lastFailed?'上次失败':'');
+    const badge=(t,tp)=> t.status==='done' ? `<span class="tg-done">${icon(Check)}已执行</span>`
+      : `<span class="tg">${statusText(t)||tp}</span>`;
     const rest=[...pending.slice(pending[0]?1:0), ...done.slice(pending[0]?0:1)].slice(0,2);
     const firstType=first.type==='notify'?'提醒':'执行';
-    const firstSub=first.status==='done'
-      ? `${repeatLabel(first.repeat)} · ${firstType} · 已执行`
-      : `${repeatLabel(first.repeat)} · ${firstType} · ${relCountdown(first.triggerAt)}`;
+    const firstSub=`${repeatLabel(first.repeat)} · ${firstType} · ${first.status==='pending'?relCountdown(first.triggerAt):statusText(first)}`;
     const nextHtml=`<button type="button" class="sd-next" data-q-tool="schedtask">
-      <span class="sd-l"><small>${first.status==='done'?'最近':'下一条'}</small><b>${clock(first.triggerAt||Date.now())}</b></span>
+      <span class="sd-l"><small>${['done','failed'].includes(first.status)?'最近':first.status==='executing'?'当前':'下一条'}</small><b>${clock(first.triggerAt||Date.now())}</b></span>
       <span class="sd-r"><strong>${esc(first.goal||'定时任务')}</strong><span>${esc(firstSub)}</span></span>
-      ${first.status==='done'?`<span class="tg-done">${icon(Check)}已执行</span>`:`<span class="tg">${firstType}</span>`}
+      ${badge(first,firstType)}
     </button>`;
     const rowsHtml=rest.map(r=>{
       const tp=r.type==='notify'?'提醒':'执行';
       return `<button type="button" class="sd-row" data-q-tool="schedtask">
         <span class="tm">${clock(r.triggerAt||Date.now())}</span>
         <span class="sc"><strong>${esc(r.goal||'定时任务')}</strong><small>${repeatLabel(r.repeat)} · ${tp}</small></span>
-        ${r.status==='done'?`<span class="tg-done">${icon(Check)}已执行</span>`:`<span class="tg">${tp}</span>`}
+        ${badge(r,tp)}
       </button>`;
     }).join('');
     card.innerHTML=nextHtml+rowsHtml;

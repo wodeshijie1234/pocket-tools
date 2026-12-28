@@ -4,9 +4,6 @@ import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.media.AudioAttributes;
-import android.media.AudioDeviceInfo;
-import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
@@ -34,7 +31,6 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
-import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -62,31 +58,167 @@ public class PhoneAgentPlugin extends Plugin {
     private volatile boolean speechActiveNow = false;
     private volatile long lastAudioSignalMs = 0L;
     private volatile long lastResumeReviveMs = 0L;
-    private volatile AudioRecord activeAudioRecord = null;
-    private static volatile boolean deviceMutesVoiceComm = false;
-    private volatile int antiInterferenceLevel = 2; // 始终锁定极强防干扰（关闭AGC + 严格近场门限 + 语义拦截旁人）
+    private final java.util.concurrent.atomic.AtomicReference<AudioRecord> activeAudioRecord =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    private volatile int antiInterferenceLevel = 1;
     private final AtomicInteger consecutiveZeroBreaks = new AtomicInteger(0);
-    private Thread audioThread;
+    private volatile Thread audioThread;
     private NativePhoneAgentRunner nativeRunner;
 
     // Static bridges for the status-bar chip: notification action buttons and the
     // pill's hide button reach the runner without going through the WebView bridge.
     private static volatile NativePhoneAgentRunner sRunner = null;
+    private volatile String activeGoalId = "";
 
     public static void dispatchNotificationConfirm(boolean allowed) {
         NativePhoneAgentRunner r = sRunner;
         if (r != null) r.resolveConfirm(allowed);
     }
 
+    public static boolean isInteractiveTaskRunning() {
+        NativePhoneAgentRunner r = sRunner;
+        return r != null && (r.isBusy() || r.isActivelyListening());
+    }
+
+    public static boolean waitingForWake() {
+        NativePhoneAgentRunner r = sRunner;
+        return r != null && r.isWaitingForWakeWord();
+    }
+
     public static void dispatchQuiet(boolean quiet) {
         NativePhoneAgentRunner r = sRunner;
-        if (r != null) r.setQuietMode(quiet);
+        if (r == null || ScheduledTaskExecutor.isRunning()) return;
+        if (!quiet && r.isWaitingForWakeWord()) {
+            IO.execute(() -> {
+                synchronized (r) {
+                    if (r == sRunner && r.isWaitingForWakeWord() && !ScheduledTaskExecutor.isRunning())
+                        r.continueSession(true);
+                }
+            });
+        } else r.setQuietMode(quiet);
+    }
+
+    private final java.util.concurrent.ConcurrentMap<String, java.util.concurrent.CompletableFuture<Boolean>> chatRequests =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static final class ImageJob {
+        final java.util.concurrent.CompletableFuture<Boolean> result = new java.util.concurrent.CompletableFuture<>();
+        final AtomicBoolean claimed = new AtomicBoolean();
+        final java.util.function.BooleanSupplier active;
+        final boolean share;
+        final AtomicBoolean finishing = new AtomicBoolean();
+        ImageJob(java.util.function.BooleanSupplier active, boolean share) {
+            this.active = active;
+            this.share = share;
+        }
+    }
+    private final java.util.concurrent.ConcurrentMap<String,ImageJob> images = new java.util.concurrent.ConcurrentHashMap<>();
+
+    @PluginMethod
+    public void voiceImageReceipt(PluginCall call) {
+        ImageJob image = images.get(call.getString("id",""));
+        JSObject answer = new JSObject();
+        boolean active = image != null && image.active.getAsBoolean() && !image.result.isDone();
+        if (active && image.share && image.claimed.get() && call.getBoolean("ok",false) && !call.getBoolean("claim",false)) {
+            if (!image.finishing.compareAndSet(false, true)) {
+                answer.put("accepted", false);
+                call.resolve(answer);
+                return;
+            }
+            IO.execute(() -> {
+                boolean started = false;
+                try {
+                    if (image.active.getAsBoolean() && !image.result.isDone()) {
+                        started = SimpleDocWriter.shareGeneratedImage(getContext(), call.getString("image", ""),
+                                () -> image.active.getAsBoolean() && !image.result.isDone());
+                    }
+                } catch (Exception ignored) { /* keep the image card available even when sharing fails */ }
+                answer.put("chooserStarted", started);
+                answer.put("accepted", image.active.getAsBoolean() && image.result.complete(true));
+                call.resolve(answer);
+            });
+            return;
+        }
+        boolean accepted = active && (call.getBoolean("claim",false)
+                ? image.claimed.compareAndSet(false,true)
+                : image.claimed.get() && image.result.complete(call.getBoolean("ok",false)));
+        answer.put("accepted",accepted);
+        call.resolve(answer);
+    }
+
+    private void cancelPendingTools() {
+        for (ImageJob job: images.values()) if (!job.active.getAsBoolean()) job.result.complete(false);
+        for (java.util.concurrent.CompletableFuture<Boolean> pending : chatRequests.values()) pending.complete(false);
+    }
+
+    @PluginMethod
+    public void confirmChatSubmit(PluginCall call) {
+        java.util.concurrent.CompletableFuture<Boolean> receipt = chatRequests.get(call.getString("id", ""));
+        if (receipt != null) receipt.complete(call.getBoolean("accepted", false));
+        call.resolve();
     }
 
     @Override
     public void load() {
         super.load();
-        nativeRunner = new NativePhoneAgentRunner(getContext(), new NativePhoneAgentRunner.Listener() {            @Override
+        antiInterferenceLevel = AgentRules.VoiceGate.forLevel(getContext()
+                .getSharedPreferences("pocket_voice_prefs", Context.MODE_PRIVATE)
+                .getInt("anti_interference_level", 1)).ordinal();
+        nativeRunner = new NativePhoneAgentRunner(getContext(), new NativePhoneAgentRunner.Listener() {
+            @Override
+            public boolean onChatSubmit(String text) {
+                String id = java.util.UUID.randomUUID().toString();
+                java.util.concurrent.CompletableFuture<Boolean> receipt = new java.util.concurrent.CompletableFuture<>();
+                chatRequests.put(id, receipt);
+                try {
+                    JSObject evt = new JSObject();
+                    evt.put("id", id);
+                    evt.put("text", text);
+                    evt.put("expires", System.currentTimeMillis() + 4000L);
+                    notifyListeners("agentChatSubmit", evt);
+                    return receipt.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                    return false;
+                } finally {
+                    chatRequests.remove(id);
+                }
+            }
+
+            @Override
+            public boolean onVoiceImage(String prompt, java.util.function.BooleanSupplier active) {
+                if (!active.getAsBoolean()) return false;
+                String id = java.util.UUID.randomUUID().toString();
+                String drawing = AgentRules.imageSharePrompt(prompt);
+                ImageJob image = new ImageJob(active, !drawing.isEmpty());
+                images.put(id, image);
+                JSObject event = new JSObject();
+                event.put("id", id);
+                event.put("prompt", image.share ? drawing : prompt);
+                event.put("request", prompt);
+                event.put("share", image.share);
+                try {
+                    if (!active.getAsBoolean()) return false;
+                    notifyListeners("voiceImageRequest", event);
+                    for (int i=0; i<290 && active.getAsBoolean(); i++) {
+                        try { return image.result.get(1, java.util.concurrent.TimeUnit.SECONDS); }
+                        catch (java.util.concurrent.TimeoutException timeout) {
+                            if (i>=4 && !image.claimed.get()) return false;
+                        }
+                    }
+                    return false;
+                } catch (Exception cancelled) { return false; }
+                finally {
+                    images.remove(id);
+                    image.result.complete(false);
+                    if (!Boolean.TRUE.equals(image.result.getNow(false))) {
+                        JSObject cancel = new JSObject();
+                        cancel.put("id",id);
+                        notifyListeners("voiceImageCancelled",cancel);
+                    }
+                }
+            }
+
+            @Override
             public void onStatus(String caption, String state) {
                 JSObject evt = new JSObject();
                 evt.put("caption", caption);
@@ -102,28 +234,27 @@ public class PhoneAgentPlugin extends Plugin {
             }
 
             @Override
-            public void onRequestListen() {
+            public void onRequestListen(boolean manual) {
                 if (!hasMicPermission()) return;
                 final int reqId = listenReqSeq.incrementAndGet();
                 IO.execute(() -> {
                     long[] delays = { 450L, 650L, 900L, 1200L, 1500L, 1800L, 2200L, 2500L };
                     for (int attempt = 0; attempt < delays.length; attempt++) {
                         if (listenReqSeq.get() != reqId) return;
-                        if (nativeRunner == null || !nativeRunner.isSessionActive() || nativeRunner.isBusy()) return;
-                        String err = startAudioCaptureInternal(false);
+                        if (nativeRunner == null || !nativeRunner.shouldListenOnResume()) return;
+                        String err = startAudioCaptureInternal(false, reqId, manual, 0);
                         if (err == null) return;
                         try { Thread.sleep(delays[attempt]); } catch (InterruptedException ignored) {}
                     }
                     // Mic is still held by another app (e.g. phone call / WeChat voice note): tell the user honestly
                     // and keep probing gently every 3.5s until the mic frees up or session stops!
-                    if (listenReqSeq.get() == reqId && nativeRunner != null && nativeRunner.isSessionActive() && !nativeRunner.isBusy()) {
+                    if (listenReqSeq.get() == reqId && nativeRunner != null && nativeRunner.shouldListenOnResume()) {
                         nativeRunner.notifyMicOccupied();
-                        while (listenReqSeq.get() == reqId && nativeRunner != null && nativeRunner.isSessionActive() && !nativeRunner.isBusy()) {
+                        while (listenReqSeq.get() == reqId && nativeRunner != null && nativeRunner.shouldListenOnResume()) {
                             try { Thread.sleep(3500L); } catch (InterruptedException ignored) { break; }
-                            if (listenReqSeq.get() != reqId || nativeRunner == null || !nativeRunner.isSessionActive() || nativeRunner.isBusy()) return;
-                            String err = startAudioCaptureInternal(false);
+                            if (listenReqSeq.get() != reqId || nativeRunner == null || !nativeRunner.shouldListenOnResume()) return;
+                            String err = startAudioCaptureInternal(false, reqId, manual, 0);
                             if (err == null) {
-                                nativeRunner.notifyMicRestored();
                                 return;
                             }
                         }
@@ -133,12 +264,14 @@ public class PhoneAgentPlugin extends Plugin {
 
             @Override
             public void onStopListen() {
+                cancelPendingTools();
                 listenReqSeq.incrementAndGet();
                 stopAudioCaptureInternal(true);
             }
 
             @Override
             public void onSessionEnded(String reason) {
+                for (java.util.concurrent.CompletableFuture<Boolean> pending : chatRequests.values()) pending.complete(false);
                 stopAudioCaptureInternal(true);
                 JSObject evt = new JSObject();
                 evt.put("reason", reason);
@@ -146,7 +279,7 @@ public class PhoneAgentPlugin extends Plugin {
             }
         });
         sRunner = nativeRunner;
-        nativeRunner.setVoiceTurnListener((goal, summary, ok, traces) -> {
+        nativeRunner.setVoiceTurnListener((goal, summary, ok, traces, elapsedMs) -> {
             JSObject evt = new JSObject();
             evt.put("goal", goal);
             evt.put("summary", summary);
@@ -155,25 +288,26 @@ public class PhoneAgentPlugin extends Plugin {
             if (traces != null) {
                 for (String t : traces) arr.put(t);
             }
+            evt.put("procMs", elapsedMs);
+            evt.put("ts", System.currentTimeMillis());
             evt.put("process", arr);
             notifyListeners("voiceTaskDone", evt);
         });
         PhoneAgentAccessibilityService.setOnQuietCallback(quiet -> dispatchQuiet(quiet));
         PhoneAgentAccessibilityService.setOnResumeListenCallback(resumeVoice -> IO.execute(() -> {
+            if (resumeVoice && !hasMicPermission()) {
+                PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+                if (svc != null) svc.showOverlay("请先授予麦克风权限", "也可返回应用打字", "ask");
+                return;
+            }
             if (nativeRunner != null) nativeRunner.continueSession(resumeVoice);
         }));
         PhoneAgentAccessibilityService.setOnStopCallback(() -> {
             IO.execute(() -> {
+                if (ScheduledTaskExecutor.stopRunning()) return;
                 stopAudioCaptureInternal(true);
                 if (nativeRunner != null && nativeRunner.isSessionActive()) {
-                    boolean keepWake = nativeRunner.isWakeWordEnabled() && hasMicPermission();
-                    nativeRunner.stopSession("overlay_stop");
-                    if (keepWake) {
-                        try { Thread.sleep(280L); } catch (InterruptedException ignored) {}
-                        if (nativeRunner != null && nativeRunner.isWakeWordEnabled() && !nativeRunner.isSessionActive()) {
-                            nativeRunner.startWakeStandby();
-                        }
-                    }
+                    nativeRunner.closeAndRestoreWake("overlay_stop");
                 } else {
                     PhoneAgentAccessibilityService.setSessionActive(false);
                     VoiceAgentForegroundService.stop(getContext());
@@ -185,6 +319,7 @@ public class PhoneAgentPlugin extends Plugin {
         });
         PhoneAgentAccessibilityService.setOnInterruptCallback(() -> {
             IO.execute(() -> {
+                if (ScheduledTaskExecutor.stopRunning()) return;
                 if (nativeRunner != null && nativeRunner.isSessionActive()) {
                     nativeRunner.interruptCurrentTask(true);
                 } else {
@@ -195,7 +330,7 @@ public class PhoneAgentPlugin extends Plugin {
             });
         });
         PhoneAgentAccessibilityService.setOnFinishSpeakCallback(() -> {
-            IO.execute(() -> stopAudioCaptureInternal(false));
+            finishCurrentSpeech();
         });
         PhoneAgentAccessibilityService.setOnConfirmCallback(allowed -> {
             if (nativeRunner != null && nativeRunner.isSessionActive()) {
@@ -232,11 +367,21 @@ public class PhoneAgentPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        for (java.util.concurrent.CompletableFuture<Boolean> pending : chatRequests.values()) pending.complete(false);
         listenReqSeq.incrementAndGet();
         stopAudioCaptureInternal(true);
         destroyRecognizerLocked();
         if (nativeRunner != null && nativeRunner.isSessionActive()) {
             nativeRunner.stopSession("user_close");
+        }
+        if (sRunner == nativeRunner) {
+            sRunner = null;
+            PhoneAgentAccessibilityService.setOnQuietCallback(null);
+            PhoneAgentAccessibilityService.setOnResumeListenCallback(null);
+            PhoneAgentAccessibilityService.setOnStopCallback(null);
+            PhoneAgentAccessibilityService.setOnInterruptCallback(null);
+            PhoneAgentAccessibilityService.setOnFinishSpeakCallback(null);
+            PhoneAgentAccessibilityService.setOnConfirmCallback(null);
         }
         super.handleOnDestroy();
     }
@@ -325,6 +470,23 @@ public class PhoneAgentPlugin extends Plugin {
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    @PluginMethod
+    public void getLookupRoute(PluginCall call) {
+        IO.execute(() -> {
+            String request = call.getString("request", "");
+            String[] apps = AgentRules.lookupApps(request);
+            boolean available = PhoneAgentAccessibilityService.isRunning()
+                    && !PhoneAgentAccessibilityService.lookupPackages(getContext(), apps).isEmpty();
+            JSObject result = new JSObject();
+            String tool = AgentRules.lookupTool(apps, available);
+            if (tool.isEmpty() && call.getBoolean("fallback", false) && AgentRules.publicSearch(request)) {
+                tool = "web_search";
+            }
+            result.put("tool", tool);
+            call.resolve(result);
+        });
     }
 
     @PluginMethod
@@ -626,14 +788,24 @@ public class PhoneAgentPlugin extends Plugin {
 
     @PluginMethod
     public void startNativeSession(PluginCall call) {
+        if (ScheduledTaskExecutor.isRunning() || (nativeRunner != null && nativeRunner.isRunningTask())) {
+            call.reject("手机助手正在执行，请等当前任务结束");
+            return;
+        }
         if (!hasMicPermission()) {
             call.reject("请先授予麦克风权限");
             return;
         }
         boolean standby = Boolean.TRUE.equals(call.getBoolean("standby", false));
         if (nativeRunner != null) {
-            if (standby) nativeRunner.startWakeStandby();
-            else nativeRunner.startSession();
+            synchronized (nativeRunner) {
+                if (nativeRunner.isRunningTask() || (standby && (nativeRunner.isSessionActive() || !nativeRunner.isWakeWordEnabled()))) {
+                    call.reject("当前不能切换到语音模式");
+                    return;
+                }
+                if (standby) nativeRunner.startWakeStandby();
+                else nativeRunner.startSession();
+            }
         }
         JSObject ret = new JSObject();
         ret.put("ok", true);
@@ -648,14 +820,7 @@ public class PhoneAgentPlugin extends Plugin {
             call.reject("请先授予麦克风权限");
             return;
         }
-        if (nativeRunner == null || !nativeRunner.isSessionActive()) {
-            if (nativeRunner != null) {
-                nativeRunner.startSession();
-                ret.put("state", "listening");
-                ret.put("restarted", true);
-                call.resolve(ret);
-                return;
-            }
+        if (nativeRunner == null || !nativeRunner.isSessionActive() || nativeRunner.isWaitingForWakeWord()) {
             ret.put("state", "idle");
             ret.put("restarted", false);
             call.resolve(ret);
@@ -669,7 +834,7 @@ public class PhoneAgentPlugin extends Plugin {
         }
         if (speechActiveNow) {
             if (force) {
-                IO.execute(() -> stopAudioCaptureInternal(false));
+                finishCurrentSpeech();
                 ret.put("state", "processing");
             } else {
                 ret.put("state", "speaking");
@@ -693,7 +858,7 @@ public class PhoneAgentPlugin extends Plugin {
             lastResumeReviveMs = now;
             final String reason = force ? "manual" : (!alive ? "mic_dead" : "mic_muted");
             IO.execute(() -> {
-                if (nativeRunner != null && nativeRunner.isSessionActive() && !nativeRunner.isBusy() && !speechActiveNow) {
+                if (nativeRunner != null && nativeRunner.shouldListenOnResume() && !speechActiveNow) {
                     nativeRunner.resumeListeningOnForeground(reason);
                 }
             });
@@ -708,10 +873,21 @@ public class PhoneAgentPlugin extends Plugin {
 
     @PluginMethod
     public void stopNativeSession(PluginCall call) {
-        stopAudioCaptureInternal(true);
-        if (nativeRunner != null) {
-            nativeRunner.stopSession("user_close");
+        String id = call.getString("requestId", "");
+        if (!id.isEmpty() && !id.equals(activeGoalId)) {
+            call.resolve();
+            return;
         }
+        if (nativeRunner != null) {
+            synchronized (nativeRunner) {
+                if (!id.equals(activeGoalId)) {
+                    call.resolve();
+                    return;
+                }
+                if (call.getBoolean("restoreWake", false) && hasMicPermission()) nativeRunner.closeAndRestoreWake("user_close");
+                else nativeRunner.stopSession("user_close");
+            }
+        } else stopAudioCaptureInternal(true);
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
@@ -769,52 +945,62 @@ public class PhoneAgentPlugin extends Plugin {
             call.resolve(ret);
             return;
         }
-        // "oneshot" (chat entry): run a single goal, fire goalResult, auto teardown.
-        // default (skydive keyboard): legacy behavior — keep the voice session alive after the goal.
-        boolean oneshot = "oneshot".equals(call.getString("mode", ""));
-        if (oneshot) {
-            // Only reject when an action loop is genuinely mid-flight. A live voice session
-            // (sessionActive) or ongoing STT (transcribing) must NOT block a chat goal:
-            // runGoalInternal takes over the mic/session by itself.
-            if (nativeRunner.isRunningTask()) {
-                JSObject ret = new JSObject();
-                ret.put("ok", false);
-                ret.put("reason", "busy");
-                call.resolve(ret);
+        synchronized (nativeRunner) {
+            // "oneshot" (chat entry): run a single goal, fire goalResult, auto teardown.
+            // default (skydive keyboard): legacy behavior — keep the voice session alive after the goal.
+            boolean oneshot = "oneshot".equals(call.getString("mode", ""));
+            if (!oneshot && (nativeRunner.isRunningTask() || ScheduledTaskExecutor.isRunning())) {
+                call.reject("手机助手正在执行，请等当前任务结束");
                 return;
             }
-            PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
-            if (svc == null) {
-                JSObject ret = new JSObject();
-                ret.put("ok", false);
-                ret.put("reason", "no_a11y");
-                call.resolve(ret);
-                return;
-            }
-            // Optional planner override from the chat station config (tried before built-in engines).
-            String pUrl = call.getString("plannerUrl", "");
-            String pKey = call.getString("plannerKey", "");
-            String pModel = call.getString("plannerModel", "");
-            boolean pVision = call.getBoolean("plannerVision", true);
-            final boolean useOverride = !pUrl.trim().isEmpty() && !pKey.trim().isEmpty() && !pModel.trim().isEmpty();
-            if (useOverride) {
-                nativeRunner.setPlannerOverride(pUrl, pKey, pModel, pVision);
-                savePlannerPrefs(pUrl, pKey, pModel, pVision);
+            if (oneshot) {
+                // Only reject when an action loop is genuinely mid-flight. A live voice session
+                // (sessionActive) or ongoing STT (transcribing) must NOT block a chat goal:
+                // runGoalInternal takes over the mic/session by itself.
+                if (nativeRunner.isRunningTask() || ScheduledTaskExecutor.isRunning()) {
+                    JSObject ret = new JSObject();
+                    ret.put("ok", false);
+                    ret.put("reason", "busy");
+                    call.resolve(ret);
+                    return;
+                }
+                PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+                if (svc == null) {
+                    JSObject ret = new JSObject();
+                    ret.put("ok", false);
+                    ret.put("reason", "no_a11y");
+                    call.resolve(ret);
+                    return;
+                }
+                // Optional planner override from the chat station config (tried before built-in engines).
+                String pUrl = call.getString("plannerUrl", "");
+                String pKey = call.getString("plannerKey", "");
+                String pModel = call.getString("plannerModel", "");
+                boolean pVision = call.getBoolean("plannerVision", true);
+                final boolean useOverride = !pUrl.trim().isEmpty() && !pKey.trim().isEmpty() && !pModel.trim().isEmpty();
+                if (useOverride) {
+                    nativeRunner.setPlannerOverride(pUrl, pKey, pModel, pVision);
+                    savePlannerPrefs(pUrl, pKey, pModel, pVision);
+                } else {
+                    nativeRunner.clearPlannerOverride();
+                }
+                final String requestId = call.getString("requestId", "");
+                activeGoalId = requestId;
+                nativeRunner.setGoalResultListener((summary, ok) -> {
+                    if (requestId.equals(activeGoalId)) activeGoalId = "";
+                    if (useOverride) nativeRunner.clearPlannerOverride();
+                    JSObject evt = new JSObject();
+                    evt.put("summary", summary);
+                    evt.put("ok", ok);
+                    evt.put("requestId", requestId);
+                    notifyListeners("goalResult", evt);
+                });
+                stopAudioCaptureInternal(true);
+                nativeRunner.runGoalOneShot(goal, call.getString("request", goal), call.getObject("document"));
             } else {
-                nativeRunner.clearPlannerOverride();
+                stopAudioCaptureInternal(true);
+                nativeRunner.runKeyboardGoal(goal);
             }
-            nativeRunner.setGoalResultListener((summary, ok) -> {
-                if (useOverride) nativeRunner.clearPlannerOverride();
-                JSObject evt = new JSObject();
-                evt.put("summary", summary);
-                evt.put("ok", ok);
-                notifyListeners("goalResult", evt);
-            });
-            stopAudioCaptureInternal(true);
-            nativeRunner.runGoalOneShot(goal);
-        } else {
-            stopAudioCaptureInternal(true);
-            nativeRunner.runGoal(goal);
         }
         JSObject ret = new JSObject();
         ret.put("ok", true);
@@ -852,7 +1038,13 @@ public class PhoneAgentPlugin extends Plugin {
             return;
         }
         final boolean bargeInMode = Boolean.TRUE.equals(call.getBoolean("bargeIn", false));
-        String err = startAudioCaptureInternal(bargeInMode);
+        if (nativeRunner != null && nativeRunner.isSessionActive()) {
+            if (nativeRunner.isWaitingForWakeWord() && !nativeRunner.isRunningTask()) {
+                nativeRunner.handoffToWebCapture();
+            }
+            else { call.reject("助手正在使用麦克风"); return; }
+        }
+        String err = startAudioCaptureInternal(bargeInMode, 0, call.getBoolean("manual", false), call.getInt("captureId", 0));
         if (err != null) {
             call.reject(err);
             return;
@@ -862,348 +1054,132 @@ public class PhoneAgentPlugin extends Plugin {
         call.resolve(ret);
     }
 
-    private String startAudioCaptureInternal(final boolean bargeInMode) {
+    private String startAudioCaptureInternal(boolean bargeInMode, int reqId, boolean manual, int captureId) {
         synchronized (audioLock) {
-        stopAudioCaptureInternal(true);
-        final int sampleRate = 16000;
-        final int minBuf = AudioRecord.getMinBufferSize(
-                sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-        if (minBuf <= 0) {
-            return "当前设备不支持 16kHz 麦克风录音";
-        }
-        final AudioManager am = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
-        final boolean mediaAtStart = isSpeakerMediaActive(am);
-        final int bufBytes = Math.max(minBuf * 2, 6400);
-        // Use wideband VOICE_RECOGNITION when no speaker media is playing (crisp 16kHz consonants for ASR!).
-        // Only engage VOICE_COMMUNICATION (hardware AEC) when speaker media is actively playing AND the OEM supports it.
-        int primarySource = (mediaAtStart && !deviceMutesVoiceComm)
-                ? MediaRecorder.AudioSource.VOICE_COMMUNICATION
-                : MediaRecorder.AudioSource.VOICE_RECOGNITION;
-        AudioRecord rec = openAudioRecord(primarySource, sampleRate, bufBytes);
-        boolean usedVoiceComm = (rec != null && primarySource == MediaRecorder.AudioSource.VOICE_COMMUNICATION);
-        if (rec == null) {
-            rec = openAudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, bufBytes);
-        }
-        if (rec == null) {
-            return "麦克风初始化失败，请检查是否被其他应用占用";
-        }
+            final boolean nativeCapture = reqId != 0;
+            if (nativeCapture && (reqId != listenReqSeq.get() || nativeRunner == null
+                    || !nativeRunner.shouldListenOnResume() || !hasMicPermission())) return null;
+            stopAudioCaptureInternal(true);
+            final int sampleRate = VoiceSegmenter.SAMPLE_RATE;
+            int minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuf <= 0) return "当前设备不支持 16kHz 麦克风录音";
+            final AudioManager am = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+            final int bufBytes = Math.max(minBuf * 2, 6400);
+            AudioRecord opened = openAudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, sampleRate, bufBytes);
+            if (opened == null) opened = openAudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, bufBytes);
+            if (opened == null) return "麦克风初始化失败，请检查是否被其他应用占用";
+            final AudioRecord recorder = opened;
+            final int mySeq = captureSeq.incrementAndGet();
+            activeAudioRecord.set(recorder);
+            recordingAudio.set(true);
+            discardAudio.set(false);
+            speechActiveNow = false;
+            lastAudioSignalMs = System.currentTimeMillis();
 
-        final AudioRecord[] recHolder = new AudioRecord[] { rec };
-        activeAudioRecord = rec;
-        final AcousticEchoCanceler[] aecHolder = new AcousticEchoCanceler[] { usedVoiceComm ? attachAec(rec) : null };
-        final NoiseSuppressor[] nsHolder = new NoiseSuppressor[] { attachNs(rec) };
-        final AutomaticGainControl[] agcHolder = new AutomaticGainControl[] { disableAgc(rec) };
-        final boolean initialVoiceComm = usedVoiceComm;
-        final int antiLvl = 2;
-
-        final int mySeq = captureSeq.incrementAndGet();
-        recordingAudio.set(true);
-        discardAudio.set(false);
-        speechActiveNow = false;
-        lastAudioSignalMs = System.currentTimeMillis();
-
-        JSObject readyEvt = new JSObject();
-        readyEvt.put("state", "ready");
-        notifyListeners("voiceState", readyEvt);
-
-        audioThread = new Thread(() -> {
-            final short[] frame = new short[1024]; // ~64ms at 16kHz
-            final ByteArrayOutputStream pcm = new ByteArrayOutputStream(65536);
-            final ArrayList<byte[]> preRoll = new ArrayList<>();
-            final int maxPreRollChunks = 8; // ~512ms pre-speech buffer so first syllable is never clipped!
-            long lastLevelMs = 0L;
-            boolean speechDetected = false;
-            int onsetFrames = 0;
-            int calibFrames = 0;
-            int probeFrames = 0;
-            int consecutiveZeroFrames = 0;
-            double maxProbeRms = 0.0;
-            boolean swappedFallback = !initialVoiceComm;
-            boolean onVoiceComm = initialVoiceComm;
-            boolean midSwapDone = false;
-            boolean mediaDuringSpeech = false;
-            long lastMediaActiveMs = mediaAtStart ? System.currentTimeMillis() : 0L;
-            // Only duck speaker media briefly AFTER human speech onset (never keep Douyin/Cinema ducked or paused while idle!)
-            Object duckToken = null;
-            double noiseFloor = 140.0;
-            double peakSpeechRms = 0.0;
-            double maxSpeechRms = 0.0;
-            double sumSpeechRms = 0.0;
-            int voicedFrames = 0;
-            long speechMs = 0L;
-            long silenceMs = 0L;
-
-            try {
-                while (recordingAudio.get() && captureSeq.get() == mySeq) {
-                    int n = recHolder[0].read(frame, 0, frame.length);
-                    if (n <= 0) {
+            audioThread = new Thread(() -> {
+                final short[] frame = new short[1024];
+                VoiceSegmenter audio = new VoiceSegmenter(bargeInMode);
+                final AcousticEchoCanceler aec = attachAec(recorder);
+                final NoiseSuppressor ns = attachNs(recorder);
+                final AutomaticGainControl agc = disableAgc(recorder);
+                long lastLevelMs = 0L;
+                byte[] accepted = null;
+                try (VoicePlaybackGuard playback = new VoicePlaybackGuard(am, mainHandler, manual)) {
+                    while (captureSeq.get() == mySeq && recordingAudio.get()) {
+                        int n = recorder.read(frame, 0, frame.length);
+                        if (captureSeq.get() != mySeq || discardAudio.get()) return;
+                        if (!recordingAudio.get()) break;
                         if (n < 0) break;
-                        continue;
-                    }
-                    long chunkMs = Math.max(10L, (n * 1000L) / sampleRate);
-                    double sumSq = 0.0;
-                    int zeroCrossings = 0;
-                    byte[] rawChunk = new byte[n * 2];
-                    for (int i = 0; i < n; i++) {
-                        short s = frame[i];
-                        sumSq += (double) s * (double) s;
-                        if (i > 0 && ((s >= 0 && frame[i - 1] < 0) || (s < 0 && frame[i - 1] >= 0))) {
-                            zeroCrossings++;
-                        }
-                        rawChunk[i * 2] = (byte) (s & 0xff);
-                        rawChunk[i * 2 + 1] = (byte) ((s >> 8) & 0xff);
-                    }
-                    double rms = Math.sqrt(sumSq / n);
-                    if (rms > 1.0) {
-                        lastAudioSignalMs = System.currentTimeMillis();
-                        consecutiveZeroFrames = 0;
-                        consecutiveZeroBreaks.set(0);
-                    } else if (!speechDetected) {
-                        consecutiveZeroFrames++;
-                        // Android 11+ silently feeds pure digital zeros when background mic is revoked or another app steals it.
-                        // After ~3.5s of pure digital zero (never occurs on an active mic, which always has thermal floor > 5 RMS),
-                        // break out so the capture auto-rearms once the mic becomes available again!
-                        if (consecutiveZeroFrames >= 55 && swappedFallback) {
-                            if (consecutiveZeroBreaks.incrementAndGet() >= 2 && nativeRunner != null && nativeRunner.isSessionActive() && !nativeRunner.isBusy()) {
+                        if (n == 0) continue;
+                        boolean blocked = playback.blocked(audio.speaking());
+                        VoiceSegmenter.Event event = audio.accept(frame, n, antiInterferenceLevel, blocked);
+                        if (captureSeq.get() != mySeq) return;
+                        speechActiveNow = audio.speaking();
+                        if (event == VoiceSegmenter.Event.END || event == VoiceSegmenter.Event.REJECT) break;
+                        if (event == VoiceSegmenter.Event.MIC_SILENT) {
+                            if (consecutiveZeroBreaks.incrementAndGet() >= 2 && nativeCapture && nativeRunner.shouldListenOnResume())
                                 nativeRunner.notifyMicOccupied();
-                            }
                             break;
                         }
-                    }
-                    double zcr = (double) zeroCrossings / Math.max(1, n - 1);
-                    // Human speech ZCR spans ~0.008 (deep male vowel) to ~0.52 (Mandarin s/sh/x fricatives);
-                    // rejects pure DC rumble and ultrasonic static hiss without ever dropping voiced initials.
-                    boolean speechLikeZcr = zcr >= 0.008 && zcr <= 0.52;
-
-                    // Cross-OEM auto-fallback: some Huawei/OPPO/vivo ROMs mute VOICE_COMMUNICATION outside phone calls.
-                    // If first ~700ms produce pure digital zero (<0.5 RMS), seamlessly hot-swap to VOICE_RECOGNITION/MIC!
-                    // Once probeFrames >= 11 completes (healthy OR swapped), ALWAYS mark swappedFallback = true so later
-                    // background mic revocation (all-zero silence) still triggers auto-recovery!
-                    if (!swappedFallback && !speechDetected) {
-                        probeFrames++;
-                        if (rms > maxProbeRms) maxProbeRms = rms;
-                        if (probeFrames >= 11) {
-                            swappedFallback = true;
-                            if (maxProbeRms < 0.5) {
-                                deviceMutesVoiceComm = true;
-                                AudioRecord fallback = openAudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, sampleRate, bufBytes);
-                                if (fallback == null) fallback = openAudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, bufBytes);
-                                if (fallback != null) {
-                                    if (aecHolder[0] != null) { try { aecHolder[0].release(); } catch (Throwable ignored) {} aecHolder[0] = null; }
-                                    if (nsHolder[0] != null) { try { nsHolder[0].release(); } catch (Throwable ignored) {} nsHolder[0] = null; }
-                                    if (agcHolder[0] != null) { try { agcHolder[0].release(); } catch (Throwable ignored) {} agcHolder[0] = null; }
-                                    try { recHolder[0].stop(); } catch (Throwable ignored) {}
-                                    try { recHolder[0].release(); } catch (Throwable ignored) {}
-                                    recHolder[0] = fallback;
-                                    activeAudioRecord = fallback;
-                                    aecHolder[0] = attachAec(fallback);
-                                    nsHolder[0] = attachNs(fallback);
-                                    agcHolder[0] = disableAgc(fallback);
-                                    onVoiceComm = false;
-                                    calibFrames = 0;
-                                    preRoll.clear();
-                                    continue;
-                                }
+                        if (event == VoiceSegmenter.Event.MEDIA) captureState(nativeCapture, captureId, "media");
+                        if (event == VoiceSegmenter.Event.READY) captureState(nativeCapture, captureId, "ready");
+                        if (event == VoiceSegmenter.Event.TOO_LONG) captureState(nativeCapture, captureId, "too_long");
+                        if (event == VoiceSegmenter.Event.START) {
+                            if (bargeInMode && !nativeCapture) {
+                                JSObject bi = new JSObject();
+                                bi.put("reason", "voice_barge_in");
+                                notifyListeners("agentBargeIn", bi);
+                            }
+                            captureState(nativeCapture, captureId, "speaking");
+                        }
+                        long now = System.currentTimeMillis();
+                        if (blocked || audio.level() > 1.0) lastAudioSignalMs = now;
+                        if (blocked) continue;
+                        if (audio.level() > 1.0) consecutiveZeroBreaks.set(0);
+                        if (now - lastLevelMs >= 75L && (!nativeCapture || !nativeRunner.isWaitingForWakeWord())) {
+                            lastLevelMs = now;
+                            float norm = Math.min(1f, (float)(audio.level() / 2200.0));
+                            JSObject lvl = new JSObject();
+                            lvl.put("level", norm);
+                            notifyListeners("voiceLevel", lvl);
+                            if (nativeCapture && nativeRunner.shouldListenOnResume()) {
+                                PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+                                if (svc != null) svc.updateOverlayAudioLevel(norm);
                             }
                         }
                     }
-
-                    long now = System.currentTimeMillis();
-                    if (now - lastLevelMs >= 75L) {
-                        lastLevelMs = now;
-                        float norm = Math.max(0f, Math.min(1f, (float) (rms / 2200.0)));
-                        JSObject lvl = new JSObject();
-                        lvl.put("level", norm);
-                        notifyListeners("voiceLevel", lvl);
-                        if (nativeRunner != null && nativeRunner.isSessionActive() && !nativeRunner.isBusy()) {
-                            PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
-                            if (svc != null) svc.updateOverlayAudioLevel(norm);
-                        }
+                    if (captureSeq.get() == mySeq && !discardAudio.get())
+                        accepted = audio.finish(!recordingAudio.get(), playback.blocked(audio.speaking()));
+                } catch (RuntimeException failure) {
+                    accepted = null;
+                } finally {
+                    if (captureSeq.get() == mySeq) {
+                        recordingAudio.set(false);
+                        speechActiveNow = false;
+                        activeAudioRecord.compareAndSet(recorder, null);
                     }
-
-                    boolean mediaPlaying = isSpeakerMediaActive(am);
-                    if (mediaPlaying) {
-                        lastMediaActiveMs = now;
-                        if (speechDetected) mediaDuringSpeech = true;
-                        // Speaker media started AFTER mic opened (e.g. agent just launched Douyin): hot-swap to hardware AEC source
-                        if (!onVoiceComm && !speechDetected && !midSwapDone && !deviceMutesVoiceComm) {
-                            midSwapDone = true;
-                            AudioRecord vc = openAudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, sampleRate, bufBytes);
-                            if (vc != null) {
-                                if (aecHolder[0] != null) { try { aecHolder[0].release(); } catch (Throwable ignored) {} aecHolder[0] = null; }
-                                if (nsHolder[0] != null) { try { nsHolder[0].release(); } catch (Throwable ignored) {} nsHolder[0] = null; }
-                                if (agcHolder[0] != null) { try { agcHolder[0].release(); } catch (Throwable ignored) {} agcHolder[0] = null; }
-                                try { recHolder[0].stop(); } catch (Throwable ignored) {}
-                                try { recHolder[0].release(); } catch (Throwable ignored) {}
-                                recHolder[0] = vc;
-                                activeAudioRecord = vc;
-                                aecHolder[0] = attachAec(vc);
-                                nsHolder[0] = attachNs(vc);
-                                agcHolder[0] = disableAgc(vc);
-                                onVoiceComm = true;
-                                swappedFallback = false; // re-arm dead-AEC probe for OEMs muting VOICE_COMMUNICATION
-                                probeFrames = 0;
-                                maxProbeRms = 0.0;
-                                calibFrames = 0;
-                                onsetFrames = 0;
-                                preRoll.clear();
-                                continue;
-                            }
-                        }
-                    }
-                    // Wideband adaptive onset + calibrated AGC-off near-field gate (responsive to user at 30-50cm, rejects distant bystanders)
-                    final double lvlMinOnset = 580.0;
-                    final double lvlMaxOnset = 1500.0;
-                    final double lvlSnrMult  = 2.8;
-                    if (!speechDetected) {
-                        preRoll.add(rawChunk);
-                        if (preRoll.size() > maxPreRollChunks) preRoll.remove(0);
-                        // Allow noiseFloor to adapt upward in noisy rooms so ambient bystanders never stay above threshold!
-                        double maxCalibFloor = mediaPlaying ? 980.0 : (antiLvl >= 1 ? 880.0 : 420.0);
-                        if (calibFrames < 4) {
-                            double capped = Math.min(rms, maxCalibFloor);
-                            noiseFloor = calibFrames == 0 ? capped : (noiseFloor * 0.65 + capped * 0.35);
-                            calibFrames++;
-                            if (!(rms >= Math.max(lvlMinOnset * 1.15, noiseFloor * lvlSnrMult) && speechLikeZcr)) {
-                                continue;
-                            }
-                        }
-                        double volRatio = mediaPlaying ? speakerMediaVolumeRatio(am) : 0.0;
-                        double onsetGate;
-                        int requiredFrames = 3; // ~192ms continuous near-field speech
-                        if (bargeInMode) {
-                            onsetGate = mediaPlaying
-                                    ? Math.max(lvlMinOnset + 160.0 + volRatio * 220.0, Math.min(lvlMaxOnset, noiseFloor * lvlSnrMult))
-                                    : Math.max(lvlMinOnset + 80.0, Math.min(lvlMaxOnset, noiseFloor * lvlSnrMult));
-                        } else {
-                            onsetGate = mediaPlaying
-                                    ? Math.max(lvlMinOnset + 120.0 + volRatio * 200.0, Math.min(lvlMaxOnset, noiseFloor * lvlSnrMult))
-                                    : Math.max(lvlMinOnset, Math.min(lvlMaxOnset, noiseFloor * lvlSnrMult));
-                        }
-                        if (rms >= onsetGate && (speechLikeZcr || rms >= onsetGate * 1.45)) {
-                            onsetFrames++;
-                            if (onsetFrames >= requiredFrames) {
-                                speechDetected = true;
-                                speechActiveNow = true;
-                                speechMs = requiredFrames * chunkMs;
-                                peakSpeechRms = rms;
-                                maxSpeechRms = rms;
-                                sumSpeechRms = rms;
-                                voicedFrames = 1;
-                                silenceMs = 0L;
-                                mediaDuringSpeech = mediaPlaying || (now - lastMediaActiveMs < 500L);
-                                if (mediaPlaying && duckToken == null) {
-                                    duckToken = requestDuckFocus(am);
-                                }
-                                for (byte[] chunk : preRoll) pcm.write(chunk, 0, chunk.length);
-                                preRoll.clear();
-                                if (bargeInMode) {
-                                    if (nativeRunner != null && nativeRunner.isSessionActive()) {
-                                        nativeRunner.interruptForBargeIn();
-                                    } else {
-                                        JSObject bi = new JSObject();
-                                        bi.put("reason", "voice_barge_in");
-                                        notifyListeners("agentBargeIn", bi);
-                                    }
-                                } else if (nativeRunner != null && nativeRunner.isSessionActive()) {
-                                    // Pre-warm SiliconFlow & DeepSeek TLS sockets while user is still speaking!
-                                    nativeRunner.prewarmConnections();
-                                    PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
-                                    if (svc != null) svc.showOverlay("正在收音…", "说完停顿半秒即执行", "speaking");
-                                }
-                                JSObject st = new JSObject();
-                                st.put("state", "speaking");
-                                notifyListeners("voiceState", st);
-                            }
-                        } else {
-                            onsetFrames = 0;
-                            double capped = Math.min(rms, maxCalibFloor * 1.35);
-                            noiseFloor = noiseFloor * 0.90 + capped * 0.10;
-                        }
-                    } else {
-                        pcm.write(rawChunk, 0, rawChunk.length);
-                        if (rms > maxSpeechRms) maxSpeechRms = rms;
-                        // Never decay peakSpeechRms during silence (prevents holdGate sinking below ambient noise and hanging to 8000ms!)
-                        double holdGate = Math.max(Math.max(lvlMinOnset * 0.58, noiseFloor * 2.15), peakSpeechRms * 0.28);
-                        if (rms >= holdGate) {
-                            if (rms > peakSpeechRms) {
-                                peakSpeechRms = rms;
-                            } else {
-                                peakSpeechRms = peakSpeechRms * 0.96 + rms * 0.04;
-                            }
-                            sumSpeechRms += rms;
-                            voicedFrames++;
-                            speechMs += chunkMs;
-                            silenceMs = 0L;
-                        } else {
-                            silenceMs += chunkMs;
-                        }
-                        if (silenceMs >= 450L && speechMs >= 160L) {
-                            break;
-                        }
-                        if (speechMs + silenceMs >= 8000L) {
-                            break;
-                        }
-                    }
+                    if (aec != null) { try { aec.release(); } catch (Throwable ignored) {} }
+                    if (ns != null) { try { ns.release(); } catch (Throwable ignored) {} }
+                    if (agc != null) { try { agc.release(); } catch (Throwable ignored) {} }
+                    try { recorder.stop(); } catch (Throwable ignored) {}
+                    try { recorder.release(); } catch (Throwable ignored) {}
                 }
-            } catch (Throwable ignored) {
-            } finally {
-                if (captureSeq.get() == mySeq) {
-                    recordingAudio.set(false);
-                    speechActiveNow = false;
-                    activeAudioRecord = null;
-                }
-                if (aecHolder[0] != null) { try { aecHolder[0].release(); } catch (Throwable ignored) {} }
-                if (nsHolder[0] != null) { try { nsHolder[0].release(); } catch (Throwable ignored) {} }
-                if (agcHolder[0] != null) { try { agcHolder[0].release(); } catch (Throwable ignored) {} }
-                try { recHolder[0].stop(); } catch (Throwable ignored) {}
-                try { recHolder[0].release(); } catch (Throwable ignored) {}
-                abandonDuckFocus(am, duckToken);
-            }
 
-            if (discardAudio.get() || captureSeq.get() != mySeq) return;
-
-            byte[] pcmBytes = pcm.toByteArray();
-            long elapsedMs = speechMs + silenceMs;
-            // Post-capture dual near-field gate calibrated for AGC-off raw mic levels
-            double avgSpeechRms = voicedFrames > 0 ? (sumSpeechRms / voicedFrames) : 0.0;
-            double nearFieldPeakReq = Math.max(680.0, noiseFloor * 2.9);
-            double nearFieldAvgReq  = Math.max(380.0, noiseFloor * 2.0);
-            boolean nearFieldValid = speechDetected && pcmBytes.length >= 6400 && speechMs >= 240L
-                    && maxSpeechRms >= nearFieldPeakReq && avgSpeechRms >= nearFieldAvgReq;
-            if (nativeRunner != null && nativeRunner.isSessionActive()) {
-                if (!nearFieldValid) {
-                    nativeRunner.onAudioWavCaptured(null, elapsedMs, mediaDuringSpeech);
-                } else {
-                    PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
-                    if (svc != null) svc.hapticTick(false);
-                    byte[] trimmed = trimSilencePcm(pcmBytes, sampleRate);
+                if (discardAudio.get() || captureSeq.get() != mySeq) return;
+                long elapsedMs = audio.duration();
+                byte[] wav = null;
+                if (accepted != null) {
+                    byte[] trimmed = trimSilencePcm(accepted, sampleRate);
                     normalizePcmInPlace(trimmed);
-                    byte[] wav = wrapPcmAsWav(trimmed, sampleRate, 1, 16);
-                    nativeRunner.onAudioWavCaptured(wav, elapsedMs, mediaDuringSpeech);
+                    wav = wrapPcmAsWav(trimmed, sampleRate, 1, 16);
                 }
-                return;
-            }
-            JSObject evt = new JSObject();
-            if (!nearFieldValid) {
-                evt.put("empty", true);
+                if (captureSeq.get() != mySeq) return;
+                if (nativeCapture) {
+                    synchronized (nativeRunner) {
+                        if (listenReqSeq.get() == reqId && captureSeq.get() == mySeq && nativeRunner.shouldListenOnResume())
+                            nativeRunner.onAudioWavCaptured(wav, elapsedMs);
+                    }
+                    return;
+                }
+                JSObject evt = new JSObject();
+                evt.put("captureId", captureId);
+                evt.put("empty", wav == null);
                 evt.put("durationMs", elapsedMs);
-                evt.put("bytes", 0);
-            } else {
-                byte[] trimmed = trimSilencePcm(pcmBytes, sampleRate);
-                normalizePcmInPlace(trimmed);
-                byte[] wav = wrapPcmAsWav(trimmed, sampleRate, 1, 16);
-                evt.put("empty", false);
-                evt.put("mediaDuring", mediaDuringSpeech);
-                evt.put("base64", Base64.encodeToString(wav, Base64.NO_WRAP));
-                evt.put("durationMs", elapsedMs);
-                evt.put("bytes", wav.length);
-            }
-            notifyListeners("audioCaptured", evt);
-        }, "PocketAudioCapture");
-        audioThread.start();
-        return null;
+                evt.put("bytes", wav == null ? 0 : wav.length);
+                if (wav != null) evt.put("base64", Base64.encodeToString(wav, Base64.NO_WRAP));
+                notifyListeners("audioCaptured", evt);
+            }, "PocketAudioCapture");
+            audioThread.start();
+            return null;
         }
+    }
+
+    private void captureState(boolean nativeCapture, int captureId, String state) {
+        if (nativeCapture && nativeRunner.shouldListenOnResume()) nativeRunner.captureState(state);
+        JSObject event = new JSObject();
+        event.put("captureId", captureId);
+        event.put("state", state);
+        notifyListeners("voiceState", event);
     }
 
     @PluginMethod
@@ -1229,6 +1205,10 @@ public class PhoneAgentPlugin extends Plugin {
                 return null;
             }
             rec.startRecording();
+            if (rec.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+                rec.release();
+                return null;
+            }
             return rec;
         } catch (Throwable t) {
             if (rec != null) {
@@ -1238,85 +1218,14 @@ public class PhoneAgentPlugin extends Plugin {
         }
     }
 
-    /** True ONLY when media is playing out of the phone's loudspeaker (not headphones/earbuds and volume > 0). */
-    private static boolean isSpeakerMediaActive(AudioManager am) {
-        if (am == null || !am.isMusicActive()) return false;
-        try {
-            if (am.getStreamVolume(AudioManager.STREAM_MUSIC) <= 0) return false;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                AudioDeviceInfo[] outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
-                if (outs != null) {
-                    for (AudioDeviceInfo d : outs) {
-                        int t = d.getType();
-                        if (t == AudioDeviceInfo.TYPE_WIRED_HEADSET
-                                || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
-                                || t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
-                                || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                                || t == AudioDeviceInfo.TYPE_USB_HEADSET
-                                || t == AudioDeviceInfo.TYPE_USB_DEVICE
-                                || t == 26 /* TYPE_BLE_HEADSET */
-                                || t == 27 /* TYPE_BLE_SPEAKER */) {
-                            return false;
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        return true;
-    }
-
-    private static double speakerMediaVolumeRatio(AudioManager am) {
-        if (am == null) return 0.5;
-        try {
-            int max = Math.max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
-            int cur = Math.max(0, am.getStreamVolume(AudioManager.STREAM_MUSIC));
-            return Math.min(1.0, (double) cur / (double) max);
-        } catch (Throwable ignored) {
-            return 0.5;
-        }
-    }
-
-    /** Requests transient MAY_DUCK focus so the system lowers other apps' speaker media while we listen. */
-    private Object requestDuckFocus(AudioManager am) {
-        if (am == null) return null;
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                AudioFocusRequest req = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                        .setAudioAttributes(new AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                .build())
-                        .setOnAudioFocusChangeListener(fc -> {})
-                        .build();
-                return am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED ? req : null;
-            }
-            AudioManager.OnAudioFocusChangeListener l = fc -> {};
-            return am.requestAudioFocus(l, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                    == AudioManager.AUDIOFOCUS_REQUEST_GRANTED ? l : null;
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private void abandonDuckFocus(AudioManager am, Object token) {
-        if (am == null || token == null) return;
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && token instanceof AudioFocusRequest) {
-                am.abandonAudioFocusRequest((AudioFocusRequest) token);
-            } else if (token instanceof AudioManager.OnAudioFocusChangeListener) {
-                am.abandonAudioFocus((AudioManager.OnAudioFocusChangeListener) token);
-            }
-        } catch (Throwable ignored) {}
-    }
-
     private AcousticEchoCanceler attachAec(AudioRecord rec) {
         if (rec == null) return null;
         try {
             if (AcousticEchoCanceler.isAvailable()) {
                 AcousticEchoCanceler aec = AcousticEchoCanceler.create(rec.getAudioSessionId());
                 if (aec != null) {
-                    aec.setEnabled(true);
-                    return aec;
+                    if (aec.setEnabled(true) == 0 && aec.getEnabled()) return aec;
+                    aec.release();
                 }
             }
         } catch (Throwable ignored) {}
@@ -1352,23 +1261,35 @@ public class PhoneAgentPlugin extends Plugin {
         return null;
     }
 
+    private void finishCurrentSpeech() {
+        int seq = captureSeq.get();
+        IO.execute(() -> {
+            synchronized (audioLock) {
+                if (seq == captureSeq.get() && speechActiveNow) stopAudioCaptureInternal(false);
+            }
+        });
+    }
+
     private void stopAudioCaptureInternal(boolean discard) {
         Thread t;
         AudioRecord recToStop;
         synchronized (audioLock) {
-            discardAudio.set(discard);
+            if (discard) {
+                captureSeq.incrementAndGet();
+                discardAudio.set(true);
+            }
             recordingAudio.set(false);
             speechActiveNow = false;
             t = audioThread;
-            audioThread = null;
-            recToStop = activeAudioRecord;
+            if (discard) audioThread = null;
+            recToStop = activeAudioRecord.getAndSet(null);
         }
         // Unblock any stalled AudioRecord.read() immediately before joining!
         if (recToStop != null) {
             try { recToStop.stop(); } catch (Throwable ignored) {}
         }
         boolean isMain = Looper.myLooper() == Looper.getMainLooper();
-        if (!isMain && t != null && t.isAlive() && t != Thread.currentThread()) {
+        if (discard && recToStop != null && !isMain && t != null && t.isAlive() && t != Thread.currentThread()) {
             try { t.join(350L); } catch (InterruptedException ignored) {}
         }
     }
@@ -1395,7 +1316,7 @@ public class PhoneAgentPlugin extends Plugin {
             winRms[w] = Math.sqrt(sum / samples);
             if (winRms[w] > maxRms) maxRms = winRms[w];
         }
-        double cut = Math.max(120.0, maxRms * 0.14);
+        double cut = Math.max(120.0, Math.min(320.0, maxRms * 0.14));
         int startW = 0;
         while (startW < totalWins - 1 && winRms[startW] < cut) startW++;
         int endW = totalWins - 1;
@@ -1671,6 +1592,7 @@ public class PhoneAgentPlugin extends Plugin {
     public void setWakeWordConfig(PluginCall call) {
         boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
         String phrase = call.getString("phrase", "小袋小袋");
+        if (enabled && !hasMicPermission()) { call.reject("请先授予麦克风权限"); return; }
         if (phrase == null || phrase.trim().isEmpty()) phrase = "小袋小袋";
         else phrase = phrase.trim();
         try {
@@ -1679,7 +1601,7 @@ public class PhoneAgentPlugin extends Plugin {
                     .putBoolean("wake_word_enabled", enabled)
                     .putString("wake_word_phrase", phrase)
                     .apply();
-        } catch (Throwable ignored) {}
+        } catch (RuntimeException error) { call.reject("无法保存唤醒设置"); return; }
         if (nativeRunner != null) {
             nativeRunner.setWakeWordConfig(enabled, phrase);
             if (enabled && hasMicPermission()) {
@@ -1695,7 +1617,7 @@ public class PhoneAgentPlugin extends Plugin {
         ret.put("enabled", enabled);
         ret.put("phrase", phrase);
         ret.put("micGranted", hasMicPermission());
-        ret.put("listening", nativeRunner != null && nativeRunner.isSessionActive());
+        ret.put("listening", nativeRunner != null && nativeRunner.isWaitingForWakeWord());
         call.resolve(ret);
     }
 
@@ -1703,30 +1625,31 @@ public class PhoneAgentPlugin extends Plugin {
     public void getWakeWordConfig(PluginCall call) {
         boolean enabled = false;
         String phrase = "小袋小袋";
-        int antiLvl = 1;
         try {
             android.content.SharedPreferences sp = getContext().getSharedPreferences("pocket_voice_prefs", Context.MODE_PRIVATE);
             enabled = sp.getBoolean("wake_word_enabled", false);
             phrase = sp.getString("wake_word_phrase", "小袋小袋");
-            antiLvl = sp.getInt("anti_interference_level", 1);
         } catch (Throwable ignored) {}
         JSObject ret = new JSObject();
         ret.put("enabled", enabled);
         ret.put("phrase", phrase == null || phrase.trim().isEmpty() ? "小袋小袋" : phrase.trim());
-        ret.put("antiInterferenceLevel", Math.max(0, Math.min(2, antiLvl)));
+        ret.put("antiInterferenceLevel", antiInterferenceLevel);
         call.resolve(ret);
     }
 
     @PluginMethod
     public void setAntiInterferenceLevel(PluginCall call) {
         int lvl = Math.max(0, Math.min(2, call.getInt("level", 1)));
-        antiInterferenceLevel = lvl;
         try {
             getContext().getSharedPreferences("pocket_voice_prefs", Context.MODE_PRIVATE)
                     .edit()
                     .putInt("anti_interference_level", lvl)
                     .apply();
-        } catch (Throwable ignored) {}
+        } catch (RuntimeException e) {
+            call.reject("语音灵敏度保存失败");
+            return;
+        }
+        antiInterferenceLevel = lvl;
         if (nativeRunner != null) {
             nativeRunner.setAntiInterferenceLevel(lvl);
         }
@@ -1761,31 +1684,37 @@ public class PhoneAgentPlugin extends Plugin {
                 if (stem.isEmpty()) {
                     stem = "口袋产出-" + new java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.ROOT).format(new java.util.Date());
                 }
-                stem = stem.substring(0, Math.min(48, stem.length()));
+                stem = stem.replaceAll("[\\p{Cntrl}]","_");
+                stem = stem.substring(0, Math.min(48, stem.length())) + "-" + java.util.UUID.randomUUID().toString().substring(0,8);
 
+                if ("word".equals(ext)) ext="docx";
+                if ("excel".equals(ext)) ext="xlsx";
+                if ("markdown".equals(ext)) ext="md";
+                if ("htm".equals(ext)) ext="html";
                 java.io.File file;
-                if ("xlsx".equals(ext)) {
-                    file = SimpleDocWriter.buildXlsx(ctx, stem, content, stem);
-                } else if ("docx".equals(ext)) {
-                    file = DocStudioPlugin.buildDocxFromText(ctx, stem, content, stem);
+                if (ext.matches("js|css|xml|yaml|yml|log|py|java|sql|ini|ts|sh|rtf")) {
+                    file=SimpleDocWriter.buildText(ctx,content,stem+"."+ext);
                 } else {
-                    String finalName = cleanName.contains(".") ? cleanName : (stem + "." + ext);
-                    file = SimpleDocWriter.buildText(ctx, content, finalName);
+                    file=SimpleDocWriter.buildDocument(ctx,ext,stem,content,stem);
                 }
                 String mime = SimpleDocWriter.mimeFor(file.getName());
                 android.net.Uri dlUri = SimpleDocWriter.saveToDownloads(ctx, file, mime);
-                if (openAfter) {
-                    ctx.getMainExecutor().execute(() -> SimpleDocWriter.openFile(ctx, file, mime));
-                } else if (shareAfter) {
-                    ctx.getMainExecutor().execute(() -> SimpleDocWriter.shareFile(ctx, file, mime, file.getName()));
+                if (dlUri == null) {
+                    call.reject("文件未写入下载目录，请检查可用空间和存储权限");
+                    return;
                 }
                 JSObject ret = new JSObject();
                 ret.put("ok", true);
                 ret.put("filename", file.getName());
                 ret.put("path", "Download/口袋妖怪/" + file.getName());
                 ret.put("bytes", file.length());
-                ret.put("savedToDownloads", dlUri != null);
-                call.resolve(ret);
+                ret.put("savedToDownloads", true);
+                if (openAfter || shareAfter) {
+                    mainHandler.post(() -> {
+                        ret.put("chooserStarted", SimpleDocWriter.showChooser(ctx, dlUri, file, mime, shareAfter));
+                        call.resolve(ret);
+                    });
+                } else call.resolve(ret);
             } catch (Throwable t) {
                 call.reject("保存文件失败：" + (t.getMessage() == null ? "未知错误" : t.getMessage()));
             }

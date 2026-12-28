@@ -3,7 +3,6 @@ package com.framegif.studio;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import org.json.JSONObject;
 
 /**
  * AlarmManager 触发入口：
@@ -37,18 +36,7 @@ public class ScheduledTaskReceiver extends BroadcastReceiver {
         final PendingResult result = goAsync();
         new Thread(() -> {
             try {
-                JSONObject task = ScheduledTaskStore.get(app, id);
-                if (task == null || !"pending".equals(task.optString("status"))) return;
-                if (!ScheduledTaskStore.claim(app, id)) return;
-                try {
-                    if ("notify".equals(task.optString("type"))) {
-                        ScheduledTaskStore.postNotify(app, task);
-                    } else {
-                        ScheduledTaskExecutor.run(app, task.optString("goal", ""));
-                    }
-                } finally {
-                    ScheduledTaskStore.completeOrReschedule(app, id);
-                }
+                ScheduledTaskExecutor.runById(app, id);
             } finally {
                 result.finish();
             }

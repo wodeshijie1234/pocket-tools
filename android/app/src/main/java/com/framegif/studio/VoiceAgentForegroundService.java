@@ -114,7 +114,7 @@ public class VoiceAgentForegroundService extends Service {
             b.addAction(0, "允许", actionPi(ACTION_CONFIRM_ALLOW, 2001));
             b.addAction(0, "取消", actionPi(ACTION_CONFIRM_DENY, 2002));
         } else {
-            b.addAction(0, "显示操作", actionPi(ACTION_SHOW_OVERLAY, 2003));
+            b.addAction(0, PhoneAgentPlugin.waitingForWake() ? "语音" : "显示操作", actionPi(ACTION_SHOW_OVERLAY, 2003));
         }
         return b.build();
     }
@@ -147,7 +147,8 @@ public class VoiceAgentForegroundService extends Service {
         runningInstance = this;
         Notification notif = runScheduled
                 ? buildNotif("口袋妖怪 · 正在执行定时任务", "到点自动执行中，完成后自动退出", false)
-                : buildNotif("口袋妖怪 · 语音控机聆听中", "跨应用持续收音保活中，可随时直接说指令或点顶部停止", false);
+                : buildNotif("口袋妖怪 · 语音控机", PhoneAgentPlugin.waitingForWake()
+                        ? "唤醒待命中 · 外放时点「语音」尝试暂停播放" : "正在准备麦克风", false);
         try {
             boolean hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                     == PackageManager.PERMISSION_GRANTED;
