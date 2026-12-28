@@ -4,6 +4,7 @@ import {streamConversation, chatFailure} from './chat-stream.js';
 import {confirmAction} from './tool-dialogs.js';
 import {canAttach, acceptDocuments, appendFiles, buildMessages, fileLabel, metadata, readFile, removeFiles, storeFiles} from './chat-files.js';
 import {CHAT_TOOL_META, CHAT_TOOL_SCHEMAS, FALLBACK_TOOL_PROMPT, executeChatTool, extractTextToolCalls} from './chat-tools.js';
+import {renderChatMarkdown} from './chat-markdown.js';
 
 const CHAT_TOOLS_KEY = 'pocket.chat.tools_enabled.v1';
 function isChatToolsEnabled() {
@@ -312,7 +313,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       ${ai?`<details class="chat-reasoning" ${m.reasoning?'':'hidden'}><summary>推理内容</summary><pre>${esc(m.reasoning)}</pre></details>`:''}
       ${ai?`<div class="chat-tool-slot">${renderToolLogs(m.toolLogs)}${renderToolCards(m.toolCards)}</div>`:''}
       ${m.files?.length?`<div class="chat-attachments">${chips(m.files)}</div>`:''}
-      <div class="chat-msg-text">${esc(m.content || (m.streaming?streamingPlaceholder:''))}</div>
+      <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content) : esc(m.streaming?streamingPlaceholder:'')) : esc(m.content || '')}</div>
       ${failure?`<div class="chat-failure">${esc(failure)}</div>`:''}
       ${ai?`<footer class="chat-telemetry">${esc(metrics(m))}</footer>`:''}
       ${ai && canRetry && !m.streaming && (m.error || m.stopped) ? `<button type="button" data-retry-msg="${esc(m.id)}">${icon(RotateCcw)}重新生成</button>` : ''}
@@ -415,7 +416,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const placeholder = runningTool
         ? `正在调用「${(CHAT_TOOL_META[runningTool.name]?.label || runningTool.name)}」…`
         : (m.reasoning ? '正在思考…' : '正在等待首字响应…');
-      el.querySelector('.chat-msg-text').textContent=m.content || placeholder;
+      const msgEl = el.querySelector('.chat-msg-text');
+      if (msgEl) {
+        if (m.content) msgEl.innerHTML = renderChatMarkdown(m.content);
+        else msgEl.textContent = placeholder;
+      }
       const details=el.querySelector('details');
       details.hidden=!m.reasoning;
       details.querySelector('pre').textContent=m.reasoning;
@@ -798,6 +803,15 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           modal.append(photo);
           modal.onclose=()=>modal.replaceChildren();
           modal.showModal();
+        }
+        return;
+      }
+      const copyCodeBtn=e.target.closest('[data-copy-code]');
+      if (copyCodeBtn) {
+        const codeText=copyCodeBtn.closest('.md-code-block')?.querySelector('code')?.textContent || '';
+        if (codeText) {
+          try { await navigator.clipboard.writeText(codeText); showToast('已复制代码'); }
+          catch { showToast('复制失败', true); }
         }
         return;
       }
