@@ -24,15 +24,22 @@ const getWakeWordCfg = () => {
   } catch { /* ignore */ }
   return { enabled: false, phrase: '小袋小袋' };
 };
-const setWakeWordCfg = cfg => {
+const setWakeWordCfg = async cfg => {
   const next = { enabled: Boolean(cfg?.enabled), phrase: String(cfg?.phrase || '').trim() || '小袋小袋' };
   try { localStorage.setItem(WAKE_WORD_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+  let res = null;
   try {
     if (Array.isArray(window.Capacitor?.PluginHeaders) && window.Capacitor.PluginHeaders.some(p => p.name === 'PhoneAgent')) {
-      PhoneAgent.setWakeWordConfig?.(next).catch?.(() => {});
+      if (next.enabled) {
+        const st = await PhoneAgent.getStatus?.().catch?.(() => null);
+        if (st && !st.micGranted) {
+          await PhoneAgent.requestMicPermission?.().catch?.(() => null);
+        }
+      }
+      res = await PhoneAgent.setWakeWordConfig?.(next).catch?.(() => null);
     }
   } catch { /* ignore */ }
-  return next;
+  return { ...next, micGranted: res?.micGranted !== false, listening: Boolean(res?.listening) };
 };
 
 const REPO_SLUG = 'cc-pocket/pocket-tools';
@@ -135,7 +142,7 @@ const home=(p,alerts)=>{
     section('快捷设置',
       `<div class="sys-option sys-inline-mode"><strong>外观模式</strong><div class="sys-pick" role="group" aria-label="外观模式">${Object.entries(choices.mode).map(([id,name])=>`<button type="button" aria-pressed="${p.mode===id}" data-pref-choice="mode" data-value="${id}">${name}</button>`).join('')}</div></div>`+
       toggle('noA11y','免无障碍语音模式',noA11y,'不依赖无障碍权限，直接开麦使用语音问答与全能工具')+
-      toggle('wakeWord','语音唤醒词模式',wake.enabled,`开启后仅听到「${wake.phrase}」时触发执行，过滤环境杂音`)+
+      toggle('wakeWord','语音唤醒词模式',wake.enabled,`开启后常驻后台待命，随时喊「${wake.phrase}」直接唤醒（不用点语音球）`)+
       row('自定义唤醒词',wake.phrase,'wake-phrase','支持逗号分隔多个唤醒词，唤醒后 12 秒内免重复说')+
       toggle('otaAuto','启动自动检查更新',otaAuto,'有新版本时弹窗提醒一键升级')+
       toggle('haptics','触觉反馈',p.haptics,'点击与切换时轻柔振动')),
@@ -309,8 +316,10 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
             showToast(enable ? '已开启免无障碍语音模式（点底部语音球直接开麦）' : '已切换为标准无障碍控机模式');
           } else if(key==='wakeWord') {
             const cur = getWakeWordCfg();
-            const saved = setWakeWordCfg({ enabled: enable, phrase: cur.phrase });
-            showToast(enable ? `已开启唤醒词模式：说「${saved.phrase}」触发` : '已关闭唤醒词模式（恢复直接说话触发）');
+            const saved = await setWakeWordCfg({ enabled: enable, phrase: cur.phrase });
+            showToast(enable
+              ? (saved.micGranted === false ? '请授予麦克风权限后再开启唤醒词' : `常驻语音唤醒已启动：随时喊「${saved.phrase}」即可唤醒`)
+              : '已关闭常驻语音唤醒');
           } else if(['ai','http'].includes(key)) {
             if(!net.setAlert(key,enable))return;
           } else if(['secure','lock'].includes(key)) {
@@ -349,12 +358,12 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
               preset.onclick = () => { dlg.querySelector('#wake-phrase-input').value = preset.dataset.wakePreset; };
             }
             dlg.querySelector('[data-wake-cancel]').onclick = () => dlg.close();
-            dlg.querySelector('form').onsubmit = e => {
+            dlg.querySelector('form').onsubmit = async e => {
               e.preventDefault();
               const val = dlg.querySelector('#wake-phrase-input').value.trim();
               if (!val) return showToast('请输入至少一个唤醒词', true);
-              const saved = setWakeWordCfg({ enabled: true, phrase: val });
-              showToast(`唤醒词已设为「${saved.phrase}」并自动开启`);
+              const saved = await setWakeWordCfg({ enabled: true, phrase: val });
+              showToast(saved.micGranted === false ? `唤醒词已保存为「${saved.phrase}」，请授予麦克风权限` : `常驻唤醒已启动：随时喊「${saved.phrase}」即可唤醒`);
               dlg.close();
               redraw();
             };

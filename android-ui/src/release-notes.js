@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.7.6';
+export const APP_VERSION = '5.7.7';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.7.7',
+    date: '2026-12-28',
+    title: '常驻后台语音唤醒（免点语音球直接喊醒）',
+    items: ['开启「语音唤醒词模式」后自动启动后台静默常驻监听（打开 App 自动挂起，切到桌面/其他应用也生效），无需点击语音球，随时喊自定义唤醒词即可震动弹条执行并支持中文同音容错。']
+  },
   {
     version: '5.7.6',
     date: '2026-12-28',

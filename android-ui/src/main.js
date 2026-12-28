@@ -48,6 +48,14 @@ async function showLaunchPoster() {
       window.dispatchEvent(new Event('frame-ready'));
       showChangelogModal({ auto: true });
       scheduleStartupOtaCheck({ showToast });
+      // Auto-arm background always-on wake-word standby if enabled by user
+      try {
+        const wakeRaw = JSON.parse(localStorage.getItem('pocket.voice.wake_word.v1') || 'null');
+        if (wakeRaw?.enabled && Array.isArray(window.Capacitor?.PluginHeaders) && window.Capacitor.PluginHeaders.some(p => p.name === 'PhoneAgent')) {
+          const pa = registerPlugin('PhoneAgent');
+          pa.setWakeWordConfig?.({ enabled: true, phrase: String(wakeRaw.phrase || '小袋小袋').trim() || '小袋小袋' }).catch?.(() => {});
+        }
+      } catch { /* ignore */ }
     },3000);
   });
 }

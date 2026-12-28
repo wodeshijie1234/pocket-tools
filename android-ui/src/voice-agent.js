@@ -529,28 +529,6 @@ function withHardTimeout(promise, ms, errMsg) {
           listening = false;
           voiceLevel = 0;
           if (inputDraft) {
-            const wakeCfg = getWakeWordCfg();
-            if (wakeCfg.enabled) {
-              const rest = matchWakeWordText(inputDraft, wakeCfg.phrase);
-              const now = Date.now();
-              if (rest !== null) {
-                window.__pocketVoiceAwakeUntil = now + 12000;
-                if (!rest) {
-                  liveCaption = `已唤醒（${wakeCfg.phrase}），请说指令…`;
-                  renderOverlay();
-                  scheduleNextListen(260);
-                  return;
-                }
-                inputDraft = rest;
-              } else if (now <= (window.__pocketVoiceAwakeUntil || 0)) {
-                window.__pocketVoiceAwakeUntil = now + 8000;
-              } else {
-                liveCaption = `等待唤醒词「${wakeCfg.phrase}」…`;
-                renderOverlay();
-                scheduleNextListen(360);
-                return;
-              }
-            }
             runAgentTask(inputDraft);
           } else {
             liveCaption = '没听清，点波形重试或点右侧键盘输入';
@@ -721,7 +699,14 @@ function withHardTimeout(promise, ms, errMsg) {
       r(false);
     }
     if (!fromNative && hasNativePhoneAgent() && !window.__mockPhoneAgent) {
-      PhoneAgent.stopNativeSession().catch(() => {});
+      const wc = getWakeWordCfg();
+      PhoneAgent.stopNativeSession().then(() => {
+        if (wc.enabled) {
+          setTimeout(() => {
+            if (!sessionActive) PhoneAgent.startNativeSession?.({ standby: true })?.catch?.(() => {});
+          }, 300);
+        }
+      }).catch(() => {});
     }
     if (!fromNative && hasNativePhoneAgent()) {
       PhoneAgent.stopAudioCapture({ discard: true }).catch(() => {});

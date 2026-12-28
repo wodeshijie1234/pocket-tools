@@ -135,6 +135,7 @@ public class NativePhoneAgentRunner {
     private final List<String> currentTurnTraces = java.util.Collections.synchronizedList(new ArrayList<>());
     private volatile boolean wakeWordEnabled = false;
     private volatile String wakeWordPhrase = "小袋小袋";
+    private volatile boolean wakeStandbyMode = false;
     private volatile long awakeUntilMs = 0L;
     private volatile boolean oneShot = false;
     private volatile boolean skipFgsStart = false;  // 定时任务由无障碍服务轮询执行，不要拉起 mic 型 FGS（Android 14+ 后台会崩）
@@ -184,21 +185,43 @@ public class NativePhoneAgentRunner {
         return wakeWordEnabled;
     }
 
+    public boolean isWakeStandbyMode() {
+        return wakeStandbyMode;
+    }
+
     public String getWakeWordPhrase() {
         return wakeWordPhrase;
     }
 
-    /** Match custom wake phrase(s) (comma/space separated). Returns remaining command ("") if matched, or null if not matched. */
+    /** Match custom wake phrase(s) (comma/space separated, punctuation & common homophone tolerant). */
     private String matchWakeWord(String raw) {
         if (raw == null || raw.isEmpty() || wakeWordPhrase == null || wakeWordPhrase.isEmpty()) return null;
         String[] phrases = wakeWordPhrase.split("[,，、;；\\s]+");
-        String lowerRaw = raw.toLowerCase(java.util.Locale.ROOT);
+        // Strip punctuation/spaces while keeping index map back to original raw string
+        StringBuilder norm = new StringBuilder();
+        int[] mapIdx = new int[raw.length() + 1];
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (" \t\r\n，,。！!？?：:、·~—-".indexOf(c) >= 0) continue;
+            mapIdx[norm.length()] = i;
+            norm.append(Character.toLowerCase(c));
+        }
+        mapIdx[norm.length()] = raw.length();
+        String normStr = norm.toString();
+        // Homophone normalization for default wake word "小袋"
+        String normHomo = normStr
+                .replace("小代", "小袋")
+                .replace("小带", "小袋")
+                .replace("晓袋", "小袋")
+                .replace("小戴", "小袋");
         for (String p : phrases) {
-            String cleanP = p == null ? "" : p.trim().toLowerCase(java.util.Locale.ROOT);
+            String cleanP = p == null ? "" : p.replaceAll("[\\s，,。！!？?：:、·~—\\-]+", "").toLowerCase(java.util.Locale.ROOT);
             if (cleanP.isEmpty()) continue;
-            int idx = lowerRaw.indexOf(cleanP);
+            int idx = normStr.indexOf(cleanP);
+            if (idx < 0) idx = normHomo.indexOf(cleanP);
             if (idx >= 0) {
-                String rest = raw.substring(idx + cleanP.length())
+                int endOrig = mapIdx[Math.min(norm.length(), idx + cleanP.length())];
+                String rest = raw.substring(endOrig)
                         .replaceFirst("^[\\s，,。！!？?：:、]+", "")
                         .trim();
                 return rest;
@@ -391,6 +414,7 @@ public class NativePhoneAgentRunner {
     }
 
     public void startSession() {
+        wakeStandbyMode = false;
         quietMode = false; // voice sessions always start in foreground pill mode
         chatSource = false; // voice interaction: mic allowed
         PhoneAgentAccessibilityService.quietOverlay = false;
@@ -409,6 +433,36 @@ public class NativePhoneAgentRunner {
         notifyStatus("持续聆听中，请直接说话…", "listening");
         if (!alreadyActive) {
             trace("⚡ 语音控机引擎已就绪");
+        }
+        listener.onRequestListen();
+    }
+
+    /** Always-on background wake-word standby: mic stays live silently with no screen pill until wake phrase is heard. */
+    public void startWakeStandby() {
+        wakeStandbyMode = true;
+        quietMode = true;
+        chatSource = false;
+        PhoneAgentAccessibilityService.quietOverlay = true;
+        boolean alreadyActive = sessionActive.getAndSet(true);
+        PhoneAgentAccessibilityService.setSessionActive(true);
+        if (!VoiceAgentForegroundService.isRunning()) {
+            VoiceAgentForegroundService.start(appCtx);
+        }
+        prewarmConnections();
+        if (alreadyActive && isBusy()) {
+            return;
+        }
+        runningTask.set(false);
+        transcribing.set(false);
+        PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+        if (svc != null) {
+            svc.hideOverlay();
+            svc.hideMiniDot();
+        }
+        VoiceAgentForegroundService.updateStatus(appCtx, "语音唤醒待命中 · 喊「" + wakeWordPhrase + "」唤醒");
+        listener.onStatus("语音唤醒待命中 · 喊「" + wakeWordPhrase + "」唤醒", "listening");
+        if (!alreadyActive) {
+            trace("🔔 常驻唤醒待命已启动：「" + wakeWordPhrase + "」");
         }
         listener.onRequestListen();
     }
@@ -523,11 +577,14 @@ public class NativePhoneAgentRunner {
                     listener.onRequestListen();
                     return;
                 }
-                if (wakeWordEnabled && wakeWordPhrase != null && !wakeWordPhrase.isEmpty()) {
+                if (wakeWordEnabled && wakeStandbyMode && wakeWordPhrase != null && !wakeWordPhrase.isEmpty()) {
                     String afterWake = matchWakeWord(text);
                     long now = System.currentTimeMillis();
                     if (afterWake != null) {
                         awakeUntilMs = now + 12000L;
+                        if (wakeStandbyMode && quietMode) {
+                            setQuietMode(false);
+                        }
                         if (afterWake.isEmpty()) {
                             if (specScreenFuture != null) specScreenFuture.cancel(true);
                             transcribing.set(false);
@@ -542,12 +599,26 @@ public class NativePhoneAgentRunner {
                         text = afterWake;
                     } else if (now <= awakeUntilMs) {
                         awakeUntilMs = now + 8000L;
+                        if (wakeStandbyMode && quietMode) {
+                            setQuietMode(false);
+                        }
                     } else {
                         if (specScreenFuture != null) specScreenFuture.cancel(true);
                         transcribing.set(false);
                         trace("💤 等待唤醒词「" + wakeWordPhrase + "」: " + text);
-                        showOverlay("等待唤醒词「" + wakeWordPhrase + "」…", "说出唤醒词即可执行指令", "listening");
-                        notifyStatus("等待唤醒词「" + wakeWordPhrase + "」…", "listening");
+                        if (wakeStandbyMode) {
+                            quietMode = true;
+                            PhoneAgentAccessibilityService.quietOverlay = true;
+                            PhoneAgentAccessibilityService wakeSvc = PhoneAgentAccessibilityService.getInstance();
+                            if (wakeSvc != null) {
+                                wakeSvc.hideOverlay();
+                                wakeSvc.hideMiniDot();
+                            }
+                            VoiceAgentForegroundService.updateStatus(appCtx, "语音唤醒待命中 · 喊「" + wakeWordPhrase + "」唤醒");
+                        } else {
+                            showOverlay("等待唤醒词「" + wakeWordPhrase + "」…", "说出唤醒词即可执行指令", "listening");
+                            notifyStatus("等待唤醒词「" + wakeWordPhrase + "」…", "listening");
+                        }
                         listener.onRequestListen();
                         return;
                     }

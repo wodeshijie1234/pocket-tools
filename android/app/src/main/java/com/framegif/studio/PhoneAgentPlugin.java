@@ -586,8 +586,10 @@ public class PhoneAgentPlugin extends Plugin {
             call.reject("请先授予麦克风权限");
             return;
         }
+        boolean standby = Boolean.TRUE.equals(call.getBoolean("standby", false));
         if (nativeRunner != null) {
-            nativeRunner.startSession();
+            if (standby) nativeRunner.startWakeStandby();
+            else nativeRunner.startSession();
         }
         JSObject ret = new JSObject();
         ret.put("ok", true);
@@ -1580,11 +1582,20 @@ public class PhoneAgentPlugin extends Plugin {
         } catch (Throwable ignored) {}
         if (nativeRunner != null) {
             nativeRunner.setWakeWordConfig(enabled, phrase);
+            if (enabled && hasMicPermission()) {
+                if (!nativeRunner.isSessionActive()) {
+                    nativeRunner.startWakeStandby();
+                }
+            } else if (!enabled && nativeRunner.isWakeStandbyMode()) {
+                nativeRunner.stopSession("wake_disabled");
+            }
         }
         JSObject ret = new JSObject();
         ret.put("ok", true);
         ret.put("enabled", enabled);
         ret.put("phrase", phrase);
+        ret.put("micGranted", hasMicPermission());
+        ret.put("listening", nativeRunner != null && nativeRunner.isSessionActive());
         call.resolve(ret);
     }
 
