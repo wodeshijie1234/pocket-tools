@@ -271,25 +271,65 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       if (card.kind === 'image' && card.dataUrl) {
         return `<div class="chat-tool-card is-image">
           <img src="${esc(card.dataUrl)}" alt="${esc(card.prompt || 'AI 生成图片')}" class="chat-tool-img" loading="lazy" />
-          <div class="chat-tool-card-foot"><span>🎨 ${esc((card.prompt || '').slice(0, 48))}</span></div>
+          <div class="chat-tool-card-foot"><span>🎨 ${esc((card.prompt || '').slice(0, 48))}（点图放大）</span></div>
         </div>`;
       }
       if (card.kind === 'cinema' && Array.isArray(card.items) && card.items.length) {
         return `<div class="chat-tool-card is-cinema">
-          <div class="chat-tool-card-head">🍿 口袋影院搜索：${esc(card.keyword || '')}</div>
+          <div class="chat-tool-card-head">🍿 口袋影院：${esc(card.keyword || '')}</div>
           <div class="chat-tool-cinema-list">${card.items.map(v => `
-            <div class="chat-tool-cinema-item">
+            <button type="button" class="chat-tool-cinema-item" data-open-cinema-vod="${esc(v.vod_id)}">
               ${v.pic ? `<img src="${esc(v.pic)}" alt="" loading="lazy" />` : ''}
-              <div><strong>${esc(v.name)}</strong><small>${esc([v.remarks, v.score ? `${v.score}分` : '', v.year].filter(Boolean).join(' · '))}</small></div>
-            </div>
+              <div class="chat-tool-cinema-meta"><strong>${esc(v.name)}</strong><small>${esc([v.remarks, v.score ? `${v.score}分` : '', v.year].filter(Boolean).join(' · '))}</small></div>
+              <span class="chat-tool-play-pill">▶ 播放</span>
+            </button>
           `).join('')}</div>
         </div>`;
       }
       if (card.kind === 'media') {
+        const directUrl = card.videoUrl || card.audioUrl || card.images?.[0] || '';
+        const mediaPreview = card.mediaType === 'video' && card.videoUrl
+          ? `<video class="chat-tool-video" src="${esc(card.videoUrl)}" ${card.cover ? `poster="${esc(card.cover)}"` : ''} controls playsinline preload="metadata"></video>`
+          : (card.mediaType === 'images' && Array.isArray(card.images) && card.images.length
+            ? `<div class="chat-tool-gallery">${card.images.slice(0, 9).map(u => `<img src="${esc(u)}" alt="${esc(card.title || '图集')}" class="chat-tool-img" loading="lazy" />`).join('')}</div>`
+            : (card.mediaType === 'audio' && card.audioUrl
+              ? `<audio class="chat-tool-audio" src="${esc(card.audioUrl)}" controls preload="metadata"></audio>`
+              : (card.cover ? `<img src="${esc(card.cover)}" alt="" class="chat-tool-img" loading="lazy" />` : '')));
         return `<div class="chat-tool-card is-media">
           <div class="chat-tool-card-head">🎬 ${esc(card.title || '无水印解析结果')}</div>
           ${card.subtitle ? `<small class="chat-tool-card-sub">${esc(card.subtitle)}</small>` : ''}
-          ${card.videoUrl ? `<button type="button" class="chat-tool-copy-link" data-copy-url="${esc(card.videoUrl)}">复制无水印视频直链</button>` : ''}
+          ${mediaPreview}
+          ${directUrl ? `<div class="chat-tool-media-actions"><button type="button" class="chat-tool-copy-link" data-copy-url="${esc(directUrl)}">复制无水印直链</button></div>` : ''}
+        </div>`;
+      }
+      if (card.kind === 'countdown' && Array.isArray(card.items) && card.items.length) {
+        return `<div class="chat-tool-card is-countdown">
+          <div class="chat-tool-card-head">${esc(card.title || '📅 纪念日与倒计时')}</div>
+          <div class="chat-tool-kv-list">${card.items.map(it => {
+            const badge = it.diffDays == null ? it.date : (it.diffDays === 0 ? '就是今天' : (it.diffDays > 0 ? `剩 ${it.diffDays} 天` : `已过 ${Math.abs(it.diffDays)} 天`));
+            return `<div class="chat-tool-kv-row"><div><strong>${esc(it.title)}</strong><small>${esc(it.date)}</small></div><span class="chat-tool-badge">${esc(badge)}</span></div>`;
+          }).join('')}</div>
+        </div>`;
+      }
+      if (card.kind === 'monitor' && Array.isArray(card.items) && card.items.length) {
+        return `<div class="chat-tool-card is-monitor">
+          <div class="chat-tool-card-head">📡 服务状态监控 · ${esc(card.summary || '')}</div>
+          <div class="chat-tool-kv-list">${card.items.map(it => {
+            const cls = it.ok === true ? 'is-ok' : (it.ok === false ? 'is-err' : '');
+            const tag = it.ok === true ? `${it.latencyMs || 0}ms` : (it.ok === false ? `异常 ${it.status || ''}`.trim() : '待测');
+            return `<div class="chat-tool-kv-row"><div><strong>${esc(it.name)}</strong><small>${esc(it.kind || '')}</small></div><span class="chat-tool-badge ${cls}">${esc(tag)}</span></div>`;
+          }).join('')}</div>
+        </div>`;
+      }
+      if (card.kind === 'links' && Array.isArray(card.items) && card.items.length) {
+        return `<div class="chat-tool-card is-links">
+          <div class="chat-tool-card-head">${esc(card.title || '🌐 相关来源')}</div>
+          <div class="chat-tool-link-list">${card.items.map(it => `
+            <a class="chat-tool-link-item" href="${esc(it.url)}" target="_blank" rel="noopener noreferrer">
+              <strong>${esc(it.title)}</strong>
+              ${it.subtitle ? `<small>${esc(it.subtitle.slice(0, 90))}</small>` : ''}
+            </a>
+          `).join('')}</div>
         </div>`;
       }
       return '';
@@ -803,6 +843,14 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           modal.append(photo);
           modal.onclose=()=>modal.replaceChildren();
           modal.showModal();
+        }
+        return;
+      }
+      const cinemaVodBtn=e.target.closest('[data-open-cinema-vod]');
+      if (cinemaVodBtn) {
+        const vodId=Number(cinemaVodBtn.dataset.openCinemaVod || 0);
+        if (vodId > 0) {
+          window.dispatchEvent(new CustomEvent('pocket-open-cinema-vod', { detail: { vodId } }));
         }
         return;
       }

@@ -294,7 +294,12 @@ async function runWebSearch(query) {
         return {
           ok: true,
           summary: `找到 ${items.length} 条搜索结果`,
-          result: { engine: 'bing', query: q, results: items }
+          result: { engine: 'bing', query: q, results: items },
+          card: {
+            kind: 'links',
+            title: `🌐 搜索结果：${q}`,
+            items: items.slice(0, 4).map(it => ({ title: it.title, subtitle: it.snippet, url: it.url }))
+          }
         };
       }
     }
@@ -314,7 +319,12 @@ async function runWebSearch(query) {
         return {
           ok: true,
           summary: `找到 ${items.length} 条搜索结果`,
-          result: { engine: 'duckduckgo', query: q, results: items }
+          result: { engine: 'duckduckgo', query: q, results: items },
+          card: {
+            kind: 'links',
+            title: `🌐 搜索结果：${q}`,
+            items: items.slice(0, 4).map(it => ({ title: it.title, subtitle: it.snippet, url: it.url }))
+          }
         };
       }
     }
@@ -369,7 +379,16 @@ async function runSearchGithubAi(query) {
     return {
       ok: true,
       summary: `检索到 ${items.length} 个热门仓库`,
-      result: { query: q, items }
+      result: { query: q, items },
+      card: {
+        kind: 'links',
+        title: `⭐ GitHub 热门项目：${q}`,
+        items: items.slice(0, 4).map(r => ({
+          title: `${r.name} (★ ${r.stars})`,
+          subtitle: [r.language, r.description].filter(Boolean).join(' · '),
+          url: r.url
+        }))
+      }
     };
   } catch {
     return { ok: false, summary: 'GitHub 数据解析失败', result: { error: 'invalid json' } };
@@ -423,10 +442,13 @@ async function runParseWatermarkFree(inputUrl) {
     },
     card: {
       kind: 'media',
+      mediaType: bestVideo ? 'video' : (imageUrls.length ? 'images' : 'audio'),
       title,
       subtitle: [platformLabel, author, mediaKind].filter(Boolean).join(' · '),
       cover,
-      videoUrl: bestVideo || bestAudio || imageUrls[0] || '',
+      videoUrl: bestVideo,
+      audioUrl: bestAudio,
+      images: imageUrls.slice(0, 9),
       imageCount: imageUrls.length
     }
   };
@@ -573,7 +595,12 @@ function runCheckServiceMonitor() {
     return {
       ok: true,
       summary: `共 ${items.length} 项：${okCount} 正常 / ${errCount} 异常`,
-      result: { total: items.length, okCount, errCount, items }
+      result: { total: items.length, okCount, errCount, items },
+      card: {
+        kind: 'monitor',
+        summary: `${okCount} 正常 / ${errCount} 异常`,
+        items: items.slice(0, 6)
+      }
     };
   } catch {
     return { ok: false, summary: '读取监控数据失败', result: { error: 'storage read failed' } };
@@ -686,7 +713,12 @@ function runManageCountdown(args) {
     return {
       ok: true,
       summary: `已新增倒计时「${title}」(${date})`,
-      result: { added: { ...item, diffDays }, total: list.length }
+      result: { added: { ...item, diffDays }, total: list.length },
+      card: {
+        kind: 'countdown',
+        title: '📅 已更新纪念日与倒计时',
+        items: [{ title, date, diffDays }]
+      }
     };
   }
 
@@ -699,7 +731,8 @@ function runManageCountdown(args) {
   return {
     ok: true,
     summary: `共 ${enriched.length} 条倒计时`,
-    result: { total: enriched.length, items: enriched }
+    result: { total: enriched.length, items: enriched },
+    card: enriched.length ? { kind: 'countdown', title: '📅 纪念日与倒计时', items: enriched.slice(0, 6) } : undefined
   };
 }
 

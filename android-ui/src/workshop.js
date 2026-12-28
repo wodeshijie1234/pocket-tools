@@ -44,6 +44,11 @@ export function initWorkshop(showToast) {
   const stickerai = createStickerStudioController(hooks);
   const aihot = createGithubAiHotController(hooks);
   const cinema = createCinemaController(hooks);
+  window.addEventListener('pocket-open-cinema-vod', e => {
+    const vodId = Number(e?.detail?.vodId || 0);
+    openRoute('cinema');
+    if (vodId > 0) setTimeout(() => cinema.openVodById?.(vodId), 120);
+  });
   const voiceAgent = createVoiceAgentController({
     showToast,
     openChat: () => openRoute('relay', document.querySelector('[data-pocket=chat]'), 'chat')
