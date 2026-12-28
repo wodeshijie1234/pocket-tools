@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.io.File;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -93,9 +94,11 @@ public class NativePhoneAgentRunner {
     private static final Pattern TAP_ONLY_RE = Pattern.compile(
             "^(?:帮我|请)?(?:点击|点一下|点开|按一下|点)\\s*([^\\s，,。]{1,14})$");
     private static final Pattern TYPE_ONLY_RE = Pattern.compile(
-            "^(?:帮我|请)?(?:输入|打字)\\s*(.+)$");
+            "^(?:帮我|请)?(?:输入|打字)\\s*(.{1,16})$");
     private static final Pattern SEARCH_ONLY_RE = Pattern.compile(
-            "^(?:帮我|请)?(?:搜索一下|搜一下|搜索|搜)\\s*(.+)$");
+            // 秒搜只服务「往可见输入框打字」的短指令；长复合指令（含任务编排词）必须走 LLM 规划，
+            // 否则会把整句任务误打进当前输入框导致任务凭空失败。
+            "^(?:帮我|请)?(?:搜索一下|搜一下|搜索|搜)\\s*(.{1,16})$");
 
     private final Context appCtx;
     private final Listener listener;
@@ -111,6 +114,84 @@ public class NativePhoneAgentRunner {
     private volatile long qwenSttDisabledUntilMs = 0L;
     private volatile String lastSttTag = "Qwen3";
     private volatile long lastPrewarmMs = 0L;
+
+    // ---- Chat-triggered one-shot goal support (流式对话入口) ----
+    public interface GoalResultListener {
+        void onGoalResult(String summary, boolean ok);
+    }
+    private volatile GoalResultListener goalResultListener = null;
+    private volatile boolean oneShot = false;
+    // quiet=true: floating pill hidden, progress mirrored into the status-bar chip.
+    // Toggled live: chat one-shot starts quiet; the pill's 隐藏 button and the
+    // notification's 显示操作 action switch it back and forth at any time.
+    private volatile boolean quietMode = false;
+    private volatile String lastQuietCaption = "";
+    private volatile String lastQuietState = "listening";
+    private volatile String ovUrl = "";
+    private volatile String ovKey = "";
+    private volatile String ovModel = "";
+    private volatile boolean ovVision = true;
+
+    /** Planner override coming from the chat station config; tried BEFORE the built-in DS/relay planners. */
+    public void setPlannerOverride(String url, String key, String model, boolean vision) {
+        this.ovUrl = url == null ? "" : url.trim();
+        this.ovKey = key == null ? "" : key.trim();
+        this.ovModel = model == null ? "" : model.trim();
+        this.ovVision = vision;
+    }
+
+    public void clearPlannerOverride() {
+        this.ovUrl = "";
+        this.ovKey = "";
+        this.ovModel = "";
+    }
+
+    public void setGoalResultListener(GoalResultListener l) {
+        this.goalResultListener = l;
+    }
+
+    /** Switch between floating-pill (foreground) and status-chip (background) rendering, live. */
+    public void setQuietMode(boolean q) {
+        if (quietMode == q) return;
+        quietMode = q;
+        PhoneAgentAccessibilityService.quietOverlay = q;
+        PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+        if (q) {
+            if (svc != null) svc.hideOverlay();
+            if (svc != null && sessionActive.get()) svc.showMiniDot(lastQuietState);
+        } else {
+            if (svc != null) svc.hideMiniDot();
+            if (sessionActive.get()) {
+                String cap = lastQuietCaption == null || lastQuietCaption.isEmpty() ? "持续聆听中…" : lastQuietCaption;
+                String st = lastQuietState == null ? "listening" : lastQuietState;
+                showOverlay(cap, "", st);
+            }
+        }
+    }
+
+    /** Run a single goal from the chat entry: no continuous mic listening, auto session teardown, fires goalResult. */
+    public void runGoalOneShot(String rawGoal) {
+        oneShot = true;
+        quietMode = true;
+        PhoneAgentAccessibilityService.quietOverlay = true;
+        runGoalInternal(rawGoal, null);
+    }
+
+    private void fireGoalResult(String summary, boolean ok) {
+        GoalResultListener l = goalResultListener;
+        goalResultListener = null;
+        if (l != null) {
+            String s = summary == null || summary.trim().isEmpty() ? "已完成" : summary.trim();
+            try { l.onGoalResult(s, ok); } catch (Throwable ignored) {}
+        }
+        if (oneShot) {
+            oneShot = false;
+            VoiceAgentForegroundService.updateStatus(appCtx,
+                    (ok ? "✓ 已完成：" : "⚠ ") + (summary == null || summary.trim().isEmpty() ? "已完成" : summary.trim()));
+            if (quietMode) sleepQuiet(2500); // leave the result visible on the chip briefly
+            stopSession("one_shot_done");
+        }
+    }
 
     public NativePhoneAgentRunner(Context ctx, Listener listener) {
         this.appCtx = ctx.getApplicationContext();
@@ -174,6 +255,8 @@ public class NativePhoneAgentRunner {
     }
 
     public void startSession() {
+        quietMode = false; // voice sessions always start in foreground pill mode
+        PhoneAgentAccessibilityService.quietOverlay = false;
         boolean alreadyActive = sessionActive.getAndSet(true);
         PhoneAgentAccessibilityService.setSessionActive(true);
         if (!VoiceAgentForegroundService.isRunning()) {
@@ -217,7 +300,10 @@ public class NativePhoneAgentRunner {
         PhoneAgentAccessibilityService.setSessionActive(false);
         VoiceAgentForegroundService.stop(appCtx);
         PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
-        if (svc != null) svc.hideOverlay();
+        if (svc != null) {
+            svc.hideOverlay();
+            svc.hideMiniDot();
+        }
         if (wasActive && !"user_close".equals(reason)) {
             listener.onSessionEnded(reason == null ? "" : reason);
         }
@@ -372,6 +458,10 @@ public class NativePhoneAgentRunner {
                     showOverlay("执行波动 · 自动续听", err, "listening");
                     notifyStatus(err + " · 继续说下一句", "listening");
                     sleepQuiet(550);
+                    if (oneShot) {
+                        fireGoalResult("执行失败：" + err, false);
+                        return;
+                    }
                     if (myGen == runGen.get() && sessionActive.get()) {
                         listener.onRequestListen();
                     }
@@ -401,11 +491,19 @@ public class NativePhoneAgentRunner {
 
         // 0ms Voice Exit / Cancel
         if (EXIT_RE.matcher(clean).matches()) {
+            if (oneShot) {
+                fireGoalResult("已退出语音控机", true);
+                return;
+            }
             stopSession("已退出语音控机");
             return;
         }
         if (CANCEL_RE.matcher(clean).matches()) {
             runningTask.set(false);
+            if (oneShot) {
+                fireGoalResult("已停手，未继续执行", false);
+                return;
+            }
             showOverlay("已停手 · 持续聆听中", "请直接说新指令", "listening");
             notifyStatus("已停手 · 请说新指令", "listening");
             sleepQuiet(200);
@@ -592,6 +690,10 @@ public class NativePhoneAgentRunner {
                         showOverlay("已取消该操作", "请继续说下一句", "listening");
                         notifyStatus("已取消 · 继续说下一句", "listening");
                         sleepQuiet(300);
+                        if (oneShot) {
+                            fireGoalResult("已取消该操作", false);
+                            return;
+                        }
                         if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
                         return;
                     }
@@ -609,7 +711,11 @@ public class NativePhoneAgentRunner {
                 if ("finish".equals(action) || "reply".equals(action)) {
                     runningTask.set(false);
                     String summary = act.optString("summary", plan.optString("summary", "已完成")).trim();
-                    if (summary.isEmpty()) summary = "已完成";
+                    if (summary.isEmpty() || "已完成".equals(summary)) {
+                        // 空汇报不是合格交付：用最后一步思考内容兜底，逼模型下次写清结果。
+                        summary = lastThought == null || lastThought.trim().isEmpty()
+                                ? "已完成（详情见执行过程）" : lastThought.trim();
+                    }
                     recordRecentTurn(goal, summary, curPkg);
                     svc.hapticTick(true);
                     trace("✅ 完成(读" + (usedSpec ? "0ms预" : capMs + "ms") + "/思" + llmMs + "ms)：" + summary);
@@ -620,6 +726,10 @@ public class NativePhoneAgentRunner {
                     }
                     notifyStatus(summary + " · 继续说下一句", "listening");
                     sleepQuiet("reply".equals(action) ? 800 : 300);
+                    if (oneShot) {
+                        fireGoalResult(summary, true);
+                        return;
+                    }
                     if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
                     return;
                 }
@@ -644,6 +754,16 @@ public class NativePhoneAgentRunner {
 
                 if ("wait".equals(action)) {
                     svc.waitForUiSettle("", 340, 650);
+                } else if ("web_search".equals(action)) {
+                    // 联网搜索：结果注入 history，下一轮模型基于结果行动；屏幕不动。
+                    String query = act.optString("text", act.optString("app", "")).trim();
+                    if (query.isEmpty()) query = goal;
+                    showOverlay("#" + turn + " 联网搜索「" + query + "」…", thought, "running");
+                    notifyStatus("#" + turn + " 联网搜索「" + query + "」…", "running");
+                    String res = searchWeb(query);
+                    history.add("#" + turn + " 联网搜索「" + query + "」结果：\n" + res);
+                    trace("🌐 #" + turn + " 搜索「" + query + "」" + res.length() + "字");
+                    showOverlay("#" + turn + " 已获取搜索结果", "基于结果继续下一步", "running");
                 } else {
                     boolean ok = performNativeAction(svc, action, act, x, y, sw, sh);
                     if (myGen != runGen.get() || !sessionActive.get()) return;
@@ -664,6 +784,10 @@ public class NativePhoneAgentRunner {
             showOverlay("本轮已完成", "继续说下一句指令", "listening");
             notifyStatus("本轮已完成 · 继续说下一句", "listening");
             sleepQuiet(300);
+            if (oneShot) {
+                fireGoalResult("本轮已完成", true);
+                return;
+            }
             if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
         }
     }
@@ -798,12 +922,163 @@ public class NativePhoneAgentRunner {
         showOverlay(ok ? "✓ 已" + label : "未生效：" + label, "继续说下一句指令", "listening");
         notifyStatus(ok ? "已" + label : "未生效：" + label, "listening");
         sleepQuiet(280);
+        if (oneShot) {
+            fireGoalResult((ok ? "已" : "未生效：") + label, ok);
+            return;
+        }
         if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
+    }
+
+    /** Bing web search for the planner: returns compact top results (title + snippet). */
+    private String searchWeb(String query) {
+        HttpURLConnection conn = null;
+        try {
+            String q = java.net.URLEncoder.encode(query, "UTF-8");
+            conn = (HttpURLConnection) new URL("https://www.bing.com/search?q=" + q + "&mkt=zh-CN&count=8").openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(10000);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36");
+            conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
+            int code = conn.getResponseCode();
+            InputStream is = code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream();
+            String html = readStream(is);
+            if (html.isEmpty()) return "(搜索无结果)";
+            StringBuilder sb = new StringBuilder();
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("<li class=\"b_algo\".*?</li>", java.util.regex.Pattern.DOTALL)
+                    .matcher(html);
+            int n = 0;
+            while (m.find() && n < 6) {
+                String block = m.group();
+                String title = stripTags(firstMatch(block, "<h2[^>]*>(.*?)</h2>"));
+                String snippet = stripTags(firstMatch(block, "<p[^>]*>(.*?)</p>"));
+                if (title.isEmpty() && snippet.isEmpty()) continue;
+                n++;
+                    sb.append(n).append(". ").append(title);
+                    if (!snippet.isEmpty()) sb.append("：").append(snippet.length() > 220 ? snippet.substring(0, 220) : snippet);
+                sb.append('\n');
+            }
+            if (sb.length() == 0) return "(搜索页解析不到结果，可能被反爬)";
+            String result = sb.toString().trim();
+            // 电影/排片类查询总是补豆瓣「正在上映」结构化清单（权威、可直连、易解析）。
+            if (query.matches(".*(电影|影院|排片|上映|热映|影片|票房).*")) {
+                String douban = fetchDoubanNowplaying(extractCitySlug(query));
+                if (!douban.isEmpty()) {
+                    result = result + "\n【豆瓣正在上映清单】\n" + douban;
+                }
+            }
+            return result;
+        } catch (Throwable t) {
+            return "(搜索失败：" + (t.getMessage() == null ? "网络异常" : t.getMessage()) + ")";
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String extractCitySlug(String query) {
+        String[][] cities = {
+            {"深圳","shenzhen"},{"北京","beijing"},{"上海","shanghai"},{"广州","guangzhou"},
+            {"杭州","hangzhou"},{"成都","chengdu"},{"武汉","wuhan"},{"南京","nanjing"},
+            {"西安","xian"},{"重庆","chongqing"},{"天津","tianjin"},{"长沙","changsha"}
+        };
+        for (String[] c : cities) {
+            if (query.contains(c[0])) return c[1];
+        }
+        return "guangzhou"; // 未指明城市时默认广州（铁律8约定）
+    }
+
+    /** Douban now-playing list for a city: title | score | release year | region. */
+    private String fetchDoubanNowplaying(String citySlug) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL("https://movie.douban.com/cinema/nowplaying/" + citySlug + "/").openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(10000);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0");
+            conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
+            int code = conn.getResponseCode();
+            InputStream is = code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream();
+            String html = readStream(is);
+            if (html.isEmpty()) return "";
+            java.util.List<String> titles = new java.util.ArrayList<>();
+            java.util.List<String> scores = new java.util.ArrayList<>();
+            java.util.List<String> releases = new java.util.ArrayList<>();
+            java.util.List<String> regions = new java.util.ArrayList<>();
+            java.util.regex.Matcher mt = java.util.regex.Pattern.compile("data-title=\"([^\"]+)\"").matcher(html);
+            java.util.regex.Matcher ms = java.util.regex.Pattern.compile("data-score=\"([^\"]*)\"").matcher(html);
+            java.util.regex.Matcher mr = java.util.regex.Pattern.compile("data-release=\"([^\"]*)\"").matcher(html);
+            java.util.regex.Matcher mg = java.util.regex.Pattern.compile("data-region=\"([^\"]*)\"").matcher(html);
+            while (mt.find()) { titles.add(mt.group(1)); scores.add(ms.find() ? ms.group(1) : ""); releases.add(mr.find() ? mr.group(1) : ""); regions.add(mg.find() ? mg.group(1) : ""); }
+            StringBuilder sb = new StringBuilder();
+            int n = Math.min(12, titles.size());
+            for (int i = 0; i < n; i++) {
+                String score = scores.get(i);
+                sb.append(i + 1).append(". ").append(titles.get(i))
+                  .append("｜评分").append(score.isEmpty() || "0".equals(score) ? "暂无" : score)
+                  .append("｜").append(regions.get(i)).append("｜上映").append(releases.get(i)).append('\n');
+            }
+            return sb.toString().trim();
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String firstMatch(String text, String regex) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(regex, java.util.regex.Pattern.DOTALL).matcher(text);
+        return m.find() ? m.group(1) : "";
+    }
+
+    private static String stripTags(String html) {
+        if (html == null) return "";
+        return html.replaceAll("<[^>]+>", "").replaceAll("\\s+", " ").trim();
+    }
+
+    /** Agent-driven deliverable: build a real xlsx/docx/txt/csv file, save a public copy and pop the share sheet. */    private boolean performMakeDoc(JSONObject act) {
+        try {
+            String docType = act.optString("docType", "xlsx").trim().toLowerCase(Locale.ROOT);
+            String title = act.optString("title", "").trim();
+            String content = act.optString("content", "");
+            if (content.trim().isEmpty()) return false;
+            long now = System.currentTimeMillis();
+            String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmm", Locale.ROOT).format(new java.util.Date(now));
+            String stem = (title.isEmpty() ? "汇总" : title).replaceAll("[\\\\/:*?\"<>|]", "_");
+            stem = stem.substring(0, Math.min(40, stem.length()));
+            String displayName = stem + "-" + stamp;
+
+            File file;
+            if ("xlsx".equals(docType)) {
+                file = SimpleDocWriter.buildXlsx(appCtx, title.isEmpty() ? stem : title, content, displayName);
+            } else if ("docx".equals(docType)) {
+                file = DocStudioPlugin.buildDocxFromText(appCtx, title, content, displayName);
+            } else if ("csv".equals(docType)) {
+                file = SimpleDocWriter.buildText(appCtx, content, displayName + ".csv");
+            } else if ("txt".equals(docType)) {
+                file = SimpleDocWriter.buildText(appCtx, content, displayName + ".txt");
+            } else {
+                return false;
+            }
+            SimpleDocWriter.saveToDownloads(appCtx, file, SimpleDocWriter.mimeFor(file.getName()));
+            String fileName = file.getName();
+            appCtx.getMainExecutor().execute(() ->
+                    SimpleDocWriter.shareFile(appCtx, file, SimpleDocWriter.mimeFor(fileName), title));
+            trace("📄 生成文档：" + fileName);
+            return true;
+        } catch (Throwable t) {
+            trace("⚠ 文档生成失败: " + (t.getMessage() == null ? "未知异常" : t.getMessage()));
+            return false;
+        }
     }
 
     private boolean performNativeAction(
             PhoneAgentAccessibilityService svc, String action, JSONObject act,
             float x, float y, int sw, int sh) {
+        if ("make_doc".equals(action)) {
+            return performMakeDoc(act);
+        }
         switch (action) {
             case "tap":
                 if (x <= 0f && y <= 0f) return false;
@@ -889,21 +1164,31 @@ public class NativePhoneAgentRunner {
         boolean useReasoningStream = !stuckHint.isEmpty();
 
         String sysPrompt = "你是极速精准的安卓手机控机智能体，所有坐标采用0~1000归一化网格(左上0,0 右下1000,1000)。仅输出单行JSON:\n"
-                + "单步:{\"thought\":\"8字内\",\"action\":\"launch|tap|double_tap|type|scroll_down|scroll_up|swipe_left|swipe_right|back|home|wait|ask_confirm|reply|finish\",\"id\":0,\"x\":0,\"y\":0,\"text\":\"\",\"submit\":false,\"app\":\"\",\"reason\":\"\",\"summary\":\"\"}\n"
+                + "单步:{\"thought\":\"8字内\",\"action\":\"launch|tap|double_tap|type|scroll_down|scroll_up|swipe_left|swipe_right|back|home|wait|web_search|make_doc|ask_confirm|reply|finish\",\"id\":0,\"x\":0,\"y\":0,\"text\":\"\",\"submit\":false,\"app\":\"\",\"reason\":\"\",\"summary\":\"\"}\n"
                 + "多步连招(当本页多个连续控件都已明确可见时用,最多2~3步):{\"thought\":\"8字内\",\"steps\":[{...},{...}]}\n"
+                + "联网搜索:{\"thought\":\"8字内\",\"action\":\"web_search\",\"text\":\"搜索关键词\",\"summary\":\"\"}——结果自动注入下一轮上下文\n"
+                + "文档产出:{\"thought\":\"8字内\",\"action\":\"make_doc\",\"docType\":\"xlsx|docx|txt|csv\",\"title\":\"文档标题\",\"content\":\"文件内容\",\"summary\":\"一句话结果说明\"}\n"
+                + "  make_doc规则:用户要求「汇总成表格/整理成文档/导出文件/发我一份」时使用。docType=xlsx时content必须为标准CSV(第一行为表头,逗号分隔,字段含逗号用双引号包裹);docType=docx时content为纯文本(可用#标题/##小节/**加粗**);生成后系统自动弹出分享面板并保存到下载目录,随后输出finish。\n"
+                + "  【交付纪律】用户明确要求产出文件时，必须用手头已有信息生成初稿并交付：缺的字段留空或标注「待核实」，绝不允许以「数据不完整/无法核实」为由拒绝生成交付物——宁交初稿，不空手而归；数据边界在finish的summary里说明即可。\n"
+                + "  【xlsx内容格式示例】content必须形如：\"电影名称,评分,上映日期\\n流浪地球2,8.3,2023-01-22\\n哪吒2,8.5,2025-01-29\"——每行一条数据，英文逗号分隔，\\n换行，严禁用竖线|或中文逗号；数据行必须来自已获取的搜索/豆瓣结果，逐条填入。\n"
                 + "铁律:\n"
                 + "1.控件格式[id]名称(类型@x,y);若附带截图,图上红色数字标号与控件列表id一一对应,看图找红色数字直接填id即可精准命中纯图标或同名按钮!\n"
                 + "2.优先填id;无对应id时填归一化x,y(0~1000)。\n"
                 + "3.【最高铁律-严禁敲软键盘】绝对禁止点击屏幕下方的26键/9键软键盘任何字母、拼音或数字按键！输入任何文字必须且只能用一条 type 动作（填输入框id、text与submit:true）直接整句写入并自动提交！\n"
                 + "4.【微信/QQ发消息标准流程】①点击列表中的目标联系人(未看到则点顶部搜索→用type搜联系人名→点搜索结果中的联系人)；②进入聊天页后若看到「按住说话」可先点「切换到键盘」或直接用type(系统会自动切键盘并整句写入)；③用一条 type(text=\"要发的消息\",submit:true) 整句填入，若右侧出现绿色「发送」按钮直接点击发送并立刻输出finish，无需多余wait！\n"
-                + "5.目标已达成立刻输出finish(填summary)绝不乱点;指令模糊/无关严禁猜危险按钮,必须输出reply反问(绝不要用ask_confirm反问)。\n"
-                + "6.用户说「给某人发消息/发个XX」未指定应用时默认直接打开微信(com.tencent.mm)发消息;仅在真正支付/转账/删除/退出账号前用ask_confirm,普通聊天发消息直接执行不弹窗。";
+                + "5.【多段任务铁律】用户指令含多个子任务（例如 搜索→查看详情→整理信息→make_doc导出文件）时，必须按顺序依次全部完成：每做完一段立刻继续下一段，中途绝不输出 finish/reply！仅当所有子任务全部做完、或某段确实无法继续时才输出 finish(填summary并说明做到哪一步)。单一简单小任务目标达成立刻输出finish绝不乱点。指令模糊/无关严禁猜危险按钮,必须输出reply反问(绝不要用ask_confirm反问)。\n"
+                + "6.用户说「给某人发消息/发个XX」未指定应用时默认直接打开微信(com.tencent.mm)发消息;仅在真正支付/转账/删除/退出账号前用ask_confirm,普通聊天发消息直接执行不弹窗。\n"
+                + "7.【实时信息获取路线-按序尝试】需要实时数据（电影排片/票价/新闻/天气/价格等）时：①优先打开手机上已装的对应App（美团/猫眼/大众点评等）；launch 返回未生效=未安装，立即换路线绝不重试同一包名！②App 没有 → launch 打开浏览器 → type 输入搜索词（如「广州 猫眼 电影排片 票价」）→ 点击进入权威来源详情页 → 用 scroll_down 翻页读屏收集数据；③web_search 可先用于快速了解概况。拿到屏幕或搜索数据后必须 make_doc 整理交付，绝不允许空手 finish；数据不全标「待核实」。\n"
+                + "8.【搜索不足继续搜】web_search 结果不够具体时，换更精准的关键词再搜（同一任务最多搜3次）；涉及城市/位置且用户未说明时，默认使用广州查询一次，并把结果整理交付；禁止因缺位置信息而直接 finish 空手收工，若确需用户补充则用 reply 提问（如「请告诉我你在哪个城市」）。\n";
 
         StringBuilder userSb = new StringBuilder();
         userSb.append("目标：").append(goal).append("\n\n");
-        String recentCtx = formatRecentTurns();
-        if (!recentCtx.isEmpty()) {
-            userSb.append("最近对话：\n").append(recentCtx).append("\n\n");
+        // 聊天发起的 one-shot 任务相互独立：不携带语音连续对话的历史（避免上轮失败经验污染新任务）。
+        if (!oneShot) {
+            String recentCtx = formatRecentTurns();
+            if (!recentCtx.isEmpty()) {
+                userSb.append("最近对话：\n").append(recentCtx).append("\n\n");
+            }
         }
         userSb.append("当前应用：").append(pkg).append("\n\n");
         if (userConfirmedSensitive) {
@@ -923,6 +1208,27 @@ public class NativePhoneAgentRunner {
         userSb.append(tree.isEmpty() ? "(无障碍树为空，请按截图红色标号或0~1000坐标操作)" : tree);
         userSb.append("\n\n输出单行 JSON：");
 
+        // No planner available at all (no chat override, no built-in keys): fail fast with clear guidance.
+        if (ovUrl.isEmpty() && DS_KEY.isEmpty() && FALLBACK_KEY.isEmpty()) {
+            throw new RuntimeException("手机助手还没有可用的大模型：请在「流式对话」右上角⚙配置接口和模型后再试（打开App等简单指令不受影响）");
+        }
+
+        // 0. Chat station planner override (流式对话站点配置优先，失败自动落回内置引擎)
+        if (!ovUrl.isEmpty() && !ovKey.isEmpty() && !ovModel.isEmpty()) {
+            // 用户自己的站点响应可能偏慢：读超时放宽到 20s，且失败自动重试一次再降级。
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    JSONObject payload = new JSONObject();
+                    payload.put("model", ovModel);
+                    payload.put("max_tokens", 1600);
+                    payload.put("messages", buildMessages(sysPrompt, userSb.toString(), (ovVision && attachImg) ? b64 : ""));
+                    String body = postJson(ovUrl, ovKey, payload.toString(), 5000, 20000);
+                    JSONObject act = parseLlmPlan(body);
+                    if (act != null) return act;
+                } catch (Throwable ignored) {}
+            }
+        }
+
         // 1. Primary: Official DeepSeek-V4.1-Flash
         //    - Fast path: thinking.type=disabled (~570ms text / ~1.2s SoM vision, zero wasted reasoning tokens!)
         //    - Escalated path (stuck/complex): reasoning_effort=minimal + live SSE streaming thought updates!
@@ -934,13 +1240,13 @@ public class NativePhoneAgentRunner {
             payload.put("messages", buildMessages(sysPrompt, userSb.toString(), attachImg ? b64 : ""));
 
             if (useReasoningStream) {
-                payload.put("max_tokens", 650);
+                payload.put("max_tokens", 1600);
                 payload.put("reasoning_effort", "minimal");
                 payload.put("stream", true);
                 JSONObject act = postDeepSeekSseStream(DS_URL, DS_KEY, payload.toString(), 4500, 9500, thoughtCb);
                 if (act != null) return act;
             } else {
-                payload.put("max_tokens", 320);
+                payload.put("max_tokens", 1600);
                 payload.put("thinking", new JSONObject().put("type", "disabled"));
                 String body = postJson(DS_URL, DS_KEY, payload.toString(), 4500, 8500);
                 JSONObject act = parseLlmPlan(body);
@@ -953,7 +1259,7 @@ public class NativePhoneAgentRunner {
             JSONObject payload = new JSONObject();
             payload.put("model", FALLBACK_MODEL);
             payload.put("temperature", 0.1);
-            payload.put("max_tokens", 320);
+            payload.put("max_tokens", 1600);
             payload.put("reasoning_effort", "low");
             payload.put("messages", buildMessages(sysPrompt, userSb.toString(), attachImg ? b64 : ""));
 
@@ -961,7 +1267,10 @@ public class NativePhoneAgentRunner {
             JSONObject act = parseLlmPlan(body);
             if (act != null) return act;
         } catch (Throwable t) {
-            throw new RuntimeException("思考超时，请再说一次");
+            boolean hasAnyKey = !ovKey.isEmpty() || !DS_KEY.isEmpty() || !FALLBACK_KEY.isEmpty();
+            throw new RuntimeException(hasAnyKey
+                    ? "思考超时，请再说一次"
+                    : "手机助手还没有可用的大模型：请在「流式对话」右上角⚙配置接口和模型后再试（打开App等简单指令不受影响）");
         }
         return null;
     }
@@ -1421,11 +1730,20 @@ public class NativePhoneAgentRunner {
     }
 
     private void showOverlay(String text, String thought, String mode) {
+        if (quietMode) return; // background mode: pill hidden, status chip carries the progress
         PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
         if (svc != null) svc.showOverlay(text, thought, mode);
     }
 
     private void notifyStatus(String caption, String state) {
+        if (quietMode) {
+            lastQuietCaption = caption;
+            lastQuietState = state;
+            PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+            if (svc != null) svc.showMiniDot(state); // keep the dot color in sync
+            if ("confirm".equals(state)) VoiceAgentForegroundService.showConfirm(appCtx, caption);
+            else VoiceAgentForegroundService.updateStatus(appCtx, caption);
+        }
         listener.onStatus(caption, state);
     }
 

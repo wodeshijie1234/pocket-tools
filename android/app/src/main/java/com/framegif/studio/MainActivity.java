@@ -137,6 +137,39 @@ public class MainActivity extends BridgeActivity {
         super.onStart();
         MonitorJobService.setForeground(true);
         guard.started();
+        handleNavigateIntent(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleNavigateIntent(intent);
+    }
+
+    // Status-bar chip tap -> reopen the chat control screen (deep link into the WebView SPA).
+    private void handleNavigateIntent(Intent intent) {
+        if (intent == null || !"chat".equals(intent.getStringExtra("pocket_navigate"))) return;
+        try { intent.removeExtra("pocket_navigate"); } catch (Throwable ignored) {}
+        navigateWebViewToChat();
+    }
+
+    private void navigateWebViewToChat() {
+        if (bridge == null || bridge.getWebView() == null) return;
+        final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        final int[] attempts = {0};
+        final Runnable[] task = new Runnable[1];
+        task[0] = () -> {
+            if (isFinishing() || isDestroyed()) return;
+            attempts[0]++;
+            bridge.getWebView().evaluateJavascript(
+                "typeof window.__pocketNavigate==='function' ? (window.__pocketNavigate('chat')===true) : false", value -> {
+                    if (value == null || !value.contains("true")) {
+                        // SPA bundle not evaluated yet: retry briefly, then give up silently.
+                        if (attempts[0] < 20) h.postDelayed(task[0], 300L);
+                    }
+                });
+        };
+        h.post(task[0]);
     }
 
     @Override public void onPause() {
@@ -183,6 +216,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(PocketSettingsPlugin.class);
         registerPlugin(OtaUpdaterPlugin.class);
         registerPlugin(PhoneAgentPlugin.class);
+        registerPlugin(OcrPlugin.class);
         registerPlugin(CinemaPlayerPlugin.class);
         super.onCreate(savedInstanceState);
         if (bridge == null) return;

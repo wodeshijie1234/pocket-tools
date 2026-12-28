@@ -858,6 +858,16 @@ async function runControlPhone(goal) {
     await window.__mockPhoneAgent.runNativeGoal({ goal: g });
     return { ok: true, summary: `已下发控机：「${g}」`, result: { ok: true, goal: g } };
   }
+  // 增强通道：聊天线程注册的执行体（一次性后台执行 + 等待真实结果 + 复用当前站点模型）。
+  if (typeof window.__phoneGoalRunner === 'function') {
+    const r = await window.__phoneGoalRunner(g).catch(() => null);
+    const ok = Boolean(r?.ok);
+    return {
+      ok,
+      summary: (ok ? '已执行：' : '未完成：') + String(r?.summary || '无结果').slice(0, 80),
+      result: r || { ok: false, goal: g }
+    };
+  }
   if (!hasNativePhoneAgent()) {
     return { ok: false, summary: '仅安卓真机支持操控手机', result: { error: '当前为网页预览环境，无法执行安卓控机' } };
   }

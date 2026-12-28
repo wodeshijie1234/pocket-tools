@@ -38,7 +38,7 @@ android {
         applicationId "com.framegif.studio"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 163
+        versionCode 164
         versionName "5.5.4"
         buildConfigField "String", "DEEPSEEK_KEY", escapeBuildConfigStr((localSecrets['DEEPSEEK_KEY'] ?: System.getenv('POCKET_DEEPSEEK_KEY') ?: '').toString())
         buildConfigField "String", "SILICONFLOW_KEY", escapeBuildConfigStr((localSecrets['SILICONFLOW_KEY'] ?: System.getenv('POCKET_SILICONFLOW_KEY') ?: '').toString())
@@ -64,6 +64,8 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+    // On-device (bundled, offline) Chinese text recognition — no Google Play Services needed.
+    implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

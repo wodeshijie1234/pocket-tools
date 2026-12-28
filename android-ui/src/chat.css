@@ -137,6 +137,13 @@
   .chat-empty > svg {display:none}
 }
 
+/* 手机操作模式切换按钮（仅图标，无大底） */
+.chat-phone-btn {flex:none;min-width:36px;min-height:36px;padding:0 4px;border:none;background:transparent;font-size:1.15rem;line-height:1;cursor:pointer;border-radius:10px;opacity:.75}
+.chat-phone-btn.active {background:var(--blue-soft);opacity:1}
+@media(max-height:540px) {
+  #tool-content .chat-phone-btn {min-width:30px;height:30px;min-height:30px;padding:0 3px}
+}
+
 /* Full Agent Tool-Calling Toggle & Visual Cards */
 .chat-tools-toggle{width:34px;height:34px;border-radius:10px;border:1px solid var(--line,rgba(15,23,42,.1));background:transparent;color:var(--muted,#64748b);display:grid;place-items:center;flex:none;cursor:pointer;transition:all .16s ease}
 .chat-tools-toggle svg{width:16px;height:16px}

@@ -67,11 +67,24 @@ public class PhoneAgentPlugin extends Plugin {
     private Thread audioThread;
     private NativePhoneAgentRunner nativeRunner;
 
+    // Static bridges for the status-bar chip: notification action buttons and the
+    // pill's hide button reach the runner without going through the WebView bridge.
+    private static volatile NativePhoneAgentRunner sRunner = null;
+
+    public static void dispatchNotificationConfirm(boolean allowed) {
+        NativePhoneAgentRunner r = sRunner;
+        if (r != null) r.resolveConfirm(allowed);
+    }
+
+    public static void dispatchQuiet(boolean quiet) {
+        NativePhoneAgentRunner r = sRunner;
+        if (r != null) r.setQuietMode(quiet);
+    }
+
     @Override
     public void load() {
         super.load();
-        nativeRunner = new NativePhoneAgentRunner(getContext(), new NativePhoneAgentRunner.Listener() {
-            @Override
+        nativeRunner = new NativePhoneAgentRunner(getContext(), new NativePhoneAgentRunner.Listener() {            @Override
             public void onStatus(String caption, String state) {
                 JSObject evt = new JSObject();
                 evt.put("caption", caption);
@@ -130,6 +143,8 @@ public class PhoneAgentPlugin extends Plugin {
                 notifyListeners("agentStoppedByUser", evt);
             }
         });
+        sRunner = nativeRunner;
+        PhoneAgentAccessibilityService.setOnQuietCallback(quiet -> dispatchQuiet(quiet));
         PhoneAgentAccessibilityService.setOnStopCallback(() -> {
             IO.execute(() -> {
                 stopAudioCaptureInternal(true);
@@ -678,7 +693,56 @@ public class PhoneAgentPlugin extends Plugin {
             call.reject("指令为空");
             return;
         }
-        if (nativeRunner != null) {
+        if (nativeRunner == null) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("reason", "unavailable");
+            call.resolve(ret);
+            return;
+        }
+        // "oneshot" (chat entry): run a single goal, fire goalResult, auto teardown.
+        // default (skydive keyboard): legacy behavior — keep the voice session alive after the goal.
+        boolean oneshot = "oneshot".equals(call.getString("mode", ""));
+        if (oneshot) {
+            // Only reject when an action loop is genuinely mid-flight. A live voice session
+            // (sessionActive) or ongoing STT (transcribing) must NOT block a chat goal:
+            // runGoalInternal takes over the mic/session by itself.
+            if (nativeRunner.isRunningTask()) {
+                JSObject ret = new JSObject();
+                ret.put("ok", false);
+                ret.put("reason", "busy");
+                call.resolve(ret);
+                return;
+            }
+            PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+            if (svc == null) {
+                JSObject ret = new JSObject();
+                ret.put("ok", false);
+                ret.put("reason", "no_a11y");
+                call.resolve(ret);
+                return;
+            }
+            // Optional planner override from the chat station config (tried before built-in engines).
+            String pUrl = call.getString("plannerUrl", "");
+            String pKey = call.getString("plannerKey", "");
+            String pModel = call.getString("plannerModel", "");
+            boolean pVision = call.getBoolean("plannerVision", true);
+            final boolean useOverride = !pUrl.trim().isEmpty() && !pKey.trim().isEmpty() && !pModel.trim().isEmpty();
+            if (useOverride) {
+                nativeRunner.setPlannerOverride(pUrl, pKey, pModel, pVision);
+            } else {
+                nativeRunner.clearPlannerOverride();
+            }
+            nativeRunner.setGoalResultListener((summary, ok) -> {
+                if (useOverride) nativeRunner.clearPlannerOverride();
+                JSObject evt = new JSObject();
+                evt.put("summary", summary);
+                evt.put("ok", ok);
+                notifyListeners("goalResult", evt);
+            });
+            stopAudioCaptureInternal(true);
+            nativeRunner.runGoalOneShot(goal);
+        } else {
             stopAudioCaptureInternal(true);
             nativeRunner.runGoal(goal);
         }

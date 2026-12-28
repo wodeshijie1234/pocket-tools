@@ -18,10 +18,20 @@ import androidx.core.content.ContextCompat;
 /**
  * Keeps Android 11+ (API 30+) microphone capture and network execution alive
  * when the user switches to WeChat/Douyin/Taobao/Home during a continuous voice session.
+ *
+ * Also doubles as the status chip for the background (quiet) agent mode:
+ * while the floating pill is hidden, step progress / confirmations / results
+ * are mirrored here, and tapping the chip reopens the chat control screen.
  */
 public class VoiceAgentForegroundService extends Service {
-    public static final String CHANNEL_ID = "pocket_voice_agent";
+    // v2 channel: the old "pocket_voice_agent" channel was created on user devices with
+    // IMPORTANCE_MIN by older releases; channel importance is immutable once created,
+    // so a fresh channel id is the only way to make the chip visible again.
+    public static final String CHANNEL_ID = "pocket_voice_agent_v2";
     public static final int NOTIF_ID = 2401;
+    public static final String ACTION_CONFIRM_ALLOW = "pocket_agent_confirm_allow";
+    public static final String ACTION_CONFIRM_DENY = "pocket_agent_confirm_deny";
+    public static final String ACTION_SHOW_OVERLAY = "pocket_agent_show_overlay";
     private static volatile boolean running = false;
 
     public static boolean isRunning() {
@@ -55,25 +65,82 @@ public class VoiceAgentForegroundService extends Service {
         } catch (Throwable ignored) {}
     }
 
-    @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
+    /** Mirror live step progress into the status-bar chip (quiet/background mode). */
+    public static void updateStatus(Context ctx, String text) {
+        post(ctx, "口袋妖怪 · 手机助手运行中", text == null || text.isEmpty() ? "后台执行中…" : text, false);
+    }
+
+    /** Sensitive-action confirmation surfaced as notification action buttons (quiet mode). */
+    public static void showConfirm(Context ctx, String prompt) {
+        post(ctx, "口袋妖怪 · 手机助手等待确认", prompt == null || prompt.isEmpty() ? "敏感操作需要确认" : prompt, true);
+    }
+
+    private static void post(Context ctx, String title, String text, boolean confirm) {
+        if (ctx == null || !running) return;
+        VoiceAgentForegroundService self = runningInstance;
+        if (self == null) return;
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.notify(NOTIF_ID, self.buildNotif(title, text, confirm));
+        } catch (Throwable ignored) {}
+    }
+
+    private static volatile VoiceAgentForegroundService runningInstance = null;
+
+    private Notification buildNotif(String title, String text, boolean confirm) {
         ensureChannel();
         Intent launch = new Intent(this, MainActivity.class);
         launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+        launch.putExtra("pocket_navigate", "chat");
         PendingIntent pi = PendingIntent.getActivity(
-                this, 0, launch,
+                this, 1001, launch,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
-        Notification notif = new NotificationCompat.Builder(this, CHANNEL_ID)
+        NotificationCompat.Builder b = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("口袋妖怪 · 语音控机聆听中")
-                .setContentText("跨应用持续收音保活中，可随时直接说指令或点顶部停止")
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
                 .setOngoing(true)
                 .setSilent(true)
+                .setOnlyAlertOnce(true)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
-                .setContentIntent(pi)
-                .build();
+                .setContentIntent(pi);
 
+        if (confirm) {
+            b.addAction(0, "允许", actionPi(ACTION_CONFIRM_ALLOW, 2001));
+            b.addAction(0, "取消", actionPi(ACTION_CONFIRM_DENY, 2002));
+        } else {
+            b.addAction(0, "显示操作", actionPi(ACTION_SHOW_OVERLAY, 2003));
+        }
+        return b.build();
+    }
+
+    private PendingIntent actionPi(String action, int reqCode) {
+        Intent i = new Intent(this, VoiceAgentForegroundService.class).setAction(action);
+        return PendingIntent.getService(this, reqCode, i,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        ensureChannel();
+        String action = intent == null ? null : intent.getAction();
+        if (ACTION_CONFIRM_ALLOW.equals(action)) {
+            PhoneAgentPlugin.dispatchNotificationConfirm(true);
+            return START_NOT_STICKY;
+        }
+        if (ACTION_CONFIRM_DENY.equals(action)) {
+            PhoneAgentPlugin.dispatchNotificationConfirm(false);
+            return START_NOT_STICKY;
+        }
+        if (ACTION_SHOW_OVERLAY.equals(action)) {
+            PhoneAgentPlugin.dispatchQuiet(false);
+            return START_NOT_STICKY;
+        }
+        runningInstance = this;
+        Notification notif = buildNotif("口袋妖怪 · 语音控机聆听中",
+                "跨应用持续收音保活中，可随时直接说指令或点顶部停止", false);
         try {
             boolean hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                     == PackageManager.PERMISSION_GRANTED;
@@ -121,6 +188,7 @@ public class VoiceAgentForegroundService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        runningInstance = null;
         super.onDestroy();
     }
 

@@ -3,6 +3,7 @@ package com.framegif.studio;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -1561,5 +1562,71 @@ public class DocStudioPlugin extends Plugin {
         } catch (Exception e) {
             call.resolve(new JSObject().put("ok", false).put("error", "未找到可打开该文档的应用"));
         }
+    }
+
+    /**
+     * Static docx builder for the phone agent's make_doc action (reuses the same
+     * hand-rolled OOXML structure as textToDocx; plain paragraphs/headings, no POI).
+     * Safe to call from any background thread.
+     */
+    public static File buildDocxFromText(Context ctx, String title, String text, String displayName) throws Exception {
+        if (displayName == null || displayName.trim().isEmpty()) {
+            displayName = "汇总文档-" + System.currentTimeMillis() + ".docx";
+        }
+        StringBuilder body = new StringBuilder();
+        if (title != null && !title.trim().isEmpty()) {
+            body.append("<w:p><w:pPr><w:jc w:val=\"center\"/><w:spacing w:after=\"240\"/></w:pPr>")
+                .append("<w:r><w:rPr><w:b/><w:sz w:val=\"36\"/></w:rPr><w:t>")
+                .append(xmlEsc(title.trim())).append("</w:t></w:r></w:p>");
+        }
+        String[] lines = (text == null ? "" : text).replace("\r\n", "\n").replace("\r", "\n").split("\n", -1);
+        for (String raw : lines) {
+            String line = raw.trim();
+            if (line.isEmpty()) {
+                body.append("<w:p><w:pPr><w:spacing w:after=\"120\"/></w:pPr></w:p>");
+                continue;
+            }
+            if (line.startsWith("## ")) {
+                body.append("<w:p><w:pPr><w:spacing w:before=\"180\" w:after=\"120\"/></w:pPr>")
+                    .append("<w:r><w:rPr><w:b/><w:sz w:val=\"28\"/></w:rPr><w:t>")
+                    .append(xmlEsc(line.substring(3).trim())).append("</w:t></w:r></w:p>");
+            } else if (line.startsWith("# ")) {
+                body.append("<w:p><w:pPr><w:spacing w:before=\"220\" w:after=\"140\"/></w:pPr>")
+                    .append("<w:r><w:rPr><w:b/><w:sz w:val=\"32\"/></w:rPr><w:t>")
+                    .append(xmlEsc(line.substring(2).trim())).append("</w:t></w:r></w:p>");
+            } else {
+                boolean bold = line.startsWith("**") && line.endsWith("**") && line.length() > 4;
+                String content = bold ? line.substring(2, line.length() - 2) : line;
+                body.append("<w:p><w:pPr><w:spacing w:after=\"140\" w:line=\"320\" w:lineRule=\"auto\"/></w:pPr>")
+                    .append("<w:r><w:rPr>").append(bold ? "<w:b/>" : "").append("<w:sz w:val=\"24\"/></w:rPr><w:t xml:space=\"preserve\">")
+                    .append(xmlEsc(content)).append("</w:t></w:r></w:p>");
+            }
+        }
+        String documentXml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+            + "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+            + "<w:body>" + body
+            + "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/></w:sectPr>"
+            + "</w:body></w:document>";
+        String contentTypes = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+            + "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+            + "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+            + "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+            + "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>"
+            + "</Types>";
+        String rootRels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+            + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+            + "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>"
+            + "</Relationships>";
+
+        File dir = new File(ctx.getCacheDir(), "agent-docs");
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new Exception("无法创建输出目录");
+        String safeName = displayName.endsWith(".docx") ? displayName : displayName + ".docx";
+        File outFile = new File(dir, safeName.replaceAll("[\\\\/:*?\"<>|]", "_"));
+        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(outFile))) {
+            putZipUtf8(zos, "[Content_Types].xml", contentTypes);
+            putZipUtf8(zos, "_rels/.rels", rootRels);
+            putZipUtf8(zos, "word/document.xml", documentXml);
+        }
+        return outFile;
     }
 }

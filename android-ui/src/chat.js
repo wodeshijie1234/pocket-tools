@@ -1,4 +1,5 @@
 import {createElement, Images, Camera, Paperclip, Plus, X, Trash2, Pencil, List, Sparkles, Settings, FileText, MessageSquarePlus, Search, ArrowUp, Check, Folder, ChevronLeft, Copy, Square, RotateCcw, ChevronDown, Settings2, Wrench} from 'lucide';
+import {registerPlugin} from '@capacitor/core';
 import {buildRelayEndpoint} from './net-bridge.js';
 import {streamConversation, chatFailure} from './chat-stream.js';
 import {confirmAction} from './tool-dialogs.js';
@@ -16,6 +17,10 @@ function isChatToolsEnabled() {
 function setChatToolsEnabled(on) {
   try { localStorage.setItem(CHAT_TOOLS_KEY, on ? '1' : '0'); } catch { /* ignore */ }
 }
+
+const PhoneAgent = registerPlugin('PhoneAgent');
+const hasPhoneAgent = () => Array.isArray(window.Capacitor?.PluginHeaders) && window.Capacitor.PluginHeaders.some(p=>p.name==='PhoneAgent');
+const visionLikely = m => /gpt|gemini|claude|glm|vision|-vl|vl-|qwen.*vl|o1|o3|4o|grok|kimi|moonshot|doubao|autoglm/i.test(String(m||''));
 
 const effortChoices = [
   ['', '使用默认设置', '跟随模型设置', '默认'],
@@ -37,6 +42,104 @@ const icon = glyph => createElement(glyph, {'aria-hidden':'true','stroke-width':
 export function createChatHub({state, station, save, render, getRoot, showToast, esc, uid}) {
   const drafts = new Map();
   const pending = new Map();
+  // 手机操作模式：开启后消息不发给大模型，直接交给原生手机助手执行。
+  let phoneMode = false;
+  try { phoneMode = localStorage.getItem('pocket.chat_phone_mode') === '1'; } catch { /* ignore */ }
+  function setPhoneMode(v) {
+    phoneMode = !!v;
+    try { localStorage.setItem('pocket.chat_phone_mode', phoneMode?'1':'0'); } catch { /* ignore */ }
+  }
+
+  // 原生手机任务核心：一次性执行（后台静默），等待真实结果返回 {ok, summary}。
+  async function phoneGoalCore(st, goal) {
+    if (!hasPhoneAgent()) {
+      return { ok: false, summary: '手机操作需要在本 App 内使用（真机 + 无障碍权限）。' };
+    }
+    const status = await PhoneAgent.getStatus().catch(()=>null);
+    if (!status?.accessibilityEnabled) {
+      return { ok: false, summary: '请先开启无障碍权限：可从首页「语音控机」按引导开启。' };
+    }
+    return new Promise(resolve => {
+      let settled = false;
+      let timer = null;
+      const done = (ok, summary) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        listener?.remove?.();
+        resolve({ ok, summary });
+      };
+      const listener = PhoneAgent.addListener('goalResult', evt => {
+        done(!!evt.ok, `${String(evt.summary||'已完成')}`);
+      });
+      timer = setTimeout(() => done(false, '手机助手没有返回结果（可能超时或无障碍服务被系统关闭）。'), 150000);
+      const useStation = st.baseUrl && st.apiKey && st.activeModel;
+      const goalPayload = {
+        mode:'oneshot',
+        goal,
+        plannerUrl: useStation ? buildRelayEndpoint(st.baseUrl,'/chat/completions') : '',
+        plannerKey: useStation ? st.apiKey : '',
+        plannerModel: useStation ? st.activeModel : '',
+        plannerVision: visionLikely(st.activeModel)
+      };
+      // 忙时自动排队重试（最多约 12 秒），不让用户手动重发。
+      let busyRetries = 0;
+      const tryRun = () => {
+        PhoneAgent.runNativeGoal(goalPayload).then(res => {
+          if (res?.ok === false && res.reason === 'busy' && busyRetries < 24) {
+            busyRetries++;
+            setTimeout(tryRun, 500);
+            return;
+          }
+          if (res?.ok === false) {
+            done(false, res.reason === 'no_a11y'
+              ? '无法启动手机助手：请先开启无障碍权限。'
+              : '无法启动手机助手。');
+          }
+        }).catch(err => done(false, err?.message || '调用手机助手失败'));
+      };
+      tryRun();
+    });
+  }
+
+  // 通过原生桥执行一次手机任务；onDone(summary, ok) 在任务结束（或超时）时回调。
+  async function executePhoneGoal(st, goal, replyMsg, onDone) {
+    const r = await phoneGoalCore(st, goal);
+    replyMsg.streaming = false;
+    replyMsg.content = `${r.ok?'✅':'⚠️'} ${r.summary}`;
+    save();
+    if (visible(st, current(st))) {
+      const root = getRoot();
+      if (root && root.querySelector('[data-msg-id="'+CSS.escape(replyMsg.id)+'"]')) updateReply(root, replyMsg);
+      else render();
+    }
+    onDone?.(r.ok);
+  }
+
+  // 给上游聊天工具链的 control_phone 用：headless 执行并等待真实结果。
+  window.__phoneGoalRunner = goal => phoneGoalCore(st, String(goal||'').trim());
+
+  // 手机操作模式入口：整条消息作为目标交给原生手机助手。
+  async function sendPhoneGoal(st,t,d,goal) {
+    const user = {id:uid('m'),role:'user',content:goal,ts:Date.now()};
+    const replyMsg = {id:uid('m'),role:'assistant',model:'手机助手',content:'📱 手机助手执行中…',streaming:true,ts:Date.now()};
+    d.text = '';
+    const root0 = getRoot();
+    const input = root0?.querySelector('#relay-chat-input');
+    if (input) {input.value='';input.style.height='';}
+    const list = root0?.querySelector('#relay-chat-scroll');
+    if (visible(st,t) && list) {
+      list.querySelector('.chat-empty')?.remove();
+      list.insertAdjacentHTML('beforeend',bubble(user)+bubble(replyMsg));
+      scrollToEnd(list);
+    }
+    t.messages.push(user,replyMsg);
+    t.updated = Date.now();
+    if (!save()) {t.messages.splice(-2);return;}
+    if (root0) tray(root0,st,t);
+    await executePhoneGoal(st, goal, replyMsg);
+  }
+
   const current = st => st.threads.find(t=>t.id===st.chatId) || st.threads[0];
   const visible = (st,t) => getRoot() && state.subTab==='chat' && station()===st && current(st)===t;
   const newThread = (messages=[],contextStart=0) => ({
@@ -415,6 +518,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             ${!st.activeModel?'<option disabled selected value="">未选择模型</option>':''}
             ${models.map(m=>`<option value="${esc(m)}" ${m===st.activeModel?'selected':''}>${esc(m)}</option>`).join('')}
           </select>
+          <button type="button" id="chat-phone-btn" class="chat-phone-btn ${phoneMode?'active':''}" aria-pressed="${phoneMode}" aria-label="手机操作模式" title="手机操作模式：消息直接交给手机助手执行，不发大模型">📱</button>
           <button type="button" id="chat-model-btn" class="choice-trigger chat-model-trigger" data-picker="relay-quick-model" aria-haspopup="dialog" aria-controls="chat-model-dialog" aria-label="选择对话模型，${esc(st.activeModel || '未选择模型')}" title="${esc(st.activeModel || '选择对话模型')}"><span>${esc(st.activeModel || '选择模型')}</span>${icon(ChevronDown)}</button>
           <select id="chat-effort" aria-label="思考强度" ${st.activeModel?'':'disabled'}
             data-help="仅对当前站点的这个模型生效。支持的档位由接口决定，强度越高可能越慢、费用越高。">
@@ -492,7 +596,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const busy=d.loading || !!(run && !run.task);
     for (const btn of root.querySelectorAll('[data-retry-msg]')) btn.disabled=!!run || d.loading;
     const send=root.querySelector('#relay-send-btn');
-    send.disabled=busy || !(st.apiKey && st.baseUrl && st.activeModel) || (!d.text.trim() && !d.files.length);
+    const phoneReady = phoneMode && d.text.trim() && !d.files.length;
+    send.disabled=busy || !(phoneReady || (st.apiKey && st.baseUrl && st.activeModel)) || (!d.text.trim() && !d.files.length);
     send.hidden=!!run?.task;
     root.querySelector('#relay-stop-btn').hidden=!run?.task;
     root.querySelector('#relay-chat-input').readOnly=!!(run && !run.task);
@@ -519,6 +624,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   async function send(st,t,retryId='') {
     const d=draft(t);
     if (pending.has(t.id) || d.loading || (!retryId && !d.text.trim() && !d.files.length)) return;
+    // 手机操作模式：纯文本消息直接交给原生手机助手，不走大模型。
+    if (!retryId && phoneMode && d.text.trim() && !d.files.length) {
+      return sendPhoneGoal(st,t,d,d.text.trim());
+    }
     if (!st.baseUrl || !st.apiKey || !st.activeModel) return showToast('请配置接口并选择模型',true);
     const position=retryId ? t.messages.findIndex(m=>m.id===retryId) : t.messages.length;
     const original=t.messages[position];
@@ -854,6 +963,14 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     $('#chat-config-btn').onclick=()=>root.querySelector('[data-rsub="config"]').click();
     $('#chat-list-btn').onclick=()=>showThreads(root,st);
     $('#chat-new-btn').onclick=()=>openThread(st);
+    const phoneBtn=$('#chat-phone-btn');
+    if (phoneBtn) phoneBtn.onclick=()=>{
+      setPhoneMode(!phoneMode);
+      phoneBtn.classList.toggle('active',phoneMode);
+      phoneBtn.setAttribute('aria-pressed',String(phoneMode));
+      showToast(phoneMode?'手机操作模式已开启：发送的消息将直接交给手机助手执行':'手机操作模式已关闭：恢复正常对话');
+      input.focus({preventScroll:true});
+    };
     $('#relay-clear-chat').onclick=async()=>{
       if (!await confirmAction('清空这段会话？',title(t),'保留会话，消息和附件将永久删除。','清空')) return;
       if (!removeThread(st,t,true)) return;
