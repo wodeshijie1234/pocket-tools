@@ -37,13 +37,20 @@ public final class SimpleDocWriter {
     public static File buildXlsx(Context ctx, String sheetTitle, String csvText, String displayName) throws Exception {
         List<List<String>> rows = parseCsv(csvText);
         if (rows.isEmpty()) rows.add(new ArrayList<>());
+        int maxRow = rows.size();
+        int maxCol = 0;
+        for (List<String> row : rows) maxCol = Math.max(maxCol, row.size());
+        String dimRef = "A1:" + colName(Math.max(0, maxCol - 1)) + Math.max(1, maxRow);
+
+        // sharedStrings：Excel/WPS 原生结构（比 inlineStr 兼容面更广）。
+        List<String> shared = new ArrayList<>();
         StringBuilder sheet = new StringBuilder();
         sheet.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
                 .append("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
+                .append("<dimension ref=\"").append(dimRef).append("\"/>")
                 .append("<sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>");
-        if (sheetTitle != null && !sheetTitle.trim().isEmpty()) {
-            sheet.append("<headerFooter><oddHeader>&amp;C").append(xmlEsc(sheetTitle.trim())).append("</oddHeader></headerFooter>");
-        }
+        // OOXML schema: <sheetData> wraps all rows and MUST exist; headerFooter comes AFTER sheetData.
+        sheet.append("<sheetData>");
         for (int r = 0; r < rows.size(); r++) {
             List<String> row = rows.get(r);
             int style = r == 0 ? STYLE_HEADER : STYLE_BORDER;
@@ -56,14 +63,27 @@ public final class SimpleDocWriter {
                 if (numeric) {
                     sheet.append("><v>").append(xmlEsc(val)).append("</v></c>");
                 } else {
-                    sheet.append(" t=\"inlineStr\"><is><t xml:space=\"preserve\">")
-                            .append(xmlEsc(val == null ? "" : val)).append("</t></is></c>");
+                    String text = val == null ? "" : val;
+                    int idx = shared.indexOf(text);
+                    if (idx < 0) { shared.add(text); idx = shared.size() - 1; }
+                    sheet.append(" t=\"s\"><v>").append(idx).append("</v></c>");
                 }
             }
             sheet.append("</row>");
         }
+        sheet.append("</sheetData>");
         sheet.append("</worksheet>");
         String sheetXml = sheet.toString();
+
+        StringBuilder sst = new StringBuilder();
+        sst.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+                .append("<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" count=\"")
+                .append(shared.size()).append("\" uniqueCount=\"").append(shared.size()).append("\">");
+        for (String s : shared) {
+            sst.append("<si><t xml:space=\"preserve\">").append(xmlEsc(s)).append("</t></si>");
+        }
+        sst.append("</sst>");
+        String sharedStrings = sst.toString();
 
         String styles = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
                 + "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
@@ -93,6 +113,7 @@ public final class SimpleDocWriter {
                 + "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
                 + "<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
                 + "<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>"
+                + "<Override PartName=\"/xl/sharedStrings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml\"/>"
                 + "</Types>";
         String rootRels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
                 + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
@@ -108,6 +129,7 @@ public final class SimpleDocWriter {
             put(zos, "xl/workbook.xml", workbook);
             put(zos, "xl/_rels/workbook.xml.rels", workbookRels);
             put(zos, "xl/styles.xml", styles);
+            put(zos, "xl/sharedStrings.xml", sharedStrings);
             put(zos, "xl/worksheets/sheet1.xml", sheetXml);
         }
         return file;
