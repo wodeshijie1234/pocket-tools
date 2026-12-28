@@ -389,32 +389,57 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         });
     }
 
-    /** Returns the physical screen Rect of the active soft keyboard (26-key or 9-key IME), or null if no keyboard is visible. */
+    /** Returns the physical screen Rect of the active soft keyboard (including split/floating foldable IME), or null if hidden. */
     public Rect getActiveImeBounds() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return null;
         try {
             List<AccessibilityWindowInfo> wins = getWindows();
             if (wins != null) {
+                Rect union = null;
                 for (AccessibilityWindowInfo w : wins) {
                     if (w == null || w.getType() != AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
                     Rect r = new Rect();
                     w.getBoundsInScreen(r);
-                    if (r.width() > dp(120) && r.height() > dp(120)) {
-                        return r;
+                    if (r.width() > dp(80) && r.height() > dp(80)) {
+                        if (union == null) union = new Rect(r);
+                        else union.union(r);
                     }
                 }
+                if (union != null) return union;
             }
         } catch (Throwable ignored) {}
         return null;
     }
 
-    /** Returns full physical display width & height (including status/nav bars) matching getBoundsInScreen & takeScreenshot! */
+    /** Returns LIVE full physical display width & height (foldable cover/inner screen & rotation safe) matching getBoundsInScreen & takeScreenshot! */
     public int[] getRealScreenSize() {
         try {
+            android.hardware.display.DisplayManager dmSvc =
+                    (android.hardware.display.DisplayManager) getSystemService(DISPLAY_SERVICE);
+            Display defaultDisplay = dmSvc != null ? dmSvc.getDisplay(Display.DEFAULT_DISPLAY) : null;
+            if (defaultDisplay != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    try {
+                        Context dCtx = createDisplayContext(defaultDisplay);
+                        WindowManager dWm = (WindowManager) dCtx.getSystemService(WINDOW_SERVICE);
+                        if (dWm != null) {
+                            Rect b = dWm.getMaximumWindowMetrics().getBounds();
+                            if (b.width() > 0 && b.height() > 0) {
+                                return new int[] { b.width(), b.height() };
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                android.graphics.Point pt = new android.graphics.Point();
+                defaultDisplay.getRealSize(pt);
+                if (pt.x > 0 && pt.y > 0) {
+                    return new int[] { pt.x, pt.y };
+                }
+            }
             WindowManager w = wm != null ? wm : (WindowManager) getSystemService(WINDOW_SERVICE);
             if (w != null) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    Rect b = w.getCurrentWindowMetrics().getBounds();
+                    Rect b = w.getMaximumWindowMetrics().getBounds();
                     if (b.width() > 0 && b.height() > 0) {
                         return new int[] { b.width(), b.height() };
                     }
@@ -1027,6 +1052,10 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     appLp.setMarginStart(dp(5));
                     backAppBtn.setOnClickListener(v -> {
                         v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        hideOverlay();
+                        hideMiniDot();
+                        Runnable stopCb = onStopCallback;
+                        if (stopCb != null) stopCb.run();
                         try {
                             Intent i = new Intent(this, MainActivity.class);
                             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);

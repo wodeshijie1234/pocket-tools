@@ -87,7 +87,7 @@ public class NativePhoneAgentRunner {
     private static final Pattern SENSITIVE_RE = Pattern.compile(
             "支付|付款|立即支付|确认支付|转账|发红包|删除|卸载|清空记录|清空聊天|清空数据|清空缓存|清除数据|注销|格式化|提交订单|退出登录");
     private static final Pattern FILLER_RE = Pattern.compile(
-            "^[嗯哦啊哈呃额唉呵哎哟呀呢嘛吧哇啦喔噢]+$");
+            "^(?:[嗯哦啊哈呃额唉呵哎哟呀呢嘛吧哇啦喔噢嘿嗨喂诶]+|好的|好吧|行吧|可以|没事|没关系|谢谢|不用了|知道了|对对对|是的|不是|哈哈+|呵呵+|哦哦+|嗯嗯+|真的吗|是吗|哎呀|没什么|随便)$");
     private static final Pattern EXIT_RE = Pattern.compile(
             "^(退出语音|关闭语音|停止控机|结束控机|关闭助手|退出助手|退下|拜拜|再见)$");
     private static final Pattern CANCEL_RE = Pattern.compile(
@@ -279,6 +279,26 @@ public class NativePhoneAgentRunner {
             snap = new ArrayList<>(currentTurnTraces);
         }
         try { l.onVoiceTurn(goal == null ? "" : goal, summary == null ? "" : summary, ok, snap); } catch (Throwable ignored) {}
+    }
+
+    /** 查消息/短信/汇总/长结果任务完成后，自动返回本应用对话页直接展示完整结果。 */
+    private boolean shouldReturnToAppForSummary(String goal, String summary, String curPkg) {
+        String myPkg = appCtx.getPackageName();
+        if (myPkg.equals(curPkg)) return false;
+        String g = goal == null ? "" : goal.trim();
+        String s = summary == null ? "" : summary.trim();
+        if (s.length() >= 42) return true;
+        return g.matches(".*(汇总|总结|整理|发给我|告诉我|汇报|列出|有哪些|看看|看一下|查一下|查看|统计|分析|读一下|念一下).*")
+                && !g.matches(".*(发消息给|给.{1,10}发|点赞|收藏|关注|下单|付款).*");
+    }
+
+    private void bringAppToForegroundForChat() {
+        try {
+            android.content.Intent i = new android.content.Intent(appCtx, MainActivity.class);
+            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            i.putExtra("pocket_navigate", "chat");
+            appCtx.startActivity(i);
+        } catch (Throwable ignored) {}
     }
 
     /** Switch between floating-pill (foreground) and status-chip (background) rendering, live. */
@@ -1027,6 +1047,30 @@ public class NativePhoneAgentRunner {
                     recordRecentTurn(goal, summary, curPkg);
                     svc.hapticTick(true);
                     trace("✅ 完成(读" + (usedSpec ? "0ms预" : capMs + "ms") + "/思" + llmMs + "ms)：" + summary);
+                    boolean returnForSummary = "finish".equals(action) && shouldReturnToAppForSummary(goal, summary, curPkg);
+                    if (oneShot) {
+                        fireGoalResult(summary, true, "reply".equals(action));
+                        if (returnForSummary) {
+                            svc.hideOverlay();
+                            svc.hideMiniDot();
+                            bringAppToForegroundForChat();
+                        }
+                        return;
+                    }
+                    fireVoiceTurn(goal, summary, true);
+                    if (returnForSummary) {
+                        svc.hideOverlay();
+                        svc.hideMiniDot();
+                        bringAppToForegroundForChat();
+                        if (wakeWordEnabled) {
+                            stopSession("summary_returned");
+                            sleepQuiet(260);
+                            startWakeStandby();
+                        } else {
+                            stopSession("summary_returned");
+                        }
+                        return;
+                    }
                     if ("reply".equals(action)) {
                         showOverlay("持续聆听中…", summary, "listening");
                     } else {
@@ -1034,11 +1078,6 @@ public class NativePhoneAgentRunner {
                     }
                     notifyStatus(summary + " · 继续说下一句", "listening");
                     sleepQuiet("reply".equals(action) ? 800 : 300);
-                    if (oneShot) {
-                        fireGoalResult(summary, true, "reply".equals(action));
-                        return;
-                    }
-                    fireVoiceTurn(goal, summary, true);
                     if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
                     return;
                 }
@@ -1654,8 +1693,8 @@ public class NativePhoneAgentRunner {
                 + "多步连招(当本页多个连续控件都已明确可见时用,最多2~3步):{\"thought\":\"8字内\",\"steps\":[{...},{...}]}\n"
                 + "联网搜索:{\"thought\":\"8字内\",\"action\":\"web_search\",\"text\":\"搜索关键词\",\"summary\":\"\"}——结果自动注入下一轮上下文\n"
                 + "文档产出:{\"thought\":\"8字内\",\"action\":\"make_doc\",\"docType\":\"xlsx|docx|md|txt|csv\",\"title\":\"文档标题\",\"content\":\"文件内容\",\"summary\":\"一句话结果说明\"}\n"
-                + "  make_doc规则:用户要求「汇总成表格/整理成文档/导出文件/发我一份」时使用。docType=xlsx时content必须为标准CSV(第一行为表头,逗号分隔,字段含逗号用双引号包裹);docType=docx时content为纯文本(可用#标题/##小节/**加粗**);docType=md时content为Markdown文本;生成后系统自动弹出分享面板并保存到下载目录,随后输出finish。\n"
-                + "  【交付纪律】用户明确要求产出文件时，必须用手头已有信息生成初稿并交付：缺的字段留空或标注「待核实」，绝不允许以「数据不完整/无法核实」为由拒绝生成交付物——宁交初稿，不空手而归；数据边界在finish的summary里说明即可。\n"
+                + "  make_doc规则:【仅限明确要文件】只有用户明确说出「生成文档/导出文件/做成表格/导出Excel/Word/MD/CSV文件」时才调用 make_doc！如果用户只是说「汇总给我/总结一下/看一下有哪些/告诉我」，绝不调用 make_doc，直接在 finish 的 summary 里分条写清汇总即可！未实际调用 make_doc 时，严禁在 summary 中谎称「已生成文档/已保存至下载目录」！\n"
+                + "  【交付纪律】仅当用户明确要求产出文件时，才调用 make_doc 用手头已有信息生成初稿并交付（缺的字段留空或标注「待核实」）；docType=xlsx时content必须为标准CSV(第一行为表头,逗号分隔,字段含逗号用双引号包裹);docType=docx/md时content为清晰正文。\n"
                 + "  【xlsx内容格式示例】content必须形如：\"电影名称,评分,上映日期\\n流浪地球2,8.3,2023-01-22\\n哪吒2,8.5,2025-01-29\"——每行一条数据，英文逗号分隔，\\n换行，严禁用竖线|或中文逗号；数据行必须来自已获取的搜索/豆瓣结果，逐条填入。\n"
                 + "定时任务:{\"thought\":\"8字内\",\"action\":\"schedule_task\",\"text\":\"到点要执行的任务描述\",\"delayMinutes\":5,\"type\":\"agent|notify\",\"summary\":\"已设置X分钟后执行...\"}——用户说「N分钟后/稍后/到点」要做某事或「设置闹钟/提醒告知我」时使用：type=agent表示到点启动手机助手执行该任务,type=notify表示纯提醒通知(闹钟告知类)；delayMinutes=从现在延后的分钟数；设置完成后输出finish(summary说明定时内容)。任务执行中途也可再次创建新的定时任务(级联)。\n"
                 + "打开文件:{\"thought\":\"8字内\",\"action\":\"open_file\",\"text\":\"文件名或 下载/口袋妖怪/xxx.xlsx\",\"summary\":\"\"}——用户要求打开/查看已生成的文件时使用；系统会用WPS等应用打开，随后输出finish。\n"
@@ -1670,7 +1709,8 @@ public class NativePhoneAgentRunner {
                 + "7.【实时信息获取路线-按序尝试】需要实时数据（电影排片/票价/新闻/天气/价格等）时：①优先打开手机上已装的对应App（美团/猫眼/大众点评等）；launch 返回未生效=未安装，立即换路线绝不重试同一包名！②App 没有 → launch 打开浏览器 → type 输入搜索词（如「广州 猫眼 电影排片 票价」）→ 点击进入权威来源详情页 → 用 scroll_down 翻页读屏收集数据；③web_search 可先用于快速了解概况。拿到屏幕或搜索数据后必须 make_doc 整理交付，绝不允许空手 finish；数据不全标「待核实」。\n"
                 + "8.【搜索不足继续搜】web_search 结果不够具体时，换更精准的关键词再搜（同一任务最多搜3次）；涉及城市/位置且用户未说明时，默认使用广州查询一次，并把结果整理交付；禁止因缺位置信息而直接 finish 空手收工，若确需用户补充则用 reply 提问（如「请告诉我你在哪个城市」）。\n"
                 + "9.【授权与登录】系统权限弹窗（通知/存储/定位申请）直接点击「允许/仅这一次/始终允许」继续任务，不要终止！用户首次使用某App的引导页/广告弹窗，点「跳过/以后再说/×」关闭；锁屏/密码/账号登录/验证码页面输出 wait_user 等待用户操作，完成后自动继续，严禁乱点密码键盘！\n"
-                + "10.【浏览与找商品克制铁律】用户说「帮我找一台/找一个/找成色新的XX」时，搜出列表后最多浏览1~2屏、挑出最符合条件的1个目标点进详情页，确认信息后立刻输出 finish(summary写清名称/价格/成色亮点)！严禁在列表里反复上下滑动超过3次，严禁不停点开十几个商品不收工！\n";
+                + "10.【浏览与找商品克制铁律】用户说「帮我找一台/找一个/找成色新的XX」时，搜出列表后最多浏览1~2屏、挑出最符合条件的1个目标点进详情页，确认信息后立刻输出 finish(summary写清名称/价格/成色亮点)！严禁在列表里反复上下滑动超过3次，严禁不停点开十几个商品不收工！\n"
+                + "11.【查消息/短信精准筛选与对话汇总】用户问「今天有哪些短信/消息/通知」时，必须严格核对时间标签：只统计今天（刚刚/X分钟前/今天/上午XX:XX/下午XX:XX）的条目，明确标「昨天/前天/X月X日」的绝不算作今天；草稿需标注为草稿或不计入收到的短信；直接在 finish 的 summary 中用清晰分条格式（支持换行与加粗）把结果写全，系统会自动返回应用展示在对话里！\n";
 
         StringBuilder userSb = new StringBuilder();
         userSb.append("目标：").append(goal).append("\n\n");

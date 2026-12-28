@@ -1,6 +1,7 @@
 import { registerPlugin } from '@capacitor/core';
+import { confirmAction } from './tool-dialogs.js';
 
-// 定时任务管理：列表（时间/目标/类型/状态/删除）+ 手动新建表单。
+// 定时任务管理：列表（时间/目标/类型/状态/删除）+ 自定义滚轮时间选择器与分段胶囊表单。
 // 到点由系统 AlarmManager 拉起：agent 类型启动手机助手执行，notify 类型发提醒通知。
 const ScheduledTask = registerPlugin('ScheduledTask');
 const hasScheduled = () => Array.isArray(window.Capacitor?.PluginHeaders) && window.Capacitor.PluginHeaders.some(p=>p.name==='ScheduledTask');
@@ -9,11 +10,164 @@ function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
+const pad2 = n => String(n).padStart(2, '0');
+const daysInMonth = (y, m) => new Date(y, m, 0).getDate();
+
 function fmtTime(ts) {
   const d = new Date(Number(ts));
   const today = new Date().toDateString() === d.toDateString();
   const time = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
   return today ? `今天 ${time}` : `${d.getMonth()+1}月${d.getDate()}日 ${time}`;
+}
+
+function buildWheelHtml(prefix, dateObj) {
+  const d = dateObj instanceof Date && !isNaN(dateObj.getTime()) ? dateObj : new Date(Date.now() + 10 * 60 * 1000);
+  const nowY = new Date().getFullYear();
+  const years = [nowY, nowY + 1, nowY + 2];
+  const y = years.includes(d.getFullYear()) ? d.getFullYear() : nowY;
+  const m = d.getMonth() + 1;
+  const maxD = daysInMonth(y, m);
+  const day = Math.min(d.getDate(), maxD);
+  const hr = d.getHours();
+  const min = d.getMinutes();
+
+  const col = (part, vals, unit, selected) => `
+    <div class="wheel-col" data-wheel-part="${part}">
+      <div class="wheel-pad"></div>
+      ${vals.map(v => `<div class="wheel-item${v===selected?' is-active':''}" data-val="${v}">${part==='y'?v:pad2(v)}<small>${unit}</small></div>`).join('')}
+      <div class="wheel-pad"></div>
+    </div>`;
+
+  return `
+    <div class="sched-wheel-wrap" data-wheel-root="${prefix}"
+      data-y="${y}" data-m="${m}" data-d="${day}" data-h="${hr}" data-min="${min}">
+      <div class="sched-quick-row">
+        <button type="button" class="sched-qchip" data-qadd="5">5分钟后</button>
+        <button type="button" class="sched-qchip" data-qadd="30">30分钟后</button>
+        <button type="button" class="sched-qchip" data-qadd="60">1小时后</button>
+        <button type="button" class="sched-qchip" data-qtom="8">明天 08:00</button>
+      </div>
+      <div class="wheel-picker">
+        <div class="wheel-highlight" aria-hidden="true"></div>
+        ${col('y', years, '年', y)}
+        ${col('m', Array.from({length:12},(_,i)=>i+1), '月', m)}
+        ${col('d', Array.from({length:maxD},(_,i)=>i+1), '日', day)}
+        ${col('h', Array.from({length:24},(_,i)=>i), '时', hr)}
+        ${col('min', Array.from({length:60},(_,i)=>i), '分', min)}
+      </div>
+    </div>`;
+}
+
+function bindWheel(container) {
+  if (!container) return;
+  const ITEM_H = 38;
+  const syncCol = (col, val, smooth = false) => {
+    const items = [...col.querySelectorAll('.wheel-item')];
+    const idx = Math.max(0, items.findIndex(el => Number(el.dataset.val) === Number(val)));
+    col.scrollTo({ top: idx * ITEM_H, behavior: smooth ? 'smooth' : 'instant' });
+    items.forEach((el, i) => el.classList.toggle('is-active', i === idx));
+  };
+  const rebuildDays = (y, m, keepDay) => {
+    const dCol = container.querySelector('[data-wheel-part="d"]');
+    if (!dCol) return;
+    const maxD = daysInMonth(y, m);
+    const curCount = dCol.querySelectorAll('.wheel-item').length;
+    if (curCount !== maxD) {
+      const clamped = Math.min(keepDay, maxD);
+      dCol.innerHTML = `<div class="wheel-pad"></div>${
+        Array.from({length:maxD},(_,i)=>i+1).map(v => `<div class="wheel-item${v===clamped?' is-active':''}" data-val="${v}">${pad2(v)}<small>日</small></div>`).join('')
+      }<div class="wheel-pad"></div>`;
+      container.dataset.d = String(clamped);
+      syncCol(dCol, clamped, false);
+    }
+  };
+  const setAll = (dateObj, smooth = true) => {
+    const y = dateObj.getFullYear(), m = dateObj.getMonth() + 1, d = dateObj.getDate(), h = dateObj.getHours(), min = dateObj.getMinutes();
+    container.dataset.y = String(y);
+    container.dataset.m = String(m);
+    container.dataset.d = String(d);
+    container.dataset.h = String(h);
+    container.dataset.min = String(min);
+    rebuildDays(y, m, d);
+    for (const part of ['y','m','d','h','min']) {
+      const col = container.querySelector(`[data-wheel-part="${part}"]`);
+      if (col) syncCol(col, container.dataset[part], smooth);
+    }
+  };
+
+  for (const col of container.querySelectorAll('.wheel-col')) {
+    const part = col.dataset.wheelPart;
+    syncCol(col, container.dataset[part], false);
+    let tmr = null;
+    col.addEventListener('scroll', () => {
+      clearTimeout(tmr);
+      tmr = setTimeout(() => {
+        const items = [...col.querySelectorAll('.wheel-item')];
+        if (!items.length) return;
+        const idx = Math.max(0, Math.min(items.length - 1, Math.round(col.scrollTop / ITEM_H)));
+        const val = Number(items[idx].dataset.val);
+        container.dataset[part] = String(val);
+        items.forEach((el, i) => el.classList.toggle('is-active', i === idx));
+        if (part === 'y' || part === 'm') {
+          rebuildDays(Number(container.dataset.y), Number(container.dataset.m), Number(container.dataset.d));
+        }
+      }, 65);
+    }, { passive: true });
+    col.addEventListener('click', e => {
+      const it = e.target.closest('.wheel-item');
+      if (!it) return;
+      const val = Number(it.dataset.val);
+      container.dataset[part] = String(val);
+      syncCol(col, val, true);
+      if (part === 'y' || part === 'm') {
+        rebuildDays(Number(container.dataset.y), Number(container.dataset.m), Number(container.dataset.d));
+      }
+    });
+  }
+
+  for (const qbtn of container.querySelectorAll('[data-qadd]')) {
+    qbtn.onclick = () => {
+      const mins = Number(qbtn.dataset.qadd || 5);
+      setAll(new Date(Date.now() + mins * 60 * 1000), true);
+    };
+  }
+  for (const tbtn of container.querySelectorAll('[data-qtom]')) {
+    tbtn.onclick = () => {
+      const d = new Date(Date.now() + 24 * 3600 * 1000);
+      d.setHours(Number(tbtn.dataset.qtom || 8), 0, 0, 0);
+      setAll(d, true);
+    };
+  }
+}
+
+function readWheelTs(container) {
+  if (!container) return 0;
+  const y = Number(container.dataset.y);
+  const m = Number(container.dataset.m);
+  const d = Number(container.dataset.d);
+  const h = Number(container.dataset.h);
+  const min = Number(container.dataset.min);
+  if (!y || !m || !d) return 0;
+  return new Date(y, m - 1, d, h || 0, min || 0, 0, 0).getTime();
+}
+
+function segHtml(groupName, options, current) {
+  return `<div class="sched-seg" data-seg-group="${groupName}" data-seg-val="${esc(current)}" role="group">
+    ${options.map(([val, label]) => `<button type="button" data-seg-opt="${esc(val)}" aria-pressed="${val===current}">${esc(label)}</button>`).join('')}
+  </div>`;
+}
+
+function bindSegs(scope) {
+  for (const grp of scope.querySelectorAll('.sched-seg')) {
+    grp.onclick = e => {
+      const btn = e.target.closest('[data-seg-opt]');
+      if (!btn) return;
+      grp.dataset.segVal = btn.dataset.segOpt;
+      for (const b of grp.querySelectorAll('[data-seg-opt]')) {
+        b.setAttribute('aria-pressed', String(b === btn));
+      }
+    };
+  }
 }
 
 export function createScheduledTaskController({ showToast }) {
@@ -23,7 +177,6 @@ export function createScheduledTaskController({ showToast }) {
     if (!hasScheduled()) { state.tasks = []; return; }
     try {
       const res = await ScheduledTask.list();
-      // 已执行（done）的任务也保留在列表里，只有用户主动删除/让大模型删除才消失；取消态（cancelled）不显示
       state.tasks = (res?.tasks || []).filter(t => t.status !== 'cancelled')
         .sort((a, b) => a.triggerAt - b.triggerAt);
     } catch { state.tasks = []; }
@@ -33,30 +186,22 @@ export function createScheduledTaskController({ showToast }) {
     const rows = state.tasks.map(t => {
       const editing = state.editing === t.id;
       const d = new Date(Number(t.triggerAt));
-      const pad = n => String(n).padStart(2,'0');
-      const dtVal = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
       if (editing) {
         return `
       <section class="tool-card sched-row editing" data-id="${esc(t.id)}">
         <label class="sched-field"><span>目标</span>
           <textarea class="edit-goal" rows="2">${esc(t.goal)}</textarea>
         </label>
-        <label class="sched-field"><span>触发时间</span>
-          <input class="edit-dt" type="datetime-local" value="${dtVal}" />
-        </label>
+        <div class="sched-field"><span>触发时间</span>
+          ${buildWheelHtml('edit-' + t.id, d)}
+        </div>
         <div class="sched-inline">
-          <label class="sched-field"><span>类型</span>
-            <select class="edit-type">
-              <option value="agent" ${t.type==='agent'?'selected':''}>执行任务</option>
-              <option value="notify" ${t.type==='notify'?'selected':''}>提醒通知</option>
-            </select>
-          </label>
-          <label class="sched-field"><span>重复</span>
-            <select class="edit-repeat">
-              <option value="once" ${t.repeat==='once'?'selected':''}>单次</option>
-              <option value="daily" ${t.repeat==='daily'?'selected':''}>每天</option>
-            </select>
-          </label>
+          <div class="sched-field"><span>类型</span>
+            ${segHtml('edit-type', [['agent','执行任务'],['notify','提醒通知']], t.type === 'notify' ? 'notify' : 'agent')}
+          </div>
+          <div class="sched-field"><span>重复</span>
+            ${segHtml('edit-repeat', [['once','单次'],['daily','每天']], t.repeat === 'daily' ? 'daily' : 'once')}
+          </div>
         </div>
         <div class="ocr-actions">
           <button type="button" class="accent-sm" data-save="${esc(t.id)}">保存</button>
@@ -78,9 +223,7 @@ export function createScheduledTaskController({ showToast }) {
       </section>`;
     }).join('');
 
-    const now = new Date(Date.now() + 10 * 60 * 1000);
-    const pad = n => String(n).padStart(2, '0');
-    const defaultDt = `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    const defaultDate = new Date(Date.now() + 10 * 60 * 1000);
 
     root.innerHTML = `
       <div class="tool-pane sched-tool">
@@ -89,24 +232,18 @@ export function createScheduledTaskController({ showToast }) {
         <div class="tool-card sched-form">
           <h3>新建定时任务</h3>
           <label class="sched-field"><span>到点做什么</span>
-            <textarea id="sched-goal" rows="2" placeholder="例如：打开淘票票看今晚电影场次（留空则为纯提醒）">${''}</textarea>
+            <textarea id="sched-goal" rows="2" placeholder="例如：打开淘票票看今晚电影场次（留空则为纯提醒）"></textarea>
           </label>
-          <label class="sched-field"><span>触发时间</span>
-            <input id="sched-dt" type="datetime-local" value="${defaultDt}" />
-          </label>
+          <div class="sched-field"><span>触发时间</span>
+            ${buildWheelHtml('new', defaultDate)}
+          </div>
           <div class="sched-inline">
-            <label class="sched-field"><span>类型</span>
-              <select id="sched-type">
-                <option value="agent">执行任务</option>
-                <option value="notify">提醒通知</option>
-              </select>
-            </label>
-            <label class="sched-field"><span>重复</span>
-              <select id="sched-repeat">
-                <option value="once">单次</option>
-                <option value="daily">每天</option>
-              </select>
-            </label>
+            <div class="sched-field"><span>类型</span>
+              ${segHtml('new-type', [['agent','执行任务'],['notify','提醒通知']], 'agent')}
+            </div>
+            <div class="sched-field"><span>重复</span>
+              ${segHtml('new-repeat', [['once','单次'],['daily','每天']], 'once')}
+            </div>
           </div>
           <div class="ocr-actions">
             <button type="button" class="accent-sm" id="sched-save">保存</button>
@@ -118,12 +255,15 @@ export function createScheduledTaskController({ showToast }) {
         </div>`}
         <div class="ocr-results">${rows || `
           <div class="tool-card"><h3>还没有定时任务</h3>
-          <p class="muted-note">两种方式创建：① 在「流式对话」里直接说，例如「2分钟后打开淘票票看今晚电影」；② 点上方「新建定时任务」手动添加。</p></div>`}</div>
+          <p class="muted-note">两种方式创建：① 在「智能体」对话里直接说，例如「2分钟后打开计算器」；② 点上方「新建定时任务」手动添加。</p></div>`}</div>
       </div>`;
     bind(root);
   }
 
   function bind(root) {
+    for (const w of root.querySelectorAll('.sched-wheel-wrap')) bindWheel(w);
+    bindSegs(root);
+
     root.querySelector('#sched-new-btn')?.addEventListener('click', () => {
       state.formOpen = true;
       render(root);
@@ -134,7 +274,6 @@ export function createScheduledTaskController({ showToast }) {
     });
     root.querySelector('#sched-save')?.addEventListener('click', async () => {
       if (!hasScheduled()) return showToast('定时任务需要在本 App 内使用', true);
-      // 精确闹钟权限：未授权时到点可能延迟几分钟。首次保存引导授权一次。
       try {
         const st = await ScheduledTask.exactAlarmStatus();
         if (st?.needsUserGrant && !localStorage.getItem('pocket.sched_exact_prompted')) {
@@ -144,11 +283,9 @@ export function createScheduledTaskController({ showToast }) {
         }
       } catch { /* ignore */ }
       const goal = root.querySelector('#sched-goal')?.value.trim() || '';
-      const dt = root.querySelector('#sched-dt')?.value || '';
-      const type = root.querySelector('#sched-type')?.value || 'agent';
-      const repeat = root.querySelector('#sched-repeat')?.value || 'once';
-      if (!dt) return showToast('请选择触发时间', true);
-      const triggerAt = new Date(dt).getTime();
+      const triggerAt = readWheelTs(root.querySelector('[data-wheel-root="new"]'));
+      const type = root.querySelector('[data-seg-group="new-type"]')?.dataset.segVal || 'agent';
+      const repeat = root.querySelector('[data-seg-group="new-repeat"]')?.dataset.segVal || 'once';
       if (!triggerAt || triggerAt <= Date.now()) return showToast('触发时间必须晚于现在', true);
       const finalGoal = goal.trim() || (type === 'notify' ? '时间到了，请注意查看' : '执行定时任务');
       try {
@@ -188,10 +325,9 @@ export function createScheduledTaskController({ showToast }) {
         const row = root.querySelector(`.sched-row[data-id="${CSS.escape(btn.dataset.save)}"]`);
         if (!row) return;
         const goal = row.querySelector('.edit-goal')?.value.trim() || '';
-        const dt = row.querySelector('.edit-dt')?.value || '';
-        const type = row.querySelector('.edit-type')?.value || 'agent';
-        const repeat = row.querySelector('.edit-repeat')?.value || 'once';
-        const triggerAt = new Date(dt).getTime();
+        const triggerAt = readWheelTs(row.querySelector('.sched-wheel-wrap'));
+        const type = row.querySelector('[data-seg-group="edit-type"]')?.dataset.segVal || 'agent';
+        const repeat = row.querySelector('[data-seg-group="edit-repeat"]')?.dataset.segVal || 'once';
         if (!goal) return showToast('目标不能为空', true);
         if (!triggerAt || triggerAt <= Date.now()) return showToast('触发时间必须晚于现在', true);
         try { await ScheduledTask.cancel({ id: btn.dataset.save }); } catch { /* ignore */ }

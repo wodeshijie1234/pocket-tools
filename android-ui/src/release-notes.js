@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.8.9';
+export const APP_VERSION = '5.9.0';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.9.0',
+    date: '2026-12-28',
+    title: '查消息自动回应用汇总 + 语音近场防干扰 + 折叠屏适配 + 定时滚轮',
+    items: ['查短信/消息汇总完成后自动返回应用在对话内直接展示结果且不再虚报文档；新增硬件降噪与近场防旁人干扰滤波；点胶囊「返回」立即收起停麦；修复折叠屏输入法与坐标偏移；定时任务升级为「年-月-日-时-分」滑动滚轮与分段胶囊。']
+  },
   {
     version: '5.8.9',
     date: '2026-12-28',

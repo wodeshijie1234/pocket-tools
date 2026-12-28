@@ -588,5 +588,27 @@ body.in-tool {overflow:hidden}
 .sched-tag {font-size:0.7rem;padding:2px 8px;border-radius:999px;background:var(--blue-soft,#e8f1fb);color:var(--blue,#0a84ff)}
 .sched-tag.notify {background:#fef3c7;color:#92400e}
 .sched-tag.daily {background:#dcfce7;color:#166534}
-.sched-del {margin-left:auto;min-height:28px;padding:0 10px;font-size:0.75rem;color:var(--danger,#dc2626);background:transparent;border:1px solid rgba(220,38,38,.25);border-radius:8px}
+.sched-tag.done {background:var(--raise,#ebece5);color:var(--text-3,#64748b)}
+#tool-content .sched-edit {margin-left:auto;min-height:28px;padding:0 10px;font-size:0.75rem;color:var(--text-2);background:var(--raise,#f1f3ec);border:1px solid var(--stroke);border-radius:8px}
+#tool-content .sched-del {min-height:28px;padding:0 10px;font-size:0.75rem;color:var(--danger,#dc2626);background:transparent;border:1px solid rgba(220,38,38,.25);border-radius:8px}
 .sched-goal {margin:0;font-size:0.86rem;line-height:1.6;white-space:pre-wrap;word-break:break-word}
+/* 定时任务：自定义年月日时分滚轮 & 分段胶囊 */
+.sched-wheel-wrap {display:flex;flex-direction:column;gap:8px}
+.sched-quick-row {display:flex;flex-wrap:wrap;gap:6px}
+#tool-content .sched-qchip {min-height:28px;padding:0 10px;border-radius:999px;font-size:0.74rem;font-weight:600;color:var(--text-2);background:var(--raise,#f1f3ec);border:1px solid var(--stroke);cursor:pointer}
+#tool-content .sched-qchip:active {background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+.wheel-picker {position:relative;display:grid;grid-template-columns:1.38fr 1fr 1fr 1fr 1fr;height:152px;border-radius:14px;background:var(--raise,#f1f3ec);border:1px solid var(--stroke);overflow:hidden;user-select:none;-webkit-user-select:none}
+.wheel-picker::before,.wheel-picker::after {content:'';position:absolute;left:0;right:0;height:44px;pointer-events:none;z-index:2}
+.wheel-picker::before {top:0;background:linear-gradient(to bottom,var(--raise,#f1f3ec) 12%,transparent)}
+.wheel-picker::after {bottom:0;background:linear-gradient(to top,var(--raise,#f1f3ec) 12%,transparent)}
+.wheel-highlight {position:absolute;left:6px;right:6px;top:57px;height:38px;border-radius:10px;background:var(--paper,#fff);border:1px solid var(--stroke);box-shadow:0 2px 6px rgba(15,23,42,.06);pointer-events:none;z-index:0}
+.wheel-col {height:152px;overflow-y:auto;scroll-snap-type:y mandatory;scrollbar-width:none;-ms-overflow-style:none;-webkit-overflow-scrolling:touch;position:relative;z-index:1;overscroll-behavior:contain}
+.wheel-col::-webkit-scrollbar {display:none}
+.wheel-pad {height:57px;flex:none}
+.wheel-item {height:38px;line-height:38px;text-align:center;scroll-snap-align:center;font-family:var(--mono,ui-monospace,monospace);font-size:0.88rem;color:var(--text-3,#8b95a5);opacity:.62;cursor:pointer;transition:color .12s,opacity .12s,transform .12s;white-space:nowrap}
+.wheel-item small {font-family:inherit;font-size:0.68rem;margin-left:1px;opacity:.72;font-weight:500}
+.wheel-item.is-active {color:var(--accent,#2f5d3a);font-weight:700;opacity:1;font-size:0.96rem}
+.wheel-item.is-active small {opacity:.88}
+.sched-seg {display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;border-radius:12px;background:var(--raise,#f1f3ec);border:1px solid var(--stroke)}
+#tool-content .sched-seg button {min-height:34px;padding:0 8px;border:none;border-radius:9px;background:transparent;font-size:0.8rem;font-weight:600;color:var(--text-2);cursor:pointer;transition:background .15s,color .15s,box-shadow .15s}
+#tool-content .sched-seg button[aria-pressed="true"] {background:var(--paper,#fff);color:var(--accent,#2f5d3a);box-shadow:0 1px 4px rgba(15,23,42,.09)}

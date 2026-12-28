@@ -274,7 +274,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         { id: uid('m'), role: 'assistant', model: '语音助手', content: aiText, process: Array.isArray(detail.process) ? detail.process : [], ok: detail.ok !== false, doneAt, ts: ts + 1 }
       ], 0, 'voice', goal.slice(0, 36));
       st.threads.push(vt);
+      st.chatId = vt.id;
       save();
+      if (getRoot() && state.subTab === 'chat') render();
     };
     window.addEventListener('pocket-voice-thread', onVoiceThread);
     window.__pocketVoiceThreadCleanup = () => window.removeEventListener('pocket-voice-thread', onVoiceThread);
