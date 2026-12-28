@@ -1,16 +1,16 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.5.3';
+export const APP_VERSION = '5.5.4';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
   {
-    version: '5.5.3',
+    version: '5.5.4',
     date: '2026-12-28',
-    title: '流式对话原生通道尾帧防丢与打断状态修复',
+    title: '重磅适配鸿蒙 5 免无障碍全能语音模式：不依赖无障碍也能畅快语音交互',
     items: [
-      '修复安卓原生流式通道结束瞬间可能提前解绑监听导致最后一个 tool_calls 数据帧丢失的竞态隐患',
-      '修复工具执行中途点击停止时误把工具摘要塞入正文、以及多轮工具后首字耗时被覆盖的问题'
+      '新增鸿蒙 5 / 兼容容器自动识别与「免无障碍直接用」持久化开关，点底部语音球即可直接开麦，不再被无障碍权限墙拦住',
+      '免无障碍语音模式全面接入全能工具链与 App 内极速语音直达：动嘴即可语音问答、联网查实时资讯、口袋影院搜片自动开播、管理倒计时、查服务监控、去水印、调音量以及一键打开动图/文档/表情包等全部内置工具'
     ]
   },
   {

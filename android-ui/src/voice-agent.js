@@ -1,10 +1,39 @@
 import { registerPlugin } from '@capacitor/core';
 import { probeHttp, probeMultipart } from './net-bridge.js';
 import { Device, onDevice } from './system-preferences.js';
+import { CHAT_TOOL_SCHEMAS, executeChatTool } from './chat-tools.js';
 
 const PhoneAgent = registerPlugin('PhoneAgent');
 const RELAY_STORE_KEY = 'frame_relay_v1';
 const AGENT_CFG_KEY = 'pocket.voice_agent.cfg.v1';
+const NO_A11Y_PREF_KEY = 'pocket.voice.no_a11y_mode.v1';
+const VOICE_TOOLS_NO_A11Y = CHAT_TOOL_SCHEMAS.filter(t => t?.function?.name !== 'control_phone');
+
+function getNoA11yPref() {
+  try { return localStorage.getItem(NO_A11Y_PREF_KEY) === '1'; } catch { return false; }
+}
+function setNoA11yPref(on) {
+  try { localStorage.setItem(NO_A11Y_PREF_KEY, on ? '1' : '0'); } catch { /* ignore */ }
+}
+
+function matchInAppNavigation(goal) {
+  const g = String(goal || '').trim().replace(/[。！!？?，,]+$/g, '');
+  if (!/^(?:帮我|请)?(?:打开|进入|切到|切换|去看|去)\s*/.test(g)) return null;
+  if (/口袋影院|影院|看电影|看剧/.test(g)) return { route: 'cinema', label: '口袋影院' };
+  if (/去水印|抖音解析|小红书解析/.test(g)) return { route: 'douyin', label: '全网去水印' };
+  if (/动图|gif/i.test(g)) return { route: 'gif', label: '动图工坊' };
+  if (/文档转换|文档/.test(g)) return { route: 'docstudio', label: '文档转换' };
+  if (/表情包|ai画图|生图/i.test(g)) return { route: 'stickerai', label: 'AI 表情包' };
+  if (/热榜|github/i.test(g)) return { route: 'aihot', label: 'GitHub AI 热榜' };
+  if (/倒计时|纪念日|倒数日/.test(g)) return { route: 'days', label: '纪念与倒数日' };
+  if (/计分|牌局/.test(g)) return { route: 'score', label: '牌局计分器' };
+  if (/暗盒|密码/.test(g)) return { route: 'vault', label: '加密暗盒' };
+  if (/二维码|快传/.test(g)) return { route: 'qrflow', label: '跨屏快传码' };
+  if (/监控|服务状态/.test(g)) return { route: 'relay', sub: 'monitor', label: '服务状态监控' };
+  if (/对话|聊天|首页/.test(g)) return { route: 'relay', sub: 'chat', label: 'AI 对话' };
+  if (/工具箱|工具页/.test(g)) return { route: 'tools', label: '工具箱' };
+  return null;
+}
 const BUILTIN_STT_ENDPOINT = 'https://api.siliconflow.cn/v1/audio/transcriptions';
 const BUILTIN_STT_PRIMARY_MODEL = 'Qwen/Qwen3-ASR-1.7B';
 const BUILTIN_STT_MODEL = 'FunAudioLLM/SenseVoiceSmall';
@@ -241,7 +270,7 @@ function findMatchingNodeByText(nodes, rawQuery) {
   return best;
 }
 
-export function createVoiceAgentController({ showToast }) {
+export function createVoiceAgentController({ showToast, navigate }) {
   let overlay = null;
   let status = { accessibilityEnabled: false, micGranted: false, speechAvailable: false, audioCaptureAvailable: true };
   let sessionActive = false;
@@ -867,7 +896,19 @@ function withHardTimeout(promise, ms, errMsg) {
         renderOverlay();
         return;
       }
-      // Even without Accessibility: voice exit, launching apps/games, and volume controls work directly!
+      // 1) In-App instant voice navigation (works 100% on HarmonyOS 5 / no-accessibility phones!)
+      const inApp = matchInAppNavigation(goal);
+      if (inApp && typeof navigate === 'function') {
+        navigate(inApp.route, inApp.sub);
+        running = false;
+        liveCaption = `已打开「${inApp.label}」 · 继续说下一句`;
+        renderOverlay();
+        showToast?.(`已打开${inApp.label}`);
+        if (sessionActive && !window.__mockPhoneAgent) scheduleNextListen(700);
+        else if (window.__mockPhoneAgent) stopAndClose();
+        return;
+      }
+      // 2) System actions that work WITHOUT Accessibility: voice exit, launching apps, volume controls!
       const noA11yShortcut = matchInstantShortcut(goal);
       if (noA11yShortcut) {
         if (noA11yShortcut.action === 'voice_exit') {
@@ -895,30 +936,59 @@ function withHardTimeout(promise, ms, errMsg) {
           return;
         }
       }
-      // Chat-only mode without Accessibility: reply directly via fast built-in assistant
+      // 3) Full Tool-Powered Voice Assistant (works on HarmonyOS 5 & any phone without Accessibility!)
+      // Supports web_search, search_cinema (auto-opens player!), manage_countdown, check_service_monitor, get_current_time, parse_watermark_free, etc.
       aborted = false;
-      liveCaption = `正在回答：${goal}`;
+      liveCaption = `正在处理：${goal}`;
       renderOverlay();
       try {
-        const res = await probeHttp({
-          url: DEEPSEEK_ENDPOINT,
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${DEEPSEEK_KEY}` },
-          body: JSON.stringify({
-            model: DEEPSEEK_MODEL,
-            temperature: 0.3,
-            max_tokens: 180,
-            messages: [
-              { role: 'system', content: '你是简洁友好的中文手机语音助手，用1~2句话直接回答用户问题。' },
-              { role: 'user', content: goal }
-            ]
-          }),
-          timeoutMs: 15000
-        });
-        const parsed = JSON.parse(res?.body || '{}');
-        const ans = String(parsed?.choices?.[0]?.message?.content || '').trim() || '收到！';
+        const toolMsgs = [
+          { role: 'system', content: '你是口袋妖怪全能语音助手（当前运行在免无障碍兼容模式，如鸿蒙5）。需要实时时间、联网搜索、影院搜片、去水印、查监控、管理倒计时时直接调用工具；拿到结果后用1~3句清晰简洁的中文回答用户。' },
+          { role: 'user', content: goal }
+        ];
+        let ans = '';
+        for (let r = 0; r < 3; r++) {
+          const forceFinal = r >= 2;
+          const res = await probeHttp({
+            url: DEEPSEEK_ENDPOINT,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${DEEPSEEK_KEY}` },
+            body: JSON.stringify({
+              model: DEEPSEEK_MODEL,
+              temperature: 0.2,
+              max_tokens: 260,
+              messages: toolMsgs,
+              ...(forceFinal ? {} : { tools: VOICE_TOOLS_NO_A11Y, tool_choice: 'auto' })
+            }),
+            timeoutMs: 18000
+          });
+          const parsed = JSON.parse(res?.body || '{}');
+          const msg = parsed?.choices?.[0]?.message || {};
+          const tcs = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+          if (!tcs.length || forceFinal) {
+            ans = String(msg.content || '').trim();
+            break;
+          }
+          toolMsgs.push({ role: 'assistant', content: msg.content || '', tool_calls: tcs });
+          for (const tc of tcs) {
+            const fn = tc.function?.name || '';
+            liveCaption = `正在调用「${fn}」…`;
+            renderOverlay();
+            const ex = await executeChatTool(fn, tc.function?.arguments || '{}');
+            // Auto-jump to Pocket Cinema player if user asked to watch/search a movie by voice!
+            if (fn === 'search_cinema' && ex?.ok && ex?.card?.items?.[0]?.vod_id) {
+              const firstVod = ex.card.items[0];
+              window.dispatchEvent(new CustomEvent('pocket-open-cinema-vod', { detail: { vodId: firstVod.vod_id } }));
+            }
+            toolMsgs.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              content: JSON.stringify(ex?.result ?? { ok: ex?.ok, summary: ex?.summary }).slice(0, 3500)
+            });
+          }
+        }
         running = false;
-        liveCaption = ans;
+        liveCaption = ans || '已处理完成 · 继续说下一句';
         renderOverlay();
         if (sessionActive && !window.__mockPhoneAgent) scheduleNextListen(1800);
       } catch (e) {
@@ -1206,7 +1276,7 @@ function withHardTimeout(promise, ms, errMsg) {
             <div class="sd-perm-subactions">
               ${!a11yFrozenBySystem && needsRestrictedStep ? `<button type="button" class="sd-btn-no" id="sd-open-app-details">开关置灰？去解除受限</button>` : ''}
               <button type="button" class="sd-btn-no" id="sd-open-battery">${a11yFrozenBySystem ? '防后台关闭（强烈推荐）' : '防后台关闭'}</button>
-              <button type="button" class="sd-btn-no" id="sd-skip-perm">先直接语音对话 →</button>
+              <button type="button" class="sd-btn-no" id="sd-skip-perm">免无障碍直接用（鸿蒙5推荐）→</button>
             </div>
           </div>
         ` : ''}
@@ -1364,6 +1434,8 @@ function withHardTimeout(promise, ms, errMsg) {
     });
     overlay.querySelector('#sd-skip-perm')?.addEventListener('click', () => {
       skipPermGuide = true;
+      setNoA11yPref(true);
+      showToast?.('已开启免无障碍语音模式：支持语音问答、联网搜索、影院点播、倒计时与调音量');
       renderOverlay();
       beginListening();
     });
@@ -1428,6 +1500,17 @@ function withHardTimeout(promise, ms, errMsg) {
     overlay.id = 'skydive-overlay';
     document.body.appendChild(overlay);
     if (!status.accessibilityEnabled) {
+      if (status.isHarmonyContainer || getNoA11yPref()) {
+        skipPermGuide = true;
+        liveCaption = '免无障碍语音模式已就绪，请直接说话…';
+        renderOverlay();
+        if (status.isHarmonyContainer && !getNoA11yPref()) {
+          setNoA11yPref(true);
+          showToast?.('检测到鸿蒙 5 兼容环境，已自动切换免无障碍全能语音模式');
+        }
+        await beginListening();
+        return;
+      }
       liveCaption = status.accessibilityGrantedInSettings
         ? '无障碍被系统省电冻结，请点上方按钮恢复'
         : '请先点上方按钮开启无障碍权限';

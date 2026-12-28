@@ -51,7 +51,8 @@ export function initWorkshop(showToast) {
   });
   const voiceAgent = createVoiceAgentController({
     showToast,
-    openChat: () => openRoute('relay', document.querySelector('[data-pocket=chat]'), 'chat')
+    openChat: () => openRoute('relay', document.querySelector('[data-pocket=chat]'), 'chat'),
+    navigate: (route, sub) => openRoute(route, null, sub)
   });
   const renderers = {
     relay: net.renderRelay, cinema: cinema.renderCinema, douyin: douyin.renderDouyin, docstudio: docstudio.renderDocStudio, stickerai: stickerai.renderStickerStudio, aihot: aihot.renderAiHot, days: life.renderDays,
