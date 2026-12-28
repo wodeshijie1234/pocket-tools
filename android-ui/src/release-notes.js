@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.8.8';
+export const APP_VERSION = '5.8.9';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.8.9',
+    date: '2026-12-28',
+    title: '修复工具页 4 列宫格被旧样式覆盖为单列的问题',
+    items: ['修复 #tool-directory 旧 flex 样式权重覆盖 .tgrid 导致工具页排成单列及分类胶囊换行的问题，恢复标准 4 列精致圆角宫格。']
+  },
   {
     version: '5.8.8',
     date: '2026-12-28',

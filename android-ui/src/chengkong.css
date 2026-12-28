@@ -239,7 +239,7 @@ button:active:enabled {transform:scale(.985)}
 .tool-search{display:flex;align-items:center;gap:10px;min-height:46px;background:var(--paper);border:1px solid var(--stroke-2);border-radius:16px;padding:0 14px;margin:0 0 6px}
 .tool-search svg{width:19px;height:19px;color:var(--text-2);flex:none}
 #tool-content .tool-search input{border:0;box-shadow:none;background:transparent;font-size:0.86667rem;padding:10px 0;width:100%;min-width:0}
-#tool-directory{display:flex;flex-direction:column;gap:21px}.directory-section h3.chengkong-section{margin:0 0 10px!important;font-size:0.93333rem}
+#tool-directory{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:10px}.directory-section h3.chengkong-section{margin:0 0 10px!important;font-size:0.93333rem}
 .directory-group{display:flex;flex-direction:column;gap:10px}.directory-group .chengkong-row{padding:15px 14px;border:1px solid #788b7208;border-radius:18px;background:#e9ece3;min-height:83px}
 .directory-group .chengkong-row[data-q-tool=days],.directory-group .chengkong-row[data-q-tool=vault]{background:#ece9e4}.directory-group .chengkong-row[data-q-tool=score]{background:#f1ecdf}.directory-group .chengkong-row[data-q-tool=qrflow]{background:#e5ede8}
 .directory-group .chengkong-symbol{background:#ffffff90}.chengkong-row-copy{min-width:0;flex:1}.chengkong-row-copy strong{overflow-wrap:anywhere}.chengkong-row small{font-size:0.73333rem;margin-top:5px}
@@ -450,11 +450,11 @@ button:active:enabled {transform:scale(.985)}
 /* 工具页 3D：搜索 + 分类胶囊 + 4 列宫格 */
 .tools-chips{display:flex;gap:8px;overflow-x:auto;padding:10px 0 4px;scrollbar-width:none}
 .tools-chips::-webkit-scrollbar{display:none}
-.tools-chips .chipx{padding:7px 13px;border-radius:999px;background:var(--raise);font-size:0.8rem;font-weight:600;color:var(--text-2);flex:none;cursor:pointer}
-.tools-chips .chipx.on{background:var(--sage);color:var(--accent);box-shadow:inset 0 0 0 1px #b9c9b6}
-.tgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:10px}
-.tgrid .tt{display:flex;flex-direction:column;align-items:center;gap:7px;padding:13px 4px 10px;border-radius:18px;background:var(--paper);box-shadow:var(--card-shadow);text-align:center;cursor:pointer}
-.tgrid .tsym{width:40px;height:40px;border-radius:13px;display:grid;place-items:center}
+#tool-content .tools-chips .chipx{padding:7px 13px;border-radius:999px;background:var(--raise);font-size:0.8rem;font-weight:600;color:var(--text-2);flex:none;cursor:pointer;white-space:nowrap}
+#tool-content .tools-chips .chipx.on{background:var(--sage);color:var(--accent);box-shadow:inset 0 0 0 1px #b9c9b6}
+#tool-directory.tgrid,.tgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:10px}
+#tool-content .tgrid .tt{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:7px;padding:13px 4px 10px;border-radius:18px;background:var(--paper);box-shadow:var(--card-shadow);text-align:center;cursor:pointer;min-width:0}
+.tgrid .tsym{width:40px;height:40px;border-radius:13px;display:grid;place-items:center;flex:none}
 .tgrid .tsym svg{width:20px;height:20px}
-.tgrid .tt strong{font-size:0.76rem;font-weight:600;line-height:1.3;min-height:30px;display:flex;align-items:center;justify-content:center;text-align:center;width:100%;color:var(--text)}
+.tgrid .tt strong{font-size:0.75rem;font-weight:600;line-height:1.3;min-height:30px;display:flex;align-items:center;justify-content:center;text-align:center;width:100%;color:var(--text)}
 
