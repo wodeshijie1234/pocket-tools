@@ -128,7 +128,7 @@ export function initWorkshop(showToast) {
   }
 
   function updateNavigation(name,sub='') {
-    const active=name==='relay' && sub!=='probe' ? 'chat' : name==='monitor' ? 'monitor' : ['tools','cinema','gif','stickerai','douyin','docstudio','aihot','days','score','vault','qrflow'].includes(name) ? 'tools' : Object.hasOwn(settingsTitles,name) ? 'settings' : name==='relay' ? 'monitor' : 'home';
+    const active=name==='relay' && sub!=='probe' ? 'chat' : name==='monitor' ? 'home' : ['tools','cinema','gif','stickerai','douyin','docstudio','aihot','days','score','vault','qrflow'].includes(name) ? 'tools' : Object.hasOwn(settingsTitles,name) ? 'settings' : 'home';
     for(const button of document.querySelectorAll('[data-pocket]')) {
       if(button.dataset.pocket===active) button.setAttribute('aria-current','page');
       else button.removeAttribute('aria-current');

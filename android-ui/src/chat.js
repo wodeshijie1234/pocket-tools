@@ -22,6 +22,22 @@ const PhoneAgent = registerPlugin('PhoneAgent');
 const hasPhoneAgent = () => Array.isArray(window.Capacitor?.PluginHeaders) && window.Capacitor.PluginHeaders.some(p=>p.name==='PhoneAgent');
 const visionLikely = m => /gpt|gemini|claude|glm|vision|-vl|vl-|qwen.*vl|o1|o3|4o|grok|kimi|moonshot|doubao|autoglm/i.test(String(m||''));
 
+// Direct 0ms native phone-agent fast route when Smart Mode (tools toggle) is ON.
+// Unmistakable phone control / WPS file open / Excel-Word delivery commands bypass the chat LLM hop;
+// everything else goes to the streaming chat LLM (which still has the `control_phone` tool).
+function isDirectPhoneCommand(raw) {
+  const s = String(raw || '').trim();
+  if (!s || /https?:\/\//i.test(s)) return false;
+  if (/^(?:帮我|请)?(?:回到桌面|返回桌面|回桌面|锁屏|截屏|截图|静音|调大音量|调小音量|声音大点|声音小点)$/.test(s)) return true;
+  if (/^(?:帮我|请)?(?:用\s*wps|wps)\s*(?:打开|点开|查看)/i.test(s)) return true;
+  if (/^(?:帮我|请)?(?:打开|点开)\s*[^\s]{1,40}\.(?:xlsx|docx|md|csv|pdf)$/i.test(s)) return true;
+  if (/^(?:帮我|请)?(?:去?微信|去?qq)?\s*给.{1,16}(?:发个?|发送)(?:一条|个)?(?:微信|qq)?消息/i.test(s)) return true;
+  if (/^(?:帮我|请)?(?:打开|启动)\s*(?:微信|抖音|淘宝|美团|支付宝|小红书|哔哩哔哩|b站|高德地图|百度地图|网易云音乐|qq音乐|qq|京东|拼多多|微博|知乎|饿了么|滴滴|计算器|相机|相册|日历|闹钟|时钟|浏览器|短信|电话|快手|钉钉|飞书|wps|设置)/i.test(s)) return true;
+  if (/(?:excel|xlsx|表格|word|docx|文档|md|markdown|简报)\s*(?:交付|发我|给我|保存|打开)/i.test(s)) return true;
+  if (/(?:整理|汇总|导出|生成|输出|做成?|写一份?)\s*(?:成|为|一份)?\s*(?:excel|xlsx|表格|word|docx|文档|md|markdown|简报)/i.test(s)) return true;
+  return false;
+}
+
 const effortChoices = [
   ['', '使用默认设置', '跟随模型设置', '默认'],
   ['low', '轻度', '适合简单问答'],
@@ -42,13 +58,6 @@ const icon = glyph => createElement(glyph, {'aria-hidden':'true','stroke-width':
 export function createChatHub({state, station, save, render, getRoot, showToast, esc, uid}) {
   const drafts = new Map();
   const pending = new Map();
-  // 手机操作模式：开启后消息不发给大模型，直接交给原生手机助手执行。
-  let phoneMode = false;
-  try { phoneMode = localStorage.getItem('pocket.chat_phone_mode') === '1'; } catch { /* ignore */ }
-  function setPhoneMode(v) {
-    phoneMode = !!v;
-    try { localStorage.setItem('pocket.chat_phone_mode', phoneMode?'1':'0'); } catch { /* ignore */ }
-  }
 
   // 原生手机任务核心：一次性执行（后台静默），等待真实结果返回 {ok, summary}。
   async function phoneGoalCore(st, goal, onProgress, abortHook) {
@@ -251,6 +260,24 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     cleanup(t.messages.flatMap(m=>m.files || []));
     return true;
   }
+  function removeThreads(st, targets) {
+    const list = Array.isArray(targets) ? targets.filter(Boolean) : [];
+    if (!list.length) return false;
+    const dropSet = new Set(list);
+    const previousThreads = st.threads, previousId = st.chatId;
+    st.threads = st.threads.filter(item => !dropSet.has(item));
+    ensureThreads(st);
+    if (!save()) {
+      st.threads = previousThreads;
+      st.chatId = previousId;
+      return false;
+    }
+    for (const t of list) {
+      discard(t);
+      cleanup(t.messages.flatMap(m => m.files || []));
+    }
+    return true;
+  }
   function resetStation(st,remove=false) {
     delete st.efforts;
     ensureThreads(st);
@@ -300,32 +327,80 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
 
   function showThreads(root,st) {
     const dialog=root.querySelector('#chat-sheet');
+    let selectMode=false;
+    const selectedIds=new Set();
     dialog.innerHTML=`
       <header class="thread-head">
         <button type="button" data-close aria-label="返回对话">${icon(ChevronLeft)}</button>
-        <h3>会话列表</h3>
-        <button type="button" class="text-btn" data-new-thread>${icon(Plus)}新建</button>
+        <h3 data-sheet-title>会话列表</h3>
+        <div class="thread-head-actions">
+          <button type="button" class="text-btn" data-toggle-select>多选</button>
+          <button type="button" class="text-btn" data-new-thread>${icon(Plus)}新建</button>
+        </div>
       </header>
       <label class="thread-search">${icon(Search)}<input type="search" placeholder="搜索标题、消息或附件名" aria-label="搜索会话" /></label>
-      <div class="thread-list"></div>`;
+      <div class="thread-list"></div>
+      <div class="thread-batch-bar" hidden>
+        <button type="button" class="text-btn" data-select-all>全选</button>
+        <button type="button" class="thread-batch-del" data-batch-delete disabled>${icon(Trash2)}删除所选</button>
+      </div>`;
     const search=dialog.querySelector('input');
     const list=dialog.querySelector('.thread-list');
-    const redraw=()=>{
+    const titleEl=dialog.querySelector('[data-sheet-title]');
+    const toggleBtn=dialog.querySelector('[data-toggle-select]');
+    const newBtn=dialog.querySelector('[data-new-thread]');
+    const batchBar=dialog.querySelector('.thread-batch-bar');
+    const selectAllBtn=dialog.querySelector('[data-select-all]');
+    const batchDelBtn=dialog.querySelector('[data-batch-delete]');
+
+    const getVisibleItems=()=>{
       const q=search.value.trim().toLowerCase();
       const match=text=>text?.toLowerCase().includes(q);
-      const items=st.threads.filter(t=>match(title(t)) || t.messages.some(m=>match(m.content)||m.files?.some(f=>match(f.name))))
+      return st.threads.filter(t=>match(title(t)) || t.messages.some(m=>match(m.content)||m.files?.some(f=>match(f.name))))
         .sort((a,b)=>b.updated-a.updated);
-      list.innerHTML=items.map(t=>`
-        <div class="thread-row ${t===current(st)?'selected':''}">
+    };
+
+    const syncBatchBar=(items)=>{
+      batchBar.hidden=!selectMode;
+      newBtn.hidden=selectMode;
+      toggleBtn.textContent=selectMode?'完成':'多选';
+      titleEl.textContent=selectMode?`已选 ${selectedIds.size} 项`:'会话列表';
+      const allChecked=items.length>0 && items.every(t=>selectedIds.has(t.id));
+      selectAllBtn.textContent=allChecked?'取消全选':'全选';
+      batchDelBtn.disabled=selectedIds.size===0;
+      batchDelBtn.innerHTML=`${icon(Trash2)}删除所选${selectedIds.size?` (${selectedIds.size})`:''}`;
+    };
+
+    const redraw=()=>{
+      const items=getVisibleItems();
+      const validIds=new Set(st.threads.map(t=>t.id));
+      for (const id of [...selectedIds]) if (!validIds.has(id)) selectedIds.delete(id);
+      syncBatchBar(items);
+      list.innerHTML=items.map(t=>{
+        const checked=selectedIds.has(t.id);
+        return `
+        <div class="thread-row ${!selectMode && t===current(st)?'selected':''} ${selectMode && checked?'is-checked':''}">
+          ${selectMode?`<span class="thread-check ${checked?'is-on':''}" aria-hidden="true">${checked?icon(Check):''}</span>`:''}
           <button type="button" data-thread="${esc(t.id)}">
             <strong>${esc(title(t))}</strong>
             <small>${t===current(st)?'当前 · ':''}${pending.has(t.id)?'回复中':drafts.get(t.id)?.text || drafts.get(t.id)?.files.length?'草稿':t.messages.length+' 条消息'} · ${dateStamp(t.updated)}</small>
           </button>
-          <button type="button" data-rename aria-label="重命名">${icon(Pencil)}</button>
-          <button type="button" data-delete aria-label="删除会话">${icon(Trash2)}</button>
-        </div>`).join('') || '<p class="muted-note">未找到会话</p>';
+          ${selectMode?'':`
+            <button type="button" data-rename aria-label="重命名">${icon(Pencil)}</button>
+            <button type="button" data-delete aria-label="删除会话">${icon(Trash2)}</button>
+          `}
+        </div>`;
+      }).join('') || '<p class="muted-note">未找到会话</p>';
       list.querySelectorAll('.thread-row').forEach((row,i)=>{
         const t=items[i];
+        if (selectMode) {
+          row.onclick=()=>{
+            if (selectedIds.has(t.id)) selectedIds.delete(t.id);
+            else selectedIds.add(t.id);
+            redraw();
+          };
+          return;
+        }
         row.querySelector('[data-thread]').onclick=()=>openThread(st,t);
         row.querySelector('[data-delete]').onclick=async()=>{
           if (!await confirmAction('删除这段会话？',title(t),'消息和附件将一并删除，无法恢复。')) return;
@@ -355,9 +430,32 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         };
       });
     };
+    toggleBtn.onclick=()=>{
+      selectMode=!selectMode;
+      selectedIds.clear();
+      redraw();
+    };
+    selectAllBtn.onclick=()=>{
+      const items=getVisibleItems();
+      const allChecked=items.length>0 && items.every(t=>selectedIds.has(t.id));
+      if (allChecked) items.forEach(t=>selectedIds.delete(t.id));
+      else items.forEach(t=>selectedIds.add(t.id));
+      redraw();
+    };
+    batchDelBtn.onclick=async()=>{
+      const chosen=st.threads.filter(t=>selectedIds.has(t.id));
+      if (!chosen.length) return;
+      if (!await confirmAction(`删除选中的 ${chosen.length} 段会话？`,'批量删除','所选会话的消息和附件将一并删除，无法恢复。')) return;
+      if (!removeThreads(st, chosen)) return;
+      selectedIds.clear();
+      selectMode=false;
+      showToast(`已删除 ${chosen.length} 段会话`);
+      render();
+      showThreads(getRoot(),st);
+    };
     search.oninput=redraw;
     dialog.querySelector('[data-close]').onclick=()=>dialog.close();
-    dialog.querySelector('[data-new-thread]').onclick=()=>openThread(st);
+    newBtn.onclick=()=>openThread(st);
     redraw();
     dialog.showModal();
   }
@@ -562,7 +660,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           <input type="file" id="chat-files" accept="image/*,${esc(acceptDocuments)}" multiple hidden />
           <input type="file" id="chat-folder" ${isAndroid()?'accept="application/x-pocket-folder"':'webkitdirectory'} multiple hidden />
           <button type="button" id="chat-add" aria-label="添加" aria-expanded="false" aria-controls="chat-add-menu">${icon(Plus)}</button>
-          <button type="button" id="chat-tools-btn" class="chat-tools-toggle ${isChatToolsEnabled()?'is-on':''}" aria-pressed="${isChatToolsEnabled()}" aria-label="全能工具链开关" title="${isChatToolsEnabled()?'全能工具链：已开启（联网/控机/影院/去水印/生图/监控）':'全能工具链：已关闭（纯对话）'}">${icon(Wrench)}</button>
+          <button type="button" id="chat-tools-btn" class="chat-tools-toggle ${isChatToolsEnabled()?'is-on':''}" aria-pressed="${isChatToolsEnabled()}" aria-label="全能模式开关" title="${isChatToolsEnabled()?'全能模式：已开启（调工具 + 控机）':'纯聊天模式：已关闭工具与控机'}">${icon(Wrench)}</button>
           <div id="chat-add-menu" hidden>
             <button type="button" class="chat-menu-shade" aria-label="关闭添加菜单"></button>
             <div class="chat-menu-panel">
@@ -581,7 +679,6 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             ${!st.activeModel?'<option disabled selected value="">未选择模型</option>':''}
             ${models.map(m=>`<option value="${esc(m)}" ${m===st.activeModel?'selected':''}>${esc(m)}</option>`).join('')}
           </select>
-          <button type="button" id="chat-phone-btn" class="chat-phone-btn ${phoneMode?'active':''}" aria-pressed="${phoneMode}" aria-label="手机操作模式" title="手机操作模式：消息直接交给手机助手执行，不发大模型">📱</button>
           <button type="button" id="chat-model-btn" class="choice-trigger chat-model-trigger" data-picker="relay-quick-model" aria-haspopup="dialog" aria-controls="chat-model-dialog" aria-label="选择对话模型，${esc(st.activeModel || '未选择模型')}" title="${esc(st.activeModel || '选择对话模型')}"><span>${esc(st.activeModel || '选择模型')}</span>${icon(ChevronDown)}</button>
           <select id="chat-effort" aria-label="思考强度" ${st.activeModel?'':'disabled'}
             data-help="仅对当前站点的这个模型生效。支持的档位由接口决定，强度越高可能越慢、费用越高。">
@@ -659,7 +756,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const busy=d.loading || !!(run && !run.task);
     for (const btn of root.querySelectorAll('[data-retry-msg]')) btn.disabled=!!run || d.loading;
     const send=root.querySelector('#relay-send-btn');
-    const phoneReady = phoneMode && d.text.trim() && !d.files.length;
+    const phoneReady = isChatToolsEnabled() && hasPhoneAgent() && d.text.trim() && !d.files.length;
     send.disabled=busy || !(phoneReady || (st.apiKey && st.baseUrl && st.activeModel)) || (!d.text.trim() && !d.files.length);
     send.hidden=!!run?.task;
     root.querySelector('#relay-stop-btn').hidden=!run?.task;
@@ -687,11 +784,16 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   async function send(st,t,retryId='') {
     const d=draft(t);
     if (pending.has(t.id) || d.loading || (!retryId && !d.text.trim() && !d.files.length)) return;
-    // 手机操作模式：纯文本消息直接交给原生手机助手，不走大模型。
-    if (!retryId && phoneMode && d.text.trim() && !d.files.length) {
-      return sendPhoneGoal(st,t,d,d.text.trim());
+    // 全能模式开启时：明确控机/文档交付指令或未配置对话站点时，0ms 直连原生手机助手内核（省去一跳延迟）
+    const smartOn = isChatToolsEnabled();
+    const hasChatApi = Boolean(st.baseUrl && st.apiKey && st.activeModel);
+    if (!retryId && smartOn && hasPhoneAgent() && d.text.trim() && !d.files.length) {
+      const trimmed = d.text.trim();
+      if (!hasChatApi || isDirectPhoneCommand(trimmed)) {
+        return sendPhoneGoal(st, t, d, trimmed);
+      }
     }
-    if (!st.baseUrl || !st.apiKey || !st.activeModel) return showToast('请配置接口并选择模型',true);
+    if (!hasChatApi) return showToast('请配置接口并选择模型',true);
     const position=retryId ? t.messages.findIndex(m=>m.id===retryId) : t.messages.length;
     const original=t.messages[position];
     if (retryId && (position<=(t.contextStart||0) || original?.role!=='assistant' ||
@@ -858,6 +960,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           logEntry.ok = Boolean(execRes?.ok);
           logEntry.summary = execRes?.summary || (execRes?.ok ? '已完成' : '失败');
           if (execRes?.card) reply.toolCards.push(execRes.card);
+          if (Array.isArray(execRes?.result?.process) && execRes.result.process.length) {
+            reply.process = [...(reply.process || []), ...execRes.result.process];
+          }
           if (visible(st, t)) updateReply(getRoot(), reply);
 
           const serialized = JSON.stringify(execRes?.result ?? { ok: logEntry.ok, summary: logEntry.summary }).slice(0, 6000);
@@ -1026,14 +1131,6 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     $('#chat-config-btn').onclick=()=>root.querySelector('[data-rsub="config"]').click();
     $('#chat-list-btn').onclick=()=>showThreads(root,st);
     $('#chat-new-btn').onclick=()=>openThread(st);
-    const phoneBtn=$('#chat-phone-btn');
-    if (phoneBtn) phoneBtn.onclick=()=>{
-      setPhoneMode(!phoneMode);
-      phoneBtn.classList.toggle('active',phoneMode);
-      phoneBtn.setAttribute('aria-pressed',String(phoneMode));
-      showToast(phoneMode?'手机操作模式已开启：发送的消息将直接交给手机助手执行':'手机操作模式已关闭：恢复正常对话');
-      input.focus({preventScroll:true});
-    };
     $('#relay-clear-chat').onclick=async()=>{
       if (!await confirmAction('清空这段会话？',title(t),'保留会话，消息和附件将永久删除。','清空')) return;
       if (!removeThread(st,t,true)) return;
@@ -1047,8 +1144,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         setChatToolsEnabled(next);
         toolsBtn.classList.toggle('is-on', next);
         toolsBtn.setAttribute('aria-pressed', String(next));
-        toolsBtn.title = next ? '全能工具链：已开启（联网/控机/影院/去水印/生图/监控）' : '全能工具链：已关闭（纯对话）';
-        showToast(next ? '已开启全能工具链（联网/控机/影院/去水印/生图）' : '已关闭工具链，切换为纯对话模式');
+        toolsBtn.title = next ? '全能模式：已开启（调工具 + 控机）' : '纯聊天模式：已关闭工具与控机';
+        controls(root, st, t);
+        showToast(next ? '已开启全能模式（自动调用工具与控机）' : '已切换为纯聊天模式（不调工具、不控机）');
       };
     }
     list.onclick=async e=>{
