@@ -25,7 +25,8 @@ export const CHAT_TOOL_META = {
   check_service_monitor: { label: '服务监控状态巡检', icon: '📡' },
   manage_countdown: { label: '纪念日与倒计时', icon: '📅' },
   control_phone: { label: '跨应用手机操控', icon: '📱' },
-  schedule_task: { label: '定时任务', icon: '⏰' }
+  schedule_task: { label: '定时任务', icon: '⏰' },
+  save_file: { label: '保存文件到手机', icon: '💾' }
 };
 
 export const CHAT_TOOL_SCHEMAS = [
@@ -177,13 +178,31 @@ export const CHAT_TOOL_SCHEMAS = [
         required: ['goal', 'triggerAt']
       }
     }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'save_file',
+      description: '将生成的 HTML、SVG 动画、Markdown、TXT、CSV、JSON、Word(docx) 或 Excel(xlsx) 文件直接真实保存到手机「下载/口袋妖怪/」目录；可选择保存后立即用浏览器/WPS打开，或弹出系统分享面板直接发给微信好友。凡用户要求「保存到手机/导出文件/保存成xxx.html/发给某人」时必须先调用此工具把文件真正落盘！',
+      parameters: {
+        type: 'object',
+        properties: {
+          filename: { type: 'string', description: '文件名（含扩展名），例如 dino-ride.html、报告.md、数据.xlsx、汇总.docx' },
+          content: { type: 'string', description: '完整文件内容（xlsx 时为英文逗号分隔 CSV 文本，html/svg 时为完整可运行源码）' },
+          docType: { type: 'string', description: '可选扩展名：html / svg / md / txt / csv / json / xlsx / docx' },
+          openAfter: { type: 'boolean', description: '是否在保存后立即弹出系统浏览器/WPS 打开该文件' },
+          shareAfter: { type: 'boolean', description: '是否在保存后立即弹出系统分享面板（便于直接转发给微信好友）' }
+        },
+        required: ['filename', 'content']
+      }
+    }
   }
 ];
 
 export const FALLBACK_TOOL_PROMPT = [
-  '【可用工具协议】当需要实时信息、网页读取、去水印解析、影院搜片、AI生图、查监控、管理倒计时或操控手机时，可输出工具调用块（可输出多个）：',
+  '【可用工具协议】当需要实时信息、网页读取、去水印解析、影院搜片、AI生图、查监控、管理倒计时、保存文件到手机或操控手机时，可输出工具调用块（可输出多个）：',
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
-  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、control_phone(goal)、schedule_task(goal,triggerAt,type,repeat)。',
+  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal)、schedule_task(goal,triggerAt,type,repeat)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。'
 ].join('\n');
 
@@ -999,6 +1018,43 @@ async function runScheduleTask(args) {
   }
 }
 
+async function runSaveFile(args) {
+  const filename = String(args?.filename || args?.name || args?.title || '').trim() || `pocket-${Date.now()}.txt`;
+  const content = String(args?.content ?? args?.text ?? args?.code ?? '');
+  const docType = String(args?.docType || args?.type || '').trim();
+  const openAfter = Boolean(args?.openAfter);
+  const shareAfter = Boolean(args?.shareAfter);
+  if (!content.trim()) {
+    return { ok: false, summary: '文件内容为空，无法保存', result: { error: 'empty content' } };
+  }
+  const hasNative = Array.isArray(window.Capacitor?.PluginHeaders)
+    && window.Capacitor.PluginHeaders.some(p => p.name === 'PhoneAgent');
+  if (hasNative) {
+    const PhoneAgent = registerPlugin('PhoneAgent');
+    const res = await PhoneAgent.saveDeliverable({ filename, content, docType, openAfter, shareAfter });
+    const savedPath = res?.path || `Download/口袋妖怪/${res?.filename || filename}`;
+    return {
+      ok: true,
+      summary: `已保存至 ${savedPath}`,
+      result: { ok: true, filename: res?.filename || filename, path: savedPath, bytes: res?.bytes || content.length, opened: openAfter, shared: shareAfter }
+    };
+  }
+  try {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    return { ok: true, summary: `已触发浏览器下载 ${filename}`, result: { ok: true, filename, path: filename } };
+  } catch (e) {
+    return { ok: false, summary: `保存失败：${e?.message || '未知错误'}`, result: { error: String(e?.message || e) } };
+  }
+}
+
 export async function executeChatTool(name, rawArgs) {
   const args = parseToolArguments(rawArgs);
   if (typeof window.__mockChatTool === 'function') {
@@ -1027,6 +1083,7 @@ export async function executeChatTool(name, rawArgs) {
       case 'manage_countdown': return runManageCountdown(args);
       case 'control_phone': return await runControlPhone(args.goal || args.command || args.instruction || args.action || args.text);
       case 'schedule_task': return await runScheduleTask(args);
+      case 'save_file': return await runSaveFile(args);
       default:
         return { ok: false, summary: `未知工具：${name}`, result: { error: `Unknown tool: ${name}` } };
     }

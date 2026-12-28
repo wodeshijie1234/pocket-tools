@@ -120,33 +120,69 @@ export function createChengkongShell({navigate,showToast,getSummaries,getLifeSum
     try{gifs=await librarySummary();}catch{}
     if(revision!==homeRevision)return;
 
-    // Build 2 crisp side-by-side activity square cards (布局 3D)
-    const cards=[];
-    const act0=data.activity?.[0];
-    if(act0){
-      cards.push({ tone:'blue', glyph:Activity, title:act0.title, sub:time(act0.ts), route:'monitor', subRoute:act0.kind || '' });
+    // Build real recent activity cards sorted strictly by actual timestamp (no hardcoded fake placeholders!)
+    const events=[];
+    const convList=prefs().preview ? (data.recentConversations || (thread ? [thread] : [])) : [];
+    for(const c of convList.slice(0,3)){
+      if(!c?.ts) continue;
+      events.push({
+        ts:Number(c.ts) || 0,
+        tone:c.source==='voice' ? 'violet' : 'teal',
+        glyph:MessagesSquare,
+        title:c.title || (c.source==='voice' ? '语音任务' : '最近对话'),
+        sub:`${c.source==='voice' ? '语音' : '对话'} · ${time(c.ts)}`,
+        route:'relay',
+        subRoute:'chat',
+        stationId:c.stationId,
+        threadId:c.threadId
+      });
     }
-    if(gifs?.latest){
-      cards.push({ tone:'ochre', glyph:Clapperboard, title:'动图已生成', sub:time(gifs.latest.created), route:'gif', subRoute:'' });
+    for(const a of (data.activity || []).slice(0,2)){
+      if(!a?.ts) continue;
+      events.push({
+        ts:Number(a.ts) || 0,
+        tone:'blue',
+        glyph:Activity,
+        title:a.title,
+        sub:time(a.ts),
+        route:'monitor',
+        subRoute:a.kind || ''
+      });
     }
-    if(cards.length<2 && thread){
-      cards.push({ tone:'teal', glyph:MessagesSquare, title:thread.title || '最近对话', sub:time(thread.updated || Date.now()), route:'relay', subRoute:'chat' });
+    if(gifs?.latest?.created){
+      events.push({
+        ts:Number(gifs.latest.created) || 0,
+        tone:'ochre',
+        glyph:Clapperboard,
+        title:'动图已生成',
+        sub:time(gifs.latest.created),
+        route:'gif',
+        subRoute:''
+      });
     }
-    if(cards.length<2){
-      cards.push({ tone:'rose', glyph:Film, title:cinInfo.title || '口袋影院', sub:cinInfo.sub || '弹幕无广秒播', route:'cinema', subRoute:'' });
-    }
-    if(cards.length<2){
-      cards.push({ tone:'violet', glyph:CalendarDays, title:'纪念与倒数日', sub:info.daySummary || '记录重要日子', route:'days', subRoute:'' });
-    }
+    events.sort((a,b)=>b.ts-a.ts);
+
     const activity=document.querySelector('#home-activity');
     if(activity){
-      activity.innerHTML=cards.slice(0,2).map(c=>`
-        <button type="button" class="home-dc" data-q-tool="${c.route}" data-q-sub="${c.subRoute}">
-          <span class="dc-s ${c.tone}">${icon(c.glyph)}</span>
-          <strong>${esc(c.title)}</strong>
-          <small>${esc(c.sub)}</small>
-        </button>`).join('');
-      bind(activity);
+      const top=events.slice(0,2);
+      if(!top.length){
+        activity.innerHTML=`<button type="button" class="home-brief-empty" style="grid-column:1/-1" data-q-tool="relay" data-q-sub="chat"><span>暂无最近动态 · 去和智能体聊一句试试</span>${icon(ChevronRight)}</button>`;
+        bind(activity);
+      } else {
+        activity.innerHTML=top.map((c,idx)=>`
+          <button type="button" class="home-dc" data-recent-idx="${idx}" data-q-tool="${c.route}" data-q-sub="${c.subRoute}">
+            <span class="dc-s ${c.tone}">${icon(c.glyph)}</span>
+            <strong>${esc(c.title)}</strong>
+            <small>${esc(c.sub)}</small>
+          </button>`).join('');
+        for(const btn of activity.querySelectorAll('[data-recent-idx]')){
+          const item=top[Number(btn.dataset.recentIdx)];
+          btn.onclick=()=>{
+            if(item?.stationId && item?.threadId && resumeConversation) resumeConversation(item.stationId, item.threadId);
+            navigate(item.route, btn, item.subRoute);
+          };
+        }
+      }
     }
   }
 

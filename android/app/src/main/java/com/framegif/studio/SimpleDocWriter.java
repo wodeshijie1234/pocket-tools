@@ -150,22 +150,46 @@ public final class SimpleDocWriter {
     /** Save a copy into public Downloads/口袋妖怪 (visible to 文件管理器). Returns Uri or null. */
     public static Uri saveToDownloads(Context ctx, File src, String mimeType) {
         try {
-            ContentValues values = new ContentValues();
-            values.put(MediaStore.MediaColumns.DISPLAY_NAME, src.getName());
-            values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
-            values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/口袋妖怪");
-            Uri uri = ctx.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-            if (uri == null) return null;
-            try (OutputStream os = ctx.getContentResolver().openOutputStream(uri);
-                 InputStream is = new FileInputStream(src)) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, src.getName());
+                values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/口袋妖怪");
+                Uri uri = ctx.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) return null;
+                try (OutputStream os = ctx.getContentResolver().openOutputStream(uri);
+                     InputStream is = new FileInputStream(src)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = is.read(buf)) > 0) os.write(buf, 0, n);
+                }
+                return uri;
+            }
+            File pubDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "口袋妖怪");
+            if (!pubDir.isDirectory()) pubDir.mkdirs();
+            File dst = new File(pubDir, src.getName());
+            try (OutputStream os = new FileOutputStream(dst); InputStream is = new FileInputStream(src)) {
                 byte[] buf = new byte[8192];
                 int n;
                 while ((n = is.read(buf)) > 0) os.write(buf, 0, n);
             }
-            return uri;
+            return Uri.fromFile(dst);
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    /** Open a generated file in the system browser / viewer chooser. Must run on UI thread. */
+    public static void openFile(Context ctx, File file, String mimeType) {
+        try {
+            Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", file);
+            Intent view = new Intent(Intent.ACTION_VIEW);
+            view.setDataAndType(uri, mimeType);
+            view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            Intent chooser = Intent.createChooser(view, "选择应用打开文件");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(chooser);
+        } catch (Throwable ignored) {}
     }
 
     /** System share sheet for a generated file. Must run on UI thread. */
@@ -184,9 +208,16 @@ public final class SimpleDocWriter {
     }
 
     public static String mimeFor(String name) {
-        String ext = name.substring(name.lastIndexOf('.') + 1).toLowerCase();
+        int dot = name == null ? -1 : name.lastIndexOf('.');
+        String ext = dot >= 0 ? name.substring(dot + 1).toLowerCase() : "";
         if (ext.equals("xlsx")) return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
         if (ext.equals("docx")) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        if (ext.equals("html") || ext.equals("htm")) return "text/html";
+        if (ext.equals("svg")) return "image/svg+xml";
+        if (ext.equals("json")) return "application/json";
+        if (ext.equals("js")) return "application/javascript";
+        if (ext.equals("css")) return "text/css";
+        if (ext.equals("xml")) return "application/xml";
         if (ext.equals("md") || ext.equals("markdown")) return "text/markdown";
         if (ext.equals("csv")) return "text/csv";
         return "text/plain";

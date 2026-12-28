@@ -1682,6 +1682,62 @@ public class PhoneAgentPlugin extends Plugin {
         call.resolve(ret);
     }
 
+    @PluginMethod
+    public void saveDeliverable(PluginCall call) {
+        final String rawName = call.getString("filename", "").trim();
+        final String content = call.getString("content", "");
+        final String docTypeRaw = call.getString("docType", "").trim().toLowerCase(java.util.Locale.ROOT);
+        final boolean openAfter = Boolean.TRUE.equals(call.getBoolean("openAfter", false));
+        final boolean shareAfter = Boolean.TRUE.equals(call.getBoolean("shareAfter", false));
+        if (content == null || content.trim().isEmpty()) {
+            call.reject("文件内容不能为空");
+            return;
+        }
+        IO.execute(() -> {
+            try {
+                Context ctx = getContext().getApplicationContext();
+                String cleanName = rawName.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+                String ext = docTypeRaw;
+                int dot = cleanName.lastIndexOf('.');
+                if (ext.isEmpty() && dot > 0 && dot < cleanName.length() - 1) {
+                    ext = cleanName.substring(dot + 1).toLowerCase(java.util.Locale.ROOT);
+                }
+                if (ext.isEmpty()) ext = "txt";
+                String stem = dot > 0 ? cleanName.substring(0, dot) : cleanName;
+                if (stem.isEmpty()) {
+                    stem = "口袋产出-" + new java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.ROOT).format(new java.util.Date());
+                }
+                stem = stem.substring(0, Math.min(48, stem.length()));
+
+                java.io.File file;
+                if ("xlsx".equals(ext)) {
+                    file = SimpleDocWriter.buildXlsx(ctx, stem, content, stem);
+                } else if ("docx".equals(ext)) {
+                    file = DocStudioPlugin.buildDocxFromText(ctx, stem, content, stem);
+                } else {
+                    String finalName = cleanName.contains(".") ? cleanName : (stem + "." + ext);
+                    file = SimpleDocWriter.buildText(ctx, content, finalName);
+                }
+                String mime = SimpleDocWriter.mimeFor(file.getName());
+                android.net.Uri dlUri = SimpleDocWriter.saveToDownloads(ctx, file, mime);
+                if (openAfter) {
+                    ctx.getMainExecutor().execute(() -> SimpleDocWriter.openFile(ctx, file, mime));
+                } else if (shareAfter) {
+                    ctx.getMainExecutor().execute(() -> SimpleDocWriter.shareFile(ctx, file, mime, file.getName()));
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("filename", file.getName());
+                ret.put("path", "Download/口袋妖怪/" + file.getName());
+                ret.put("bytes", file.length());
+                ret.put("savedToDownloads", dlUri != null);
+                call.resolve(ret);
+            } catch (Throwable t) {
+                call.reject("保存文件失败：" + (t.getMessage() == null ? "未知错误" : t.getMessage()));
+            }
+        });
+    }
+
     private static String mapSpeechError(int code) {
         switch (code) {
             case SpeechRecognizer.ERROR_AUDIO: return "录音采集异常";

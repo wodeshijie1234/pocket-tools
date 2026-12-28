@@ -1047,9 +1047,10 @@ public class NativePhoneAgentRunner {
                     recordRecentTurn(goal, summary, curPkg);
                     svc.hapticTick(true);
                     trace("✅ 完成(读" + (usedSpec ? "0ms预" : capMs + "ms") + "/思" + llmMs + "ms)：" + summary);
-                    boolean returnForSummary = "finish".equals(action) && shouldReturnToAppForSummary(goal, summary, curPkg);
+                    boolean isFinish = "finish".equals(action);
+                    boolean returnForSummary = isFinish && shouldReturnToAppForSummary(goal, summary, curPkg);
                     if (oneShot) {
-                        fireGoalResult(summary, true, "reply".equals(action));
+                        fireGoalResult(summary, true, !isFinish);
                         if (returnForSummary) {
                             svc.hideOverlay();
                             svc.hideMiniDot();
@@ -1058,26 +1059,26 @@ public class NativePhoneAgentRunner {
                         return;
                     }
                     fireVoiceTurn(goal, summary, true);
-                    if (returnForSummary) {
+                    if (isFinish) {
+                        // 任务彻底完成：立即收起悬浮胶囊并停止主动监听（若开启了唤醒词，则退回静默唤醒待命）
                         svc.hideOverlay();
                         svc.hideMiniDot();
-                        bringAppToForegroundForChat();
+                        if (returnForSummary) {
+                            bringAppToForegroundForChat();
+                        }
                         if (wakeWordEnabled) {
-                            stopSession("summary_returned");
+                            stopSession("task_done");
                             sleepQuiet(260);
                             startWakeStandby();
                         } else {
-                            stopSession("summary_returned");
+                            stopSession("task_done");
                         }
                         return;
                     }
-                    if ("reply".equals(action)) {
-                        showOverlay("持续聆听中…", summary, "listening");
-                    } else {
-                        showOverlay("✓ " + summary, "继续说下一句指令", "listening");
-                    }
-                    notifyStatus(summary + " · 继续说下一句", "listening");
-                    sleepQuiet("reply".equals(action) ? 800 : 300);
+                    // 仅当模型输出 reply 反问用户时，保持麦克风开启等待用户回答
+                    showOverlay("持续聆听中…", summary, "listening");
+                    notifyStatus(summary + " · 请直接回答", "listening");
+                    sleepQuiet(800);
                     if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
                     return;
                 }
@@ -1322,15 +1323,20 @@ public class NativePhoneAgentRunner {
         runningTask.set(false);
         recordRecentTurn(g, "已" + label, pkg);
         if (ok) svc.hapticTick(true);
-        showOverlay(ok ? "✓ 已" + label : "未生效：" + label, "继续说下一句指令", "listening");
-        notifyStatus(ok ? "已" + label : "未生效：" + label, "listening");
-        sleepQuiet(280);
         if (oneShot) {
             fireGoalResult((ok ? "已" : "未生效：") + label, ok);
             return;
         }
         fireVoiceTurn(g, (ok ? "已" : "未生效：") + label, ok);
-        if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
+        svc.hideOverlay();
+        svc.hideMiniDot();
+        if (wakeWordEnabled) {
+            stopSession("task_done");
+            sleepQuiet(260);
+            startWakeStandby();
+        } else {
+            stopSession("task_done");
+        }
     }
 
     /** Bing web search for the planner: returns compact top results (title + snippet). */
@@ -1465,6 +1471,12 @@ public class NativePhoneAgentRunner {
                 file = SimpleDocWriter.buildText(appCtx, content, displayName + ".csv");
             } else if ("txt".equals(docType)) {
                 file = SimpleDocWriter.buildText(appCtx, content, displayName + ".txt");
+            } else if ("html".equals(docType) || "htm".equals(docType)) {
+                file = SimpleDocWriter.buildText(appCtx, content, displayName + ".html");
+            } else if ("svg".equals(docType)) {
+                file = SimpleDocWriter.buildText(appCtx, content, displayName + ".svg");
+            } else if ("json".equals(docType)) {
+                file = SimpleDocWriter.buildText(appCtx, content, displayName + ".json");
             } else {
                 return false;
             }
@@ -1487,17 +1499,44 @@ public class NativePhoneAgentRunner {
             String type = act.optString("type", "agent").trim().toLowerCase(Locale.ROOT);
             if (!"notify".equals(type)) type = "agent";
             if (goal.isEmpty()) return false;
+            String repeat = act.optString("repeat", "once").trim().toLowerCase(Locale.ROOT);
+            if (!"daily".equals(repeat)) repeat = "once";
+            String timeStr = act.optString("time", "").trim();
             int delayMin = act.optInt("delayMinutes", -1);
-            long triggerAt;
-            if (delayMin >= 0) {
-                triggerAt = System.currentTimeMillis() + delayMin * 60L * 1000L;
-            } else {
-                triggerAt = System.currentTimeMillis() + 5L * 60L * 1000L; // 未给时长默认 5 分钟
+            long triggerAt = 0L;
+            if (!timeStr.isEmpty()) {
+                try {
+                    if (timeStr.matches("^\\d{4}-\\d{1,2}-\\d{1,2}[ T]\\d{1,2}:\\d{2}.*$")) {
+                        String norm = timeStr.replace('T', ' ').substring(0, Math.min(16, timeStr.length()));
+                        java.util.Date parsed = new java.text.SimpleDateFormat("yyyy-M-d H:mm", Locale.ROOT).parse(norm);
+                        if (parsed != null) triggerAt = parsed.getTime();
+                    } else if (timeStr.matches("^\\d{1,2}:\\d{2}$")) {
+                        String[] parts = timeStr.split(":");
+                        int h = Integer.parseInt(parts[0]);
+                        int m = Integer.parseInt(parts[1]);
+                        java.util.Calendar cal = java.util.Calendar.getInstance();
+                        cal.set(java.util.Calendar.HOUR_OF_DAY, Math.max(0, Math.min(23, h)));
+                        cal.set(java.util.Calendar.MINUTE, Math.max(0, Math.min(59, m)));
+                        cal.set(java.util.Calendar.SECOND, 0);
+                        cal.set(java.util.Calendar.MILLISECOND, 0);
+                        if (cal.getTimeInMillis() <= System.currentTimeMillis() + 15000L) {
+                            cal.add(java.util.Calendar.DAY_OF_MONTH, 1);
+                        }
+                        triggerAt = cal.getTimeInMillis();
+                    }
+                } catch (Throwable ignored) {}
             }
-            JSONObject task = ScheduledTaskStore.add(appCtx, goal, type, triggerAt, "once", "agent");
-            java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("HH:mm", Locale.ROOT);
+            if (triggerAt <= 0L) {
+                if (delayMin > 0) {
+                    triggerAt = System.currentTimeMillis() + delayMin * 60L * 1000L;
+                } else {
+                    triggerAt = System.currentTimeMillis() + 5L * 60L * 1000L;
+                }
+            }
+            JSONObject task = ScheduledTaskStore.add(appCtx, goal, type, triggerAt, repeat, "agent");
+            java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("MM-dd HH:mm", Locale.ROOT);
             String at = fmt.format(new java.util.Date(task.optLong("triggerAt")));
-            trace("⏰ 定时任务已设：" + at + " " + type + " " + goal);
+            trace("⏰ 定时任务已设：" + at + ("daily".equals(repeat) ? " 每天 " : " ") + type + " " + goal);
             return true;
         } catch (Throwable t) {
             trace("⚠ 定时任务创建失败：" + (t.getMessage() == null ? "" : t.getMessage()));
@@ -1696,7 +1735,7 @@ public class NativePhoneAgentRunner {
                 + "  make_doc规则:【仅限明确要文件】只有用户明确说出「生成文档/导出文件/做成表格/导出Excel/Word/MD/CSV文件」时才调用 make_doc！如果用户只是说「汇总给我/总结一下/看一下有哪些/告诉我」，绝不调用 make_doc，直接在 finish 的 summary 里分条写清汇总即可！未实际调用 make_doc 时，严禁在 summary 中谎称「已生成文档/已保存至下载目录」！\n"
                 + "  【交付纪律】仅当用户明确要求产出文件时，才调用 make_doc 用手头已有信息生成初稿并交付（缺的字段留空或标注「待核实」）；docType=xlsx时content必须为标准CSV(第一行为表头,逗号分隔,字段含逗号用双引号包裹);docType=docx/md时content为清晰正文。\n"
                 + "  【xlsx内容格式示例】content必须形如：\"电影名称,评分,上映日期\\n流浪地球2,8.3,2023-01-22\\n哪吒2,8.5,2025-01-29\"——每行一条数据，英文逗号分隔，\\n换行，严禁用竖线|或中文逗号；数据行必须来自已获取的搜索/豆瓣结果，逐条填入。\n"
-                + "定时任务:{\"thought\":\"8字内\",\"action\":\"schedule_task\",\"text\":\"到点要执行的任务描述\",\"delayMinutes\":5,\"type\":\"agent|notify\",\"summary\":\"已设置X分钟后执行...\"}——用户说「N分钟后/稍后/到点」要做某事或「设置闹钟/提醒告知我」时使用：type=agent表示到点启动手机助手执行该任务,type=notify表示纯提醒通知(闹钟告知类)；delayMinutes=从现在延后的分钟数；设置完成后输出finish(summary说明定时内容)。任务执行中途也可再次创建新的定时任务(级联)。\n"
+                + "定时任务:{\"thought\":\"8字内\",\"action\":\"schedule_task\",\"text\":\"到点要执行的任务描述\",\"time\":\"HH:mm或yyyy-MM-dd HH:mm\",\"delayMinutes\":0,\"repeat\":\"once|daily\",\"type\":\"agent|notify\",\"summary\":\"已设置...\"}——用户说「每天上午9点/明天8点/N分钟后」做某事或提醒时使用：固定时刻填time(如\"09:00\"或\"2026-12-29 09:00\")，相对延后填delayMinutes；每天重复设repeat=\"daily\"否则\"once\"；type=agent表示到点执行手机任务，type=notify表示提醒通知；设置完成后输出finish。\n"
                 + "打开文件:{\"thought\":\"8字内\",\"action\":\"open_file\",\"text\":\"文件名或 下载/口袋妖怪/xxx.xlsx\",\"summary\":\"\"}——用户要求打开/查看已生成的文件时使用；系统会用WPS等应用打开，随后输出finish。\n"
                 + "等待用户:{\"thought\":\"8字内\",\"action\":\"wait_user\",\"summary\":\"\"}——遇到锁屏密码/账号登录/验证码等必须由用户本人操作的页面时使用，系统挂起等待用户完成后自动继续。\n"
                 + "铁律:\n"
@@ -1713,6 +1752,8 @@ public class NativePhoneAgentRunner {
                 + "11.【查消息/短信精准筛选与对话汇总】用户问「今天有哪些短信/消息/通知」时，必须严格核对时间标签：只统计今天（刚刚/X分钟前/今天/上午XX:XX/下午XX:XX）的条目，明确标「昨天/前天/X月X日」的绝不算作今天；草稿需标注为草稿或不计入收到的短信；直接在 finish 的 summary 中用清晰分条格式（支持换行与加粗）把结果写全，系统会自动返回应用展示在对话里！\n";
 
         StringBuilder userSb = new StringBuilder();
+        String nowTimeStr = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(new java.util.Date());
+        userSb.append("当前时间：").append(nowTimeStr).append("\n");
         userSb.append("目标：").append(goal).append("\n\n");
         // 聊天发起的 one-shot 任务相互独立：不携带语音连续对话的历史（避免上轮失败经验污染新任务）。
         if (!oneShot) {

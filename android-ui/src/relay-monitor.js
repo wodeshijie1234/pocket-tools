@@ -576,7 +576,7 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
   function getHomeData() {
     const conversations=relayState.stations.flatMap(st=>(st.threads || [])
       .filter(t=>t.messages?.length)
-      .map(t=>({stationId:st.id,threadId:t.id,title:t.title || t.messages.find(m=>m.role==='user')?.content || '附件会话',
+      .map(t=>({stationId:st.id,threadId:t.id,source:t.source || 'chat',title:t.title || t.messages.find(m=>m.role==='user')?.content || '附件会话',
         preview:t.messages.at(-1)?.content || '查看会话附件',ts:t.updated || t.messages.at(-1)?.ts || 0,stationName:st.name})))
       .sort((a,b)=>b.ts-a.ts);
     const activity=monitorState.services.filter(s=>s.history?.length).map(s=>{
@@ -584,7 +584,7 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
       return {title:s.name+' · '+(state==='err'?'检测异常':state==='warn'?'响应偏慢':previous && serviceColor(s,previous)==='err'?'服务已恢复':'检测正常'),
         ts:latest.ts,state,kind:s.kind};
     }).sort((a,b)=>b.ts-a.ts);
-    return {recentConversation:conversations[0] || null,activity:activity.slice(0,3),
+    return {recentConversation:conversations[0] || null,recentConversations:conversations.slice(0,4),activity:activity.slice(0,3),
       storage:{stations:relayState.stations.filter(s=>s.baseUrl).length,conversations:conversations.length,
         conversationBytes:relayState.stations.reduce((sum,st)=>sum+JSON.stringify(st.threads || []).length*2,0),
         samples:monitorState.services.reduce((sum,s)=>sum+(s.history?.length || 0),0)},

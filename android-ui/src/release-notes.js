@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.9.0';
+export const APP_VERSION = '5.9.1';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.9.1',
+    date: '2026-12-28',
+    title: 'Codex 左侧边栏会话列表 + 产出文件直存手机 + 完工停麦与定时修复',
+    items: ['会话列表升级为 Codex 风格左侧边栏（定时任务/对话/语音竖向可折叠排列）；新增 save_file 工具与 HTML/SVG 卡片一键保存到手机「下载/口袋妖怪」；任务彻底完成后立即停麦收起胶囊；修复语音设「每天 HH:mm」定时任务与首页「最近动态」真实事件倒序展示。']
+  },
   {
     version: '5.9.0',
     date: '2026-12-28',
