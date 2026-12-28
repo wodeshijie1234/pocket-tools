@@ -24,7 +24,8 @@ export const CHAT_TOOL_META = {
   generate_image: { label: 'AI 绘图/表情生图', icon: '🎨' },
   check_service_monitor: { label: '服务监控状态巡检', icon: '📡' },
   manage_countdown: { label: '纪念日与倒计时', icon: '📅' },
-  control_phone: { label: '跨应用手机操控', icon: '📱' }
+  control_phone: { label: '跨应用手机操控', icon: '📱' },
+  schedule_task: { label: '定时任务', icon: '⏰' }
 };
 
 export const CHAT_TOOL_SCHEMAS = [
@@ -159,13 +160,30 @@ export const CHAT_TOOL_SCHEMAS = [
         required: ['goal']
       }
     }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'schedule_task',
+      description: '创建定时任务：在指定时间自动执行手机操作（打开App/整理信息/导出文件等），或发送提醒通知。用户说「N分钟后…」「明天早上8点…」「每天晚上…」「稍后提醒我…」时调用。时间规则：N分钟后→triggerAt=now+N*60000；今天X点→今天该时刻戳；每天X点→明天该时刻戳且 repeat=daily。',
+      parameters: {
+        type: 'object',
+        properties: {
+          goal: { type: 'string', description: '到点要执行的任务完整描述（面向手机助手指令），提醒通知则为提醒内容' },
+          triggerAt: { type: 'number', description: '触发时刻毫秒时间戳' },
+          type: { type: 'string', description: 'agent=到点启动手机助手执行（默认）；notify=纯提醒通知' },
+          repeat: { type: 'string', description: 'once=单次（默认）；daily=每天同一时刻' }
+        },
+        required: ['goal', 'triggerAt']
+      }
+    }
   }
 ];
 
 export const FALLBACK_TOOL_PROMPT = [
   '【可用工具协议】当需要实时信息、网页读取、去水印解析、影院搜片、AI生图、查监控、管理倒计时或操控手机时，可输出工具调用块（可输出多个）：',
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
-  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、control_phone(goal)。',
+  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、control_phone(goal)、schedule_task(goal,triggerAt,type,repeat)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。'
 ].join('\n');
 
@@ -937,6 +955,50 @@ function parseToolArguments(rawArgs) {
   return {};
 }
 
+/** 定时任务：写入系统闹钟队列；到点由系统拉起执行（清后台也能触发）。 */
+async function runScheduleTask(args) {
+  const goal = String(args.goal || '').trim();
+  const type = String(args.type || 'agent') === 'notify' ? 'notify' : 'agent';
+  const repeat = String(args.repeat || 'once') === 'daily' ? 'daily' : 'once';
+  if (!goal) return { ok: false, summary: '定时任务目标为空', result: { error: 'goal required' } };
+  // 触发时间自适应解析：毫秒戳 / 秒戳 / ISO 字符串 / 任意可读时间描述
+  let triggerAt = 0;
+  const raw = args.triggerAt;
+  const asNum = Number(raw);
+  if (Number.isFinite(asNum) && asNum > 0) {
+    triggerAt = asNum;
+    if (triggerAt > 1e9 && triggerAt < 1e11) triggerAt *= 1000; // 秒级自动转毫秒
+  } else if (raw != null) {
+    const s = String(raw).replace(/^["'\s]+|["'\s]+$/g, '');
+    let parsed = Date.parse(s);
+    // 时区陷阱：模型把本地时间拼成 UTC（Z 结尾）会差偏移——过去 0.5~14 小时内自动修正
+    if (Number.isFinite(parsed) && parsed < Date.now() && /Z$/i.test(s)) {
+      const gap = Date.now() - parsed;
+      if (gap > 30 * 60000 && gap <= 14 * 3600000) parsed -= new Date().getTimezoneOffset() * 60000;
+    }
+    if (Number.isFinite(parsed)) triggerAt = parsed;
+  }
+  if (!triggerAt || triggerAt < Date.now()) {
+    // 仍无效：看 goal 里的相对时间（N分钟后），否则默认 10 分钟后
+    const rel = goal.match(/(\d+)\s*分钟/);
+    triggerAt = Date.now() + (rel ? Math.min(1440, Number(rel[1])) : 10) * 60 * 1000;
+  }
+  try {
+    const ScheduledTask = registerPlugin('ScheduledTask');
+    const res = await ScheduledTask.schedule({ goal, type, triggerAt, repeat, source: 'chat' });
+    if (!res?.ok) throw new Error(`${res?.error || '创建失败'}（收到 triggerAt 原始值=${String(args.triggerAt)} → 解析=${triggerAt}，当前=${Date.now()}）`);
+    const when = new Date(res.triggerAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+    const whenDate = new Date(res.triggerAt).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
+    return {
+      ok: true,
+      summary: `已创建定时任务（${whenDate} ${when}${repeat === 'daily' ? ' · 每天' : ''}）：${goal.slice(0, 30)}`,
+      result: { ok: true, id: res.id, triggerAt: res.triggerAt, goal }
+    };
+  } catch (err) {
+    return { ok: false, summary: '定时任务创建失败：' + (err?.message || '未知'), result: { error: String(err?.message || err) } };
+  }
+}
+
 export async function executeChatTool(name, rawArgs) {
   const args = parseToolArguments(rawArgs);
   if (typeof window.__mockChatTool === 'function') {
@@ -964,6 +1026,7 @@ export async function executeChatTool(name, rawArgs) {
       case 'check_service_monitor': return runCheckServiceMonitor();
       case 'manage_countdown': return runManageCountdown(args);
       case 'control_phone': return await runControlPhone(args.goal || args.command || args.instruction || args.action || args.text);
+      case 'schedule_task': return await runScheduleTask(args);
       default:
         return { ok: false, summary: `未知工具：${name}`, result: { error: `Unknown tool: ${name}` } };
     }
