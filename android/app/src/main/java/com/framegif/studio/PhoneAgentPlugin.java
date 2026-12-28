@@ -53,6 +53,9 @@ public class PhoneAgentPlugin extends Plugin {
     private static final ExecutorService IO = Executors.newCachedThreadPool();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private SpeechRecognizer recognizer;
+    private SpeechRecognizer wakeRecognizer;
+    private volatile boolean wakeRecActive = false;
+    private final java.util.concurrent.atomic.AtomicInteger wakeRecSeq = new java.util.concurrent.atomic.AtomicInteger(0);
     private final AtomicBoolean recordingAudio = new AtomicBoolean(false);
     private final AtomicBoolean discardAudio = new AtomicBoolean(false);
     private final AtomicInteger captureSeq = new AtomicInteger(0);
@@ -102,6 +105,12 @@ public class PhoneAgentPlugin extends Plugin {
             @Override
             public void onRequestListen() {
                 if (!hasMicPermission()) return;
+                if (nativeRunner != null && nativeRunner.isWaitingForWakeWord()) {
+                    stopAudioCaptureInternal(true);
+                    startSystemWakeListener();
+                    return;
+                }
+                stopSystemWakeListener();
                 final int reqId = listenReqSeq.incrementAndGet();
                 IO.execute(() -> {
                     long[] delays = { 450L, 650L, 900L, 1200L, 1500L, 1800L, 2200L, 2500L };
@@ -132,11 +141,13 @@ public class PhoneAgentPlugin extends Plugin {
             @Override
             public void onStopListen() {
                 listenReqSeq.incrementAndGet();
+                stopSystemWakeListener();
                 stopAudioCaptureInternal(true);
             }
 
             @Override
             public void onSessionEnded(String reason) {
+                stopSystemWakeListener();
                 stopAudioCaptureInternal(true);
                 JSObject evt = new JSObject();
                 evt.put("reason", reason);
@@ -1619,6 +1630,112 @@ public class PhoneAgentPlugin extends Plugin {
         ret.put("enabled", enabled);
         ret.put("phrase", phrase == null || phrase.trim().isEmpty() ? "小袋小袋" : phrase.trim());
         call.resolve(ret);
+    }
+
+    private void stopSystemWakeListener() {
+        wakeRecSeq.incrementAndGet();
+        wakeRecActive = false;
+        mainHandler.post(() -> {
+            if (wakeRecognizer != null) {
+                try { wakeRecognizer.cancel(); } catch (Throwable ignored) {}
+                try { wakeRecognizer.destroy(); } catch (Throwable ignored) {}
+                wakeRecognizer = null;
+            }
+        });
+    }
+
+    private void scheduleNextSystemWake(final int seq, long delayMs) {
+        mainHandler.postDelayed(() -> {
+            if (wakeRecSeq.get() != seq) return;
+            if (nativeRunner == null || !nativeRunner.isWaitingForWakeWord() || !hasMicPermission()) return;
+            startSystemWakeListenerInternal(seq);
+        }, delayMs);
+    }
+
+    private void startSystemWakeListener() {
+        final int seq = wakeRecSeq.incrementAndGet();
+        mainHandler.post(() -> startSystemWakeListenerInternal(seq));
+    }
+
+    private void startSystemWakeListenerInternal(final int seq) {
+        if (wakeRecSeq.get() != seq) return;
+        if (nativeRunner == null || !nativeRunner.isWaitingForWakeWord() || !hasMicPermission()) return;
+        if (!SpeechRecognizer.isRecognitionAvailable(getContext())) {
+            android.util.Log.w("PocketVoice", "System SpeechRecognizer unavailable on this device");
+            return;
+        }
+        try {
+            if (wakeRecognizer != null) {
+                try { wakeRecognizer.cancel(); } catch (Throwable ignored) {}
+                try { wakeRecognizer.destroy(); } catch (Throwable ignored) {}
+                wakeRecognizer = null;
+            }
+            wakeRecognizer = SpeechRecognizer.createSpeechRecognizer(getContext());
+            wakeRecActive = true;
+            wakeRecognizer.setRecognitionListener(new RecognitionListener() {
+                @Override public void onReadyForSpeech(Bundle params) {}
+                @Override public void onBeginningOfSpeech() {}
+                @Override public void onRmsChanged(float rmsdB) {}
+                @Override public void onBufferReceived(byte[] buffer) {}
+                @Override public void onEndOfSpeech() {}
+                @Override public void onEvent(int eventType, Bundle params) {}
+
+                @Override public void onPartialResults(Bundle partialResults) {
+                    if (wakeRecSeq.get() != seq || nativeRunner == null) return;
+                    ArrayList<String> list = partialResults != null
+                            ? partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
+                    if (list != null && !list.isEmpty()) {
+                        String txt = list.get(0);
+                        if (nativeRunner.onLocalWakeText(txt, false)) {
+                            stopSystemWakeListener();
+                        }
+                    }
+                }
+
+                @Override public void onResults(Bundle results) {
+                    wakeRecActive = false;
+                    if (wakeRecSeq.get() != seq || nativeRunner == null) return;
+                    ArrayList<String> list = results != null
+                            ? results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
+                    boolean woken = false;
+                    if (list != null) {
+                        for (String candidate : list) {
+                            if (nativeRunner.onLocalWakeText(candidate, true)) {
+                                woken = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (woken) {
+                        stopSystemWakeListener();
+                    } else if (nativeRunner.isWaitingForWakeWord()) {
+                        scheduleNextSystemWake(seq, 250L);
+                    }
+                }
+
+                @Override public void onError(int error) {
+                    wakeRecActive = false;
+                    if (wakeRecSeq.get() != seq || nativeRunner == null) return;
+                    if (!nativeRunner.isWaitingForWakeWord()) return;
+                    long delay = (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_AUDIO) ? 900L : 350L;
+                    scheduleNextSystemWake(seq, delay);
+                }
+            });
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
+            intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getContext().getPackageName());
+            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+            intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L);
+            wakeRecognizer.startListening(intent);
+        } catch (Throwable t) {
+            wakeRecActive = false;
+            android.util.Log.w("PocketVoice", "System wake recognizer error: " + t.getMessage());
+            scheduleNextSystemWake(seq, 1200L);
+        }
     }
 
     private static String mapSpeechError(int code) {

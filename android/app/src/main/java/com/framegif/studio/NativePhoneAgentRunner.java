@@ -189,6 +189,46 @@ public class NativePhoneAgentRunner {
         return wakeStandbyMode;
     }
 
+    /** True when sitting in wake-word standby waiting for the wake phrase (uses system SpeechRecognizer, zero cloud LLM/STT). */
+    public boolean isWaitingForWakeWord() {
+        return sessionActive.get() && wakeWordEnabled && wakeStandbyMode && !wakeAwake
+                && wakeWordPhrase != null && !wakeWordPhrase.isEmpty();
+    }
+
+    /** Handle recognized text from Android's built-in system SpeechRecognizer during wake standby (0 LLM/API cost). */
+    public boolean onLocalWakeText(String rawText, boolean isFinal) {
+        if (!isWaitingForWakeWord()) return false;
+        String text = rawText == null ? "" : rawText.trim();
+        if (text.isEmpty()) return false;
+        String afterWake = matchWakeWord(text);
+        if (afterWake == null) {
+            if (isFinal) trace("💤 本地待命忽略：「" + text + "」");
+            return false;
+        }
+        // If user is still speaking a command right after the wake word, wait for final result so we don't cut off mid-sentence
+        if (!afterWake.isEmpty() && !isFinal) {
+            return false;
+        }
+        wakeAwake = true;
+        if (quietMode) {
+            setQuietMode(false);
+        }
+        PhoneAgentAccessibilityService wakeSvc = PhoneAgentAccessibilityService.getInstance();
+        if (wakeSvc != null) wakeSvc.hapticTick(true);
+        if (afterWake.isEmpty()) {
+            trace("🔔 本地系统唤醒（「" + text + "」），进入持续对话");
+            showOverlay("我在听，请说指令…", "已唤醒 · 持续对话中（说「退下」回待命）", "listening");
+            notifyStatus("已唤醒 · 持续对话中…", "listening");
+            listener.onRequestListen();
+        } else {
+            trace("🔔 本地系统唤醒并执行：「" + afterWake + "」");
+            showOverlay("听到：「" + afterWake + "」", "准备执行…", "running");
+            notifyStatus(afterWake, "running");
+            runGoal(afterWake);
+        }
+        return true;
+    }
+
     public String getWakeWordPhrase() {
         return wakeWordPhrase;
     }

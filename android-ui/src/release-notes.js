@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.8.1';
+export const APP_VERSION = '5.8.2';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.8.2',
+    date: '2026-12-28',
+    title: '唤醒词待命切换为纯系统本地语音监听（零大模型/零云端调用）',
+    items: ['唤醒词待命监听改用安卓系统内置 SpeechRecognizer（优先离线），待命期间完全不调用大模型和云端语音接口，听到自定义唤醒词后再唤醒高精度连续控机。']
+  },
   {
     version: '5.8.1',
     date: '2026-12-28',
