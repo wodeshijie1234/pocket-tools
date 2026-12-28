@@ -1,8 +1,20 @@
-import {createElement, Images, Camera, Paperclip, Plus, X, Trash2, Pencil, List, Sparkles, Settings, FileText, MessageSquarePlus, Search, ArrowUp, Check, Folder, ChevronLeft, Copy, Square, RotateCcw, ChevronDown, Settings2} from 'lucide';
+import {createElement, Images, Camera, Paperclip, Plus, X, Trash2, Pencil, List, Sparkles, Settings, FileText, MessageSquarePlus, Search, ArrowUp, Check, Folder, ChevronLeft, Copy, Square, RotateCcw, ChevronDown, Settings2, Wrench} from 'lucide';
 import {buildRelayEndpoint} from './net-bridge.js';
 import {streamConversation, chatFailure} from './chat-stream.js';
 import {confirmAction} from './tool-dialogs.js';
 import {canAttach, acceptDocuments, appendFiles, buildMessages, fileLabel, metadata, readFile, removeFiles, storeFiles} from './chat-files.js';
+import {CHAT_TOOL_META, CHAT_TOOL_SCHEMAS, FALLBACK_TOOL_PROMPT, executeChatTool, extractTextToolCalls} from './chat-tools.js';
+
+const CHAT_TOOLS_KEY = 'pocket.chat.tools_enabled.v1';
+function isChatToolsEnabled() {
+  try {
+    const v = localStorage.getItem(CHAT_TOOLS_KEY);
+    return v === null ? true : v === '1';
+  } catch { return true; }
+}
+function setChatToolsEnabled(on) {
+  try { localStorage.setItem(CHAT_TOOLS_KEY, on ? '1' : '0'); } catch { /* ignore */ }
+}
 
 const effortChoices = [
   ['', '使用默认设置', '跟随模型设置', '默认'],
@@ -243,20 +255,64 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       m.totalMs?`总计 ${(m.totalMs/1000).toFixed(2)}s`:'',m.tpsLabel,
       m.status?`HTTP ${m.status}`:'',m.model,m.effort ? '思考强度 '+effortChoices.find(([v])=>v===m.effort)?.[1] : ''].filter(Boolean).join(' · ');
   }
+  function renderToolLogs(logs) {
+    if (!Array.isArray(logs) || !logs.length) return '';
+    return `<div class="chat-tool-logs">${logs.map(log => {
+      const meta = CHAT_TOOL_META[log.name] || { label: log.name, icon: '⚡' };
+      const stCls = log.state === 'running' ? 'is-running' : (log.ok === false ? 'is-err' : 'is-ok');
+      const statusTxt = log.state === 'running' ? '执行中…' : (log.summary || (log.ok ? '已完成' : '失败'));
+      return `<div class="chat-tool-chip ${stCls}"><span>${meta.icon} <b>${esc(meta.label)}</b></span><small>${esc(statusTxt)}</small></div>`;
+    }).join('')}</div>`;
+  }
+  function renderToolCards(cards) {
+    if (!Array.isArray(cards) || !cards.length) return '';
+    return `<div class="chat-tool-cards">${cards.map(card => {
+      if (card.kind === 'image' && card.dataUrl) {
+        return `<div class="chat-tool-card is-image">
+          <img src="${esc(card.dataUrl)}" alt="${esc(card.prompt || 'AI 生成图片')}" class="chat-tool-img" loading="lazy" />
+          <div class="chat-tool-card-foot"><span>🎨 ${esc((card.prompt || '').slice(0, 48))}</span></div>
+        </div>`;
+      }
+      if (card.kind === 'cinema' && Array.isArray(card.items) && card.items.length) {
+        return `<div class="chat-tool-card is-cinema">
+          <div class="chat-tool-card-head">🍿 口袋影院搜索：${esc(card.keyword || '')}</div>
+          <div class="chat-tool-cinema-list">${card.items.map(v => `
+            <div class="chat-tool-cinema-item">
+              ${v.pic ? `<img src="${esc(v.pic)}" alt="" loading="lazy" />` : ''}
+              <div><strong>${esc(v.name)}</strong><small>${esc([v.remarks, v.score ? `${v.score}分` : '', v.year].filter(Boolean).join(' · '))}</small></div>
+            </div>
+          `).join('')}</div>
+        </div>`;
+      }
+      if (card.kind === 'media') {
+        return `<div class="chat-tool-card is-media">
+          <div class="chat-tool-card-head">🎬 ${esc(card.title || '无水印解析结果')}</div>
+          ${card.subtitle ? `<small class="chat-tool-card-sub">${esc(card.subtitle)}</small>` : ''}
+          ${card.videoUrl ? `<button type="button" class="chat-tool-copy-link" data-copy-url="${esc(card.videoUrl)}">复制无水印视频直链</button>` : ''}
+        </div>`;
+      }
+      return '';
+    }).join('')}</div>`;
+  }
   function bubble(m,canRetry=false) {
     const ai=m.role==='assistant';
     // Old conversations stored the browser's raw failure text.
     const failure=m.error==='Failed to fetch' ? '网络请求失败，请检查网络和站点地址。' :
       m.error==='连接超时' && !m.ttftMs && m.totalMs>=90000 ?
         '等待回复超时，'+Math.round(m.totalMs/1000)+' 秒内未收到首字。' : m.error;
+    const runningTool = Array.isArray(m.toolLogs) && m.toolLogs.find(l => l.state === 'running');
+    const streamingPlaceholder = runningTool
+      ? `正在调用「${(CHAT_TOOL_META[runningTool.name]?.label || runningTool.name)}」…`
+      : (m.reasoning ? '正在思考…' : '正在等待首字响应…');
     return `<article class="chat-bubble ${ai?'is-ai':'is-user'} ${m.error?'is-err':''}" data-msg-id="${esc(m.id)}">
       <header class="chat-role">${ai?icon(Sparkles):''}<span>${ai?esc(m.model || '助手'):'你'}</span>
         ${ai&&!m.streaming&&m.content&&!m.stopped&&!m.error?'<small>已完成</small>':''}
         ${ai&&!m.streaming&&m.content?`<button type="button" data-copy-msg="${esc(m.id)}" aria-label="复制回复">${icon(Copy)}复制</button>`:''}
       </header>
       ${ai?`<details class="chat-reasoning" ${m.reasoning?'':'hidden'}><summary>推理内容</summary><pre>${esc(m.reasoning)}</pre></details>`:''}
+      ${ai?`<div class="chat-tool-slot">${renderToolLogs(m.toolLogs)}${renderToolCards(m.toolCards)}</div>`:''}
       ${m.files?.length?`<div class="chat-attachments">${chips(m.files)}</div>`:''}
-      <div class="chat-msg-text">${esc(m.content || (m.streaming?(m.reasoning?'正在思考…':'正在等待首字响应…'):''))}</div>
+      <div class="chat-msg-text">${esc(m.content || (m.streaming?streamingPlaceholder:''))}</div>
       ${failure?`<div class="chat-failure">${esc(failure)}</div>`:''}
       ${ai?`<footer class="chat-telemetry">${esc(metrics(m))}</footer>`:''}
       ${ai && canRetry && !m.streaming && (m.error || m.stopped) ? `<button type="button" data-retry-msg="${esc(m.id)}">${icon(RotateCcw)}重新生成</button>` : ''}
@@ -299,6 +355,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           <input type="file" id="chat-files" accept="image/*,${esc(acceptDocuments)}" multiple hidden />
           <input type="file" id="chat-folder" ${isAndroid()?'accept="application/x-pocket-folder"':'webkitdirectory'} multiple hidden />
           <button type="button" id="chat-add" aria-label="添加" aria-expanded="false" aria-controls="chat-add-menu">${icon(Plus)}</button>
+          <button type="button" id="chat-tools-btn" class="chat-tools-toggle ${isChatToolsEnabled()?'is-on':''}" aria-pressed="${isChatToolsEnabled()}" aria-label="全能工具链开关" title="${isChatToolsEnabled()?'全能工具链：已开启（联网/控机/影院/去水印/生图/监控）':'全能工具链：已关闭（纯对话）'}">${icon(Wrench)}</button>
           <div id="chat-add-menu" hidden>
             <button type="button" class="chat-menu-shade" aria-label="关闭添加菜单"></button>
             <div class="chat-menu-panel">
@@ -354,10 +411,16 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     if (!el) return;
     const follow=el===list.lastElementChild && list.scrollHeight-list.scrollTop-list.clientHeight<64;
     if (m.streaming) {
-      el.querySelector('.chat-msg-text').textContent=m.content || (m.reasoning?'正在思考…':'正在等待首字响应…');
+      const runningTool = Array.isArray(m.toolLogs) && m.toolLogs.find(l => l.state === 'running');
+      const placeholder = runningTool
+        ? `正在调用「${(CHAT_TOOL_META[runningTool.name]?.label || runningTool.name)}」…`
+        : (m.reasoning ? '正在思考…' : '正在等待首字响应…');
+      el.querySelector('.chat-msg-text').textContent=m.content || placeholder;
       const details=el.querySelector('details');
       details.hidden=!m.reasoning;
       details.querySelector('pre').textContent=m.reasoning;
+      const slot=el.querySelector('.chat-tool-slot');
+      if (slot) slot.innerHTML=renderToolLogs(m.toolLogs)+renderToolCards(m.toolCards);
       el.querySelector('.chat-telemetry').textContent=metrics(m);
     } else {
       const expanded=el.querySelector('details').open;
@@ -412,7 +475,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const files=retryId ? [] : d.files.slice();
     const user=retryId ? t.messages[position-1] : {id:uid('m'),role:'user',content:d.text.trim() || '请分析这些附件。',defaultPrompt:!d.text.trim(),
       files:files.map(metadata),ts:Date.now()};
-    const reply={id:retryId || uid('m'),role:'assistant',model,effort,content:'',reasoning:'',streaming:true,ts:Date.now()};
+    const reply={id:retryId || uid('m'),role:'assistant',model,effort,content:'',reasoning:'',toolLogs:[],toolCards:[],streaming:true,ts:Date.now()};
     const run={reply};
     const active=()=>pending.get(t.id)===run;
     pending.set(t.id,run);
@@ -425,7 +488,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           files.push(file);
         }
       }
-      const messages=await buildMessages(t,user,files,st.systemPrompt,retryId ? position-1 : position);
+      const baseMessages=await buildMessages(t,user,files,st.systemPrompt,retryId ? position-1 : position);
       if (!active()) return;
       if (retryId) t.messages[position]=reply;
       else {
@@ -442,17 +505,6 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         return;
       }
       if (!retryId) {d.files=[];d.text='';}
-      run.task=streamConversation({
-        url,apiKey,payload:{model,messages,...options,stream:true},
-        onDelta(delta) {
-          if (!active()) return;
-          if (delta.fullText!==undefined) reply.content=delta.fullText;
-          if (delta.reasoningText!==undefined) reply.reasoning=delta.reasoningText;
-          if (delta.model) reply.model=delta.model;
-          if (!delta.buffered && !reply.ttftMs && (delta.text?.trim() || delta.reasoning?.trim())) reply.ttftMs=delta.elapsedMs;
-          if (visible(st,t)) updateReply(getRoot(),reply);
-        }
-      });
       if (visible(st,t)) {
         const root=getRoot();
         const list=root.querySelector('#relay-chat-scroll');
@@ -473,12 +525,112 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           scrollToEnd(list);
         }
       }
-      const result=await run.task.promise;
-      if (!active()) return;
+
+      const useTools = isChatToolsEnabled();
+      let useNativeTools = useTools;
+      let loopMessages = baseMessages.map(m => ({ ...m }));
+      let result = null;
+      const startedAt = performance.now();
+
+      for (let round = 0; round < 5; round++) {
+        if (!active() || run.cancelled) break;
+        const reqMessages = (!useNativeTools && useTools)
+          ? [{ role: 'system', content: FALLBACK_TOOL_PROMPT }, ...loopMessages]
+          : loopMessages;
+        const payload = {
+          model,
+          messages: reqMessages,
+          ...options,
+          stream: true,
+          ...(useNativeTools ? { tools: CHAT_TOOL_SCHEMAS, tool_choice: 'auto' } : {})
+        };
+        const roundPrefixText = '';
+        run.task = streamConversation({
+          url, apiKey, payload,
+          onDelta(delta) {
+            if (!active()) return;
+            if (delta.fullText !== undefined) reply.content = roundPrefixText + delta.fullText;
+            if (delta.reasoningText !== undefined) reply.reasoning = delta.reasoningText;
+            if (delta.model) reply.model = delta.model;
+            if (!delta.buffered && !reply.ttftMs && (delta.text?.trim() || delta.reasoning?.trim())) reply.ttftMs = delta.elapsedMs;
+            if (visible(st, t)) updateReply(getRoot(), reply);
+          }
+        });
+        if (visible(st, t)) controls(getRoot(), st, t);
+        result = await run.task.promise;
+        if (!active()) return;
+        if (result.aborted || run.cancelled) break;
+
+        // If relay model rejects native `tools` schema (HTTP 400/422), seamlessly downgrade to text tool protocol once!
+        if (!result.ok && useNativeTools && [400, 422].includes(result.status) &&
+            /tool|function|unsupported|invalid|not support/i.test(result.error || '')) {
+          useNativeTools = false;
+          reply.content = '';
+          reply.reasoning = '';
+          continue;
+        }
+        if (!result.ok) break;
+
+        let toolCalls = Array.isArray(result.toolCalls) ? result.toolCalls : [];
+        let cleanedText = result.text || '';
+        if (!toolCalls.length && useTools && !useNativeTools) {
+          const parsed = extractTextToolCalls(cleanedText);
+          if (parsed.calls.length) {
+            toolCalls = parsed.calls;
+            cleanedText = parsed.cleanedText;
+            reply.content = cleanedText;
+          }
+        }
+        if (!toolCalls.length || round >= 4) break;
+
+        // Execute requested tools sequentially and stream live progress chips into the bubble
+        if (useNativeTools) {
+          loopMessages.push({
+            role: 'assistant',
+            content: cleanedText || null,
+            tool_calls: toolCalls
+          });
+        } else {
+          loopMessages.push({ role: 'assistant', content: result.text || '' });
+        }
+
+        const fallbackResults = [];
+        for (const tc of toolCalls) {
+          if (!active() || run.cancelled) break;
+          const fnName = tc.function?.name || '';
+          const fnArgs = tc.function?.arguments || '{}';
+          const logEntry = { id: tc.id, name: fnName, state: 'running', ok: true, summary: '' };
+          reply.toolLogs.push(logEntry);
+          if (visible(st, t)) updateReply(getRoot(), reply);
+
+          const execRes = await executeChatTool(fnName, fnArgs);
+          if (!active()) return;
+          logEntry.state = 'done';
+          logEntry.ok = Boolean(execRes?.ok);
+          logEntry.summary = execRes?.summary || (execRes?.ok ? '已完成' : '失败');
+          if (execRes?.card) reply.toolCards.push(execRes.card);
+          if (visible(st, t)) updateReply(getRoot(), reply);
+
+          const serialized = JSON.stringify(execRes?.result ?? { ok: logEntry.ok, summary: logEntry.summary });
+          if (useNativeTools) {
+            loopMessages.push({ role: 'tool', tool_call_id: tc.id, name: fnName, content: serialized });
+          } else {
+            fallbackResults.push(`【工具 ${fnName} 返回】${serialized}`);
+          }
+        }
+        if (!useNativeTools && fallbackResults.length) {
+          loopMessages.push({ role: 'user', content: fallbackResults.join('\n') + '\n请根据以上工具结果直接用简洁中文回答用户。' });
+        }
+        // Reset content for next final assistant turn so tool-call preamble doesn't duplicate
+        reply.content = '';
+        if (visible(st, t)) updateReply(getRoot(), reply);
+      }
+
+      if (!result) result = { ok: false, aborted: run.cancelled, totalMs: Math.round(performance.now() - startedAt), error: '' };
       reply.ttftMs=result.ttftMs || reply.ttftMs;
       reply.buffered=!!result.buffered;
       reply.firstOutputKind=result.firstOutputKind || '';
-      reply.totalMs=result.totalMs;
+      reply.totalMs=Math.max(result.totalMs || 0, Math.round(performance.now() - startedAt));
       reply.status=result.status;
       reply.model=result.model || reply.model;
       reply.content=result.text || reply.content;
@@ -607,7 +759,24 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       render();
     };
     if ($('#relay-goto-cfg')) $('#relay-goto-cfg').onclick=()=>root.querySelector('[data-rsub="config"]').click();
+    const toolsBtn = $('#chat-tools-btn');
+    if (toolsBtn) {
+      toolsBtn.onclick = () => {
+        const next = !isChatToolsEnabled();
+        setChatToolsEnabled(next);
+        toolsBtn.classList.toggle('is-on', next);
+        toolsBtn.setAttribute('aria-pressed', String(next));
+        toolsBtn.title = next ? '全能工具链：已开启（联网/控机/影院/去水印/生图/监控）' : '全能工具链：已关闭（纯对话）';
+        showToast(next ? '已开启全能工具链（联网/控机/影院/去水印/生图）' : '已关闭工具链，切换为纯对话模式');
+      };
+    }
     list.onclick=async e=>{
+      const copyUrlBtn=e.target.closest('[data-copy-url]');
+      if (copyUrlBtn) {
+        try { await navigator.clipboard.writeText(copyUrlBtn.dataset.copyUrl); showToast('已复制无水印链接'); }
+        catch { showToast('复制失败', true); }
+        return;
+      }
       const retry=e.target.closest('[data-retry-msg]');
       if (retry) return send(st,t,retry.dataset.retryMsg);
       const btn=e.target.closest('[data-copy-msg]');
