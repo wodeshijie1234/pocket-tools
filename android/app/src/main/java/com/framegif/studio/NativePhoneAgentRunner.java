@@ -1409,66 +1409,68 @@ public class NativePhoneAgentRunner {
             throw new RuntimeException("手机助手还没有可用的大模型：请在「流式对话」右上角⚙配置接口和模型后再试（打开App等简单指令不受影响）");
         }
 
-        // 0. Chat station planner override (流式对话站点配置优先，失败自动落回内置引擎)
-        if (!ovUrl.isEmpty() && !ovKey.isEmpty() && !ovModel.isEmpty()) {
-            // 用户自己的站点响应可能偏慢：读超时放宽到 20s，且失败自动重试一次再降级。
-            for (int attempt = 0; attempt < 2; attempt++) {
-                try {
-                    JSONObject payload = new JSONObject();
-                    payload.put("model", ovModel);
+        // 1. Primary: Ultra-fast built-in DeepSeek-V4.1-Flash (~0.6s text / ~1.2s vision) — tried FIRST so
+        //    phone control never stalls 40s waiting on a slow reasoning chat relay model!
+        if (!DS_KEY.isEmpty()) {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("model", DS_MODEL);
+                payload.put("temperature", 0.1);
+                payload.put("response_format", new JSONObject().put("type", "json_object"));
+                payload.put("messages", buildMessages(sysPrompt, userSb.toString(), attachImg ? b64 : ""));
+
+                if (useReasoningStream) {
                     payload.put("max_tokens", 1600);
-                    payload.put("messages", buildMessages(sysPrompt, userSb.toString(), (ovVision && attachImg) ? b64 : ""));
-                    String body = postJson(ovUrl, ovKey, payload.toString(), 5000, 20000);
+                    payload.put("reasoning_effort", "minimal");
+                    payload.put("stream", true);
+                    JSONObject act = postDeepSeekSseStream(DS_URL, DS_KEY, payload.toString(), 4500, 9500, thoughtCb);
+                    if (act != null) return act;
+                } else {
+                    payload.put("max_tokens", 1600);
+                    payload.put("thinking", new JSONObject().put("type", "disabled"));
+                    String body = postJson(DS_URL, DS_KEY, payload.toString(), 4500, 8500);
                     JSONObject act = parseLlmPlan(body);
                     if (act != null) return act;
-                } catch (Throwable ignored) {}
-            }
+                }
+            } catch (Throwable ignored) {}
         }
 
-        // 1. Primary: Official DeepSeek-V4.1-Flash
-        //    - Fast path: thinking.type=disabled (~570ms text / ~1.2s SoM vision, zero wasted reasoning tokens!)
-        //    - Escalated path (stuck/complex): reasoning_effort=minimal + live SSE streaming thought updates!
-        try {
-            JSONObject payload = new JSONObject();
-            payload.put("model", DS_MODEL);
-            payload.put("temperature", 0.1);
-            payload.put("response_format", new JSONObject().put("type", "json_object"));
-            payload.put("messages", buildMessages(sysPrompt, userSb.toString(), attachImg ? b64 : ""));
-
-            if (useReasoningStream) {
+        // 2. Fallback A: Chat station planner override (used when built-in DS_KEY is absent or failed)
+        if (!ovUrl.isEmpty() && !ovKey.isEmpty() && !ovModel.isEmpty()) {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("model", ovModel);
                 payload.put("max_tokens", 1600);
-                payload.put("reasoning_effort", "minimal");
-                payload.put("stream", true);
-                JSONObject act = postDeepSeekSseStream(DS_URL, DS_KEY, payload.toString(), 4500, 9500, thoughtCb);
-                if (act != null) return act;
-            } else {
-                payload.put("max_tokens", 1600);
-                payload.put("thinking", new JSONObject().put("type", "disabled"));
-                String body = postJson(DS_URL, DS_KEY, payload.toString(), 4500, 8500);
+                if (ovModel.matches("(?i).*(gpt-5|gpt-6|o1|o3|o4|reasoner|r1).*")) {
+                    payload.put("reasoning_effort", "low");
+                }
+                payload.put("messages", buildMessages(sysPrompt, userSb.toString(), (ovVision && attachImg) ? b64 : ""));
+                String body = postJson(ovUrl, ovKey, payload.toString(), 4500, 12000);
                 JSONObject act = parseLlmPlan(body);
                 if (act != null) return act;
-            }
-        } catch (Throwable ignored) {}
-
-        // 2. Fallback: Built-in relay
-        try {
-            JSONObject payload = new JSONObject();
-            payload.put("model", FALLBACK_MODEL);
-            payload.put("temperature", 0.1);
-            payload.put("max_tokens", 1600);
-            payload.put("reasoning_effort", "low");
-            payload.put("messages", buildMessages(sysPrompt, userSb.toString(), attachImg ? b64 : ""));
-
-            String body = postJson(FALLBACK_URL, FALLBACK_KEY, payload.toString(), 4500, 9500);
-            JSONObject act = parseLlmPlan(body);
-            if (act != null) return act;
-        } catch (Throwable t) {
-            boolean hasAnyKey = !ovKey.isEmpty() || !DS_KEY.isEmpty() || !FALLBACK_KEY.isEmpty();
-            throw new RuntimeException(hasAnyKey
-                    ? "思考超时，请再说一次"
-                    : "手机助手还没有可用的大模型：请在「流式对话」右上角⚙配置接口和模型后再试（打开App等简单指令不受影响）");
+            } catch (Throwable ignored) {}
         }
-        return null;
+
+        // 3. Fallback B: Built-in relay
+        if (!FALLBACK_KEY.isEmpty()) {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("model", FALLBACK_MODEL);
+                payload.put("temperature", 0.1);
+                payload.put("max_tokens", 1600);
+                payload.put("reasoning_effort", "low");
+                payload.put("messages", buildMessages(sysPrompt, userSb.toString(), attachImg ? b64 : ""));
+
+                String body = postJson(FALLBACK_URL, FALLBACK_KEY, payload.toString(), 4500, 9500);
+                JSONObject act = parseLlmPlan(body);
+                if (act != null) return act;
+            } catch (Throwable ignored) {}
+        }
+
+        boolean hasAnyKey = !ovKey.isEmpty() || !DS_KEY.isEmpty() || !FALLBACK_KEY.isEmpty();
+        throw new RuntimeException(hasAnyKey
+                ? "思考超时，请再说一次"
+                : "手机助手还没有可用的大模型：请在「流式对话」右上角⚙配置接口和模型后再试（打开App等简单指令不受影响）");
     }
 
     private JSONArray buildMessages(String sys, String userText, String imgB64) throws Exception {

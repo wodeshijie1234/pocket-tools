@@ -1276,7 +1276,7 @@ function withHardTimeout(promise, ms, errMsg) {
             <div class="sd-perm-subactions">
               ${!a11yFrozenBySystem && needsRestrictedStep ? `<button type="button" class="sd-btn-no" id="sd-open-app-details">开关置灰？去解除受限</button>` : ''}
               <button type="button" class="sd-btn-no" id="sd-open-battery">${a11yFrozenBySystem ? '防后台关闭（强烈推荐）' : '防后台关闭'}</button>
-              <button type="button" class="sd-btn-no" id="sd-skip-perm">免无障碍直接用（鸿蒙5推荐）→</button>
+              <button type="button" class="sd-btn-no" id="sd-skip-perm">免无障碍直接用 →</button>
             </div>
           </div>
         ` : ''}

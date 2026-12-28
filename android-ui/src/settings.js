@@ -1,5 +1,6 @@
 import {createElement,ChevronRight,Palette,Bell,BatteryCharging,ShieldCheck,Database,SlidersHorizontal,Info,
-  Check,ArrowUpFromLine,ArrowDownToLine,Trash2,MessagesSquare,Clapperboard,Activity,CalendarDays,Trophy,LockKeyhole} from 'lucide';
+  Check,ArrowUpFromLine,ArrowDownToLine,Trash2,MessagesSquare,Clapperboard,Activity,CalendarDays,Trophy,LockKeyhole,
+  RefreshCw,Sparkles,FileText,Cpu} from 'lucide';
 import {choices,prefs,setPref,onDevice,Device} from './system-preferences.js';
 import {clearRecentTools} from './tool-usage.js';
 import {librarySummary} from './library.js';
@@ -8,9 +9,73 @@ import {confirmAction} from './tool-dialogs.js';
 import {exportData,restoreData} from './settings-backup.js';
 import {APP_VERSION,showChangelogModal} from './release-notes.js';
 import {checkForOtaUpdate,readOtaConfig,saveOtaConfig} from './ota-updater.js';
+import {probeHttp} from './net-bridge.js';
 
-export const settingsTitles={settings:'设置',appearance:'外观与显示',notices:'通知管理',background:'后台运行',
-  privacy:'隐私与安全',storage:'存储与数据',general:'通用设置',about:'关于应用'};
+const NO_A11Y_PREF_KEY = 'pocket.voice.no_a11y_mode.v1';
+const getNoA11yPref = () => { try { return localStorage.getItem(NO_A11Y_PREF_KEY) === '1'; } catch { return false; } };
+const setNoA11yPref = on => { try { localStorage.setItem(NO_A11Y_PREF_KEY, on ? '1' : '0'); } catch { /* ignore */ } };
+
+const REPO_SLUG = 'cc-pocket/pocket-tools';
+const FALLBACK_CONTRIBUTORS = [
+  { login: 'cc-pocket', contributions: 0, avatar_url: 'https://github.com/cc-pocket.png?size=80', html_url: 'https://github.com/cc-pocket' },
+  { login: 'wodeshijie1234', contributions: 0, avatar_url: 'https://github.com/wodeshijie1234.png?size=80', html_url: 'https://github.com/wodeshijie1234' }
+];
+let cachedContributors = null;
+let cachedContributorsAt = 0;
+
+function escAttr(v) {
+  return String(v ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function renderContributorRows(list) {
+  const items = Array.isArray(list) && list.length ? list : FALLBACK_CONTRIBUTORS;
+  return items.map(c => {
+    const login = escAttr(c.login || '');
+    const url = escAttr(c.html_url || `https://github.com/${c.login || ''}`);
+    const avatar = escAttr(c.avatar_url || `https://github.com/${c.login || ''}.png?size=80`);
+    const commits = Number(c.contributions || 0);
+    const meta = commits > 0 ? `${commits} commits` : 'Contributor';
+    return `<a class="sys-item sys-contrib-item" href="${url}" target="_blank" rel="noopener noreferrer">` +
+      `<img class="sys-contrib-avatar" src="${avatar}" alt="" loading="lazy" />` +
+      `<span class="sys-label"><strong>${login}</strong><small>${meta}</small></span>` +
+      `<span class="sys-value">GitHub</span>${icon(ChevronRight)}</a>`;
+  }).join('');
+}
+
+async function loadRepoContributors(pane) {
+  const box = pane.querySelector('#about-contributors');
+  if (!box) return;
+  const now = Date.now();
+  if (cachedContributors && now - cachedContributorsAt < 300000) {
+    box.innerHTML = renderContributorRows(cachedContributors);
+    return;
+  }
+  try {
+    const res = await probeHttp({
+      url: `https://api.github.com/repos/${REPO_SLUG}/contributors?per_page=12`,
+      method: 'GET',
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'PocketTools/' + APP_VERSION },
+      timeoutMs: 10000
+    });
+    if (!pane.isConnected) return;
+    if (res?.ok && res.body) {
+      const arr = JSON.parse(res.body);
+      if (Array.isArray(arr) && arr.length) {
+        cachedContributors = arr.map(x => ({
+          login: x.login,
+          contributions: x.contributions,
+          avatar_url: x.avatar_url,
+          html_url: x.html_url
+        }));
+        cachedContributorsAt = Date.now();
+        box.innerHTML = renderContributorRows(cachedContributors);
+      }
+    }
+  } catch { /* keep fallback list */ }
+}
+
+export const settingsTitles={settings:'设置',appearance:'外观与显示',notices:'通知管理',background:'后台与权限',
+  privacy:'隐私与安全',storage:'存储与备份',general:'通用设置',about:'Contributions 与关于'};
 const version=APP_VERSION;
 const icon=shape=>createElement(shape,{'aria-hidden':'true','stroke-width':1.7}).outerHTML;
 const bytes=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(1)+' KB':n+' B';
@@ -28,15 +93,40 @@ const choice=(p,key,title)=>`<div class="sys-option"><strong>${title}</strong><d
 const categories=(name,symbol,color,note)=>row(settingsTitles[name],'','navigate',note,symbol,color,'data-q-tool="'+name+'"');
 const appOnly='请在手机 App 内设置';
 const deviceOnly=(title,note='')=>row(title,'手机端', '',note);
-const home=(p,alerts)=>[
-  section('使用偏好',categories('appearance',Palette,'violet',[choices.theme[p.theme],choices.mode[p.mode],choices.font[p.font]+'字号'].join(' · '))+
-    categories('general',SlidersHorizontal,'teal','启动页为'+choices.start[p.start]+' · 触觉反馈'+state(p.haptics))),
-  section('通知与系统',categories('notices',Bell,'ochre','模型提醒'+state(alerts.ai)+' · 站点提醒'+state(alerts.http))+
-    categories('background',BatteryCharging,'teal','自启动、电池优化与巡检状态')+
-    categories('privacy',ShieldCheck,'blue','应用锁、权限管理与隐私保护')),
-  section('数据与版本',categories('storage',Database,'rose','空间占用、清理缓存与备份恢复')+
-    categories('about',Info,'blue','版本 '+version+' · 在线检查更新'))
-].join('');
+const home=(p,alerts)=>{
+  const otaAuto=readOtaConfig().autoCheck;
+  const noA11y=getNoA11yPref();
+  return [
+    `<section class="sys-hero-card">
+      <div class="sys-hero-top">
+        <img class="sys-hero-icon" src="/app-icon.svg" alt="" />
+        <div class="sys-hero-meta">
+          <div class="sys-hero-title"><strong>口袋妖怪</strong><span class="sys-ver-pill">v${version}</span></div>
+          <small>全能 AI 助手 · 本地存储隐私安全</small>
+        </div>
+      </div>
+      <div class="sys-hero-actions">
+        <button type="button" class="sys-hero-btn is-primary" data-sys="ota-check">${icon(RefreshCw)}<span>检查更新</span></button>
+        <button type="button" class="sys-hero-btn" data-sys="changelog">${icon(FileText)}<span>更新日志</span></button>
+        <button type="button" class="sys-hero-btn" data-sys="model-cfg">${icon(Cpu)}<span>模型配置</span></button>
+      </div>
+    </section>`,
+    section('快捷设置',
+      `<div class="sys-option sys-inline-mode"><strong>外观模式</strong><div class="sys-pick" role="group" aria-label="外观模式">${Object.entries(choices.mode).map(([id,name])=>`<button type="button" aria-pressed="${p.mode===id}" data-pref-choice="mode" data-value="${id}">${name}</button>`).join('')}</div></div>`+
+      toggle('noA11y','免无障碍语音模式',noA11y,'不依赖无障碍权限，直接开麦使用语音问答与全能工具')+
+      toggle('otaAuto','启动自动检查更新',otaAuto,'有新版本时弹窗提醒一键升级')+
+      toggle('haptics','触觉反馈',p.haptics,'点击与切换时轻柔振动')),
+    section('外观与系统',
+      categories('appearance',Palette,'violet',`${choices.theme[p.theme]}配色 · ${choices.font[p.font]}字号`)+
+      categories('general',SlidersHorizontal,'teal',`启动进${choices.start[p.start]} · 最近工具${state(p.history)}`)+
+      categories('notices',Bell,'ochre',`模型${state(alerts.ai)} · 站点${state(alerts.http)}`)+
+      categories('background',BatteryCharging,'teal','无障碍权限、自启动与电池防杀')),
+    section('安全与开源',
+      categories('privacy',ShieldCheck,'blue','应用锁、防截屏与权限管理')+
+      categories('storage',Database,'rose','空间统计、清缓存与加密备份')+
+      categories('about',Sparkles,'violet',`Contributions 贡献者 · github.com/${REPO_SLUG}`))
+  ].join('');
+};
 function appearance(p) {
   return section('主题配色',`<div class="theme-options">${Object.entries(choices.theme).map(([id,name])=>`<button data-pref-choice="theme" data-value="${id}" aria-pressed="${p.theme===id}"><span class="theme-card"><i></i><i></i><i></i></span><span>${name}${p.theme===id?icon(Check):''}</span></button>`).join('')}</div>`)+
     section('显示',choice(p,'mode','深色模式')+choice(p,'font','字体大小'))+
@@ -81,7 +171,8 @@ function background(groups,d) {
     row('模型巡检',explain('ai'))+row('站点巡检',explain('http'))+
     (onDevice()?row('重新检查','','sync'):''),
     '后台任务由系统调度，最短周期为 15 分钟，省电或锁屏时可能延迟。前台周期在各自的监控页设置。')+
-    section('系统设置',onDevice()?row('自启动','前往设置','startup','允许应用在需要时启动')+row('电池优化',!d?'查看':d.batteryExempt?'不受优化':'受优化','battery')+
+    section('系统设置',onDevice()?row('无障碍权限','前往开启','accessibility','语音控机与手机操作模式所需')+
+      row('自启动','前往设置','startup','允许应用在需要时启动')+row('电池优化',!d?'查看':d.batteryExempt?'不受优化':'受优化','battery')+
       row('应用详情','','permissions'):deviceOnly('自启动',appOnly)+deviceOnly('电池优化',appOnly),
       '部分系统将自启动放在应用管理中，授权状态请以手机设置为准。强行停止应用后需重新打开。');
 }
@@ -89,14 +180,16 @@ function about() {
   return `<header class="chengkong-profile"><img src="/app-icon.svg" alt=""><div><h2>口袋妖怪</h2><p>版本 ${version}</p></div></header>`+
     section('',row('当前版本','v'+version)+
       row('检查更新','在线检测新版','ota-check')+
-      row('更新日志','查看新功能','changelog')+
-      row('作者','yin'),
+      row('更新日志','查看新功能','changelog'),
       '发现新版本时将自动校验安装包完整性并安全覆盖升级，保留所有数据。')+
+    section('Contributions',`<div id="about-contributors">${renderContributorRows(cachedContributors || FALLBACK_CONTRIBUTORS)}</div>`,
+      `开源仓库：github.com/${REPO_SLUG} · 实时同步 GitHub 贡献者列表`)+
     section('使用说明',[
-      ['AI 对话','进入「对话」，点右上角配置服务地址与密钥；发送前可在输入框下方切换模型与思考强度。'],
-      ['服务监控','在「监控」顶部切换模型或站点监控，右上角可调整自动巡检周期。'],
-      ['通知与后台','在「通知管理」中开启异常提醒；如需锁屏持续巡检，可在「后台运行」中放行电池优化。'],
-      ['备份与恢复','进入「存储与数据」可导出加密备份文件，换机时选择备份文件即可恢复。']
+      ['AI 对话与工具链','进入「首页 → 对话」配置接口与模型即可流式问答；底部绿色「🔧」开关控制联网、去水印、影院搜片、生图、倒计时等 10 大工具，蓝色「📱」开关可直接控机并产出 Excel / Word 文档。'],
+      ['语音控机与助手','点底部居中语音球即可免手连续对话控机（开启无障碍支持跨应用操控）；未开启无障碍时也可开启「免无障碍语音模式」，直接语音问答、联网、搜影院与调音量。'],
+      ['影院与创作工具','「工具」页内置口袋影院（无广播放、弹幕、AI 找片）、全网去水印、离线中文图片识字、文档扫描转换、AI 表情包与动图工坊。'],
+      ['监控与后台保活','「监控」页支持模型首字耗时与站点巡检；如需防系统杀后台或保活无障碍，请在「后台与权限」中放行电池优化与自启动。'],
+      ['隐私与数据备份','聊天记录、密钥与作品均保存在本机；进入「存储与备份」可一键清理缓存或导出加密备份文件。']
     ].map(([q,a])=>`<details><summary>${q}${icon(ChevronRight)}</summary><p>${a}</p></details>`).join(''));
 }
 function storage() {
@@ -146,6 +239,9 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
     const active=()=>pane.isConnected;
     const redraw=()=>{if(active())render(root,name,true);};
     const fail=e=>showToast(e?.message || '未能完成操作，请重试',true);
+    if(name==='about') {
+      void loadRepoContributors(pane);
+    }
     if(name==='storage') {
       storageSummary(pane,data.storage).catch(fail);
       const input=pane.querySelector('#backup-file');
@@ -185,6 +281,9 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
           const enable=button.getAttribute('aria-checked')!=='true';
           if(key==='otaAuto') {
             saveOtaConfig({ autoCheck: enable });
+          } else if(key==='noA11y') {
+            setNoA11yPref(enable);
+            showToast(enable ? '已开启免无障碍语音模式（点底部语音球直接开麦）' : '已切换为标准无障碍控机模式');
           } else if(['ai','http'].includes(key)) {
             if(!net.setAlert(key,enable))return;
           } else if(['secure','lock'].includes(key)) {
@@ -194,13 +293,14 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
         }
         switch(action) {
           case 'navigate': navigate(qTool,button);break;
+          case 'model-cfg': navigate('relay',button,'chat');setTimeout(()=>document.querySelector('#relay-settings-btn')?.click(),80);break;
           case 'chats': navigate('relay',button,'chat');document.querySelector('#chat-list-btn')?.click();break;
           case 'days': case 'score': case 'vault': navigate(action,button);break;
           case 'gallery': openGallery();break;
           case 'test': await net.notices.test();break;
           case 'permission': case 'channel': await net.notices.permission(action==='permission');redraw();break;
           case 'sync': await net.syncSchedules();redraw();break;
-          case 'battery': case 'permissions': case 'startup': case 'security':
+          case 'accessibility': case 'battery': case 'permissions': case 'startup': case 'security':
             await Device.open({page:action});break;
           case 'changelog':
             showChangelogModal({ auto: false });break;

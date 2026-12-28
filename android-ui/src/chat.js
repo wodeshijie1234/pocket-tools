@@ -50,8 +50,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     try { localStorage.setItem('pocket.chat_phone_mode', phoneMode?'1':'0'); } catch { /* ignore */ }
   }
 
-  // 原生手机任务核心：一次性执行（后台静默），等待真实结果返回 {ok, summary, process}。
-  async function phoneGoalCore(st, goal) {
+  // 原生手机任务核心：一次性执行（后台静默），等待真实结果返回 {ok, summary}。
+  async function phoneGoalCore(st, goal, onProgress, abortHook) {
     if (!hasPhoneAgent()) {
       return { ok: false, summary: '手机操作需要在本 App 内使用（真机 + 无障碍权限）。', process: [] };
     }
@@ -62,27 +62,59 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     return new Promise(resolve => {
       let settled = false;
       let timer = null;
-      // 收集原生执行过程（每步思考/搜索/生成文档的日志），随结果返回给聊天展示。
+      let listenerHandle = null;
+      let statusHandle = null;
+      let traceHandle = null;
+      // 收集原生执行过程（每步思考/搜索/生成文档日志），随结果返回给「过程」折叠块。
       const traces = [];
-      let traceListener = null;
       try {
-        traceListener = PhoneAgent.addListener('nativeTrace', evt => {
+        Promise.resolve(PhoneAgent.addListener('nativeTrace', evt => {
           if (traces.length < 80) traces.push(String(evt.line || ''));
-        });
+        })).then(handle => {
+          if (settled) handle?.remove?.().catch?.(() => {});
+          else traceHandle = handle;
+        }).catch(() => {});
       } catch { /* ignore */ }
       const done = (ok, summary) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        listener?.remove?.();
-        traceListener?.remove?.();
+        if (listenerHandle) {
+          listenerHandle.remove?.().catch?.(() => {});
+          listenerHandle = null;
+        }
+        if (statusHandle) {
+          statusHandle.remove?.().catch?.(() => {});
+          statusHandle = null;
+        }
+        if (traceHandle) {
+          traceHandle.remove?.().catch?.(() => {});
+          traceHandle = null;
+        }
         resolve({ ok, summary, process: traces });
       };
-      const listener = PhoneAgent.addListener('goalResult', evt => {
+      if (abortHook) {
+        abortHook.abort = () => {
+          PhoneAgent.stopNativeSession().catch(() => {});
+          done(false, '已停止执行');
+        };
+      }
+      Promise.resolve(PhoneAgent.addListener('goalResult', evt => {
         done(!!evt.ok, `${String(evt.summary||'已完成')}`);
-      });
-      timer = setTimeout(() => done(false, '手机助手没有返回结果（可能超时或无障碍服务被系统关闭）。'), 150000);
-      const useStation = st.baseUrl && st.apiKey && st.activeModel;
+      })).then(handle => {
+        if (settled) handle?.remove?.().catch?.(() => {});
+        else listenerHandle = handle;
+      }).catch(() => {});
+      if (typeof onProgress === 'function') {
+        Promise.resolve(PhoneAgent.addListener('nativeStatus', evt => {
+          if (!settled && evt?.caption) onProgress(String(evt.caption));
+        })).then(handle => {
+          if (settled) handle?.remove?.().catch?.(() => {});
+          else statusHandle = handle;
+        }).catch(() => {});
+      }
+      timer = setTimeout(() => done(false, '手机助手没有返回结果（可能超时或无障碍服务被系统关闭）。'), 90000);
+      const useStation = st && st.baseUrl && st.apiKey && st.activeModel;
       const goalPayload = {
         mode:'oneshot',
         goal,
@@ -94,7 +126,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       // 忙时自动排队重试（最多约 12 秒），不让用户手动重发。
       let busyRetries = 0;
       const tryRun = () => {
+        if (settled) return;
         PhoneAgent.runNativeGoal(goalPayload).then(res => {
+          if (settled) return;
           if (res?.ok === false && res.reason === 'busy' && busyRetries < 24) {
             busyRetries++;
             setTimeout(tryRun, 500);
@@ -112,10 +146,16 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   }
 
   // 通过原生桥执行一次手机任务；onDone(summary, ok) 在任务结束（或超时）时回调。
-  async function executePhoneGoal(st, goal, replyMsg, onDone) {
-    const startedAt = Date.now();
-    const r = await phoneGoalCore(st, goal);
+  async function executePhoneGoal(st, goal, replyMsg, onDone, abortHook) {
+    const r = await phoneGoalCore(st, goal, caption => {
+      replyMsg.content = `📱 ${caption}`;
+      if (visible(st, current(st))) {
+        const root = getRoot();
+        if (root && root.querySelector('[data-msg-id="'+CSS.escape(replyMsg.id)+'"]')) updateReply(root, replyMsg);
+      }
+    }, abortHook);
     replyMsg.streaming = false;
+    if (r.summary === '已停止执行') replyMsg.stopped = true;
     replyMsg.content = `${r.ok?'✅':'⚠️'} ${r.summary}`;
     replyMsg.process = r.process || [];
     replyMsg.procMs = Date.now() - startedAt;
@@ -132,12 +172,16 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   }
 
   // 给上游聊天工具链的 control_phone 用：headless 执行并等待真实结果。
-  window.__phoneGoalRunner = goal => phoneGoalCore(st, String(goal||'').trim());
+  window.__phoneGoalRunner = goal => phoneGoalCore(station(), String(goal||'').trim());
 
-  // 手机操作模式入口：整条消息作为目标交给原生手机助手。
+  // 手机操作模式入口：整条消息作为目标交给原生手机助手（挂载 pending 以便显示停止按钮！）。
   async function sendPhoneGoal(st,t,d,goal) {
+    if (pending.has(t.id)) return;
     const user = {id:uid('m'),role:'user',content:goal,ts:Date.now()};
     const replyMsg = {id:uid('m'),role:'assistant',model:'手机助手',content:'📱 手机助手执行中…',streaming:true,ts:Date.now()};
+    const abortHook = { abort: () => PhoneAgent.stopNativeSession().catch(() => {}) };
+    const run = { reply: replyMsg, cancelled: false, task: { abort: () => abortHook.abort() } };
+    pending.set(t.id, run);
     d.text = '';
     const root0 = getRoot();
     const input = root0?.querySelector('#relay-chat-input');
@@ -150,9 +194,22 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     }
     t.messages.push(user,replyMsg);
     t.updated = Date.now();
-    if (!save()) {t.messages.splice(-2);return;}
-    if (root0) tray(root0,st,t);
-    await executePhoneGoal(st, goal, replyMsg);
+    if (!save()) {
+      pending.delete(t.id);
+      t.messages.splice(-2);
+      if (root0) controls(root0,st,t);
+      return;
+    }
+    if (root0) {
+      tray(root0,st,t);
+      controls(root0,st,t);
+    }
+    try {
+      await executePhoneGoal(st, goal, replyMsg, null, abortHook);
+    } finally {
+      if (pending.get(t.id) === run) pending.delete(t.id);
+      if (visible(st, t)) controls(getRoot(), st, t);
+    }
   }
 
   const current = st => st.threads.find(t=>t.id===st.chatId) || st.threads[0];
