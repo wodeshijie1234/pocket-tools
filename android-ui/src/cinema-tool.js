@@ -1823,6 +1823,7 @@ export function createCinemaController({ showToast, onBentoUpdate }) {
     renderCinema,
     unmountCinema,
     cinemaBack,
+    openVodById: id => openVod(Number(id)),
     clearCache: clearCinemaCache
   };
 }

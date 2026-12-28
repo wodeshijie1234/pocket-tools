@@ -5,6 +5,7 @@ import {streamConversation, chatFailure} from './chat-stream.js';
 import {confirmAction} from './tool-dialogs.js';
 import {canAttach, acceptDocuments, appendFiles, buildMessages, fileLabel, metadata, readFile, removeFiles, storeFiles} from './chat-files.js';
 import {CHAT_TOOL_META, CHAT_TOOL_SCHEMAS, FALLBACK_TOOL_PROMPT, executeChatTool, extractTextToolCalls} from './chat-tools.js';
+import {renderChatMarkdown} from './chat-markdown.js';
 
 const CHAT_TOOLS_KEY = 'pocket.chat.tools_enabled.v1';
 function isChatToolsEnabled() {
@@ -373,26 +374,66 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       if (card.kind === 'image' && card.dataUrl) {
         return `<div class="chat-tool-card is-image">
           <img src="${esc(card.dataUrl)}" alt="${esc(card.prompt || 'AI 生成图片')}" class="chat-tool-img" loading="lazy" />
-          <div class="chat-tool-card-foot"><span>🎨 ${esc((card.prompt || '').slice(0, 48))}</span></div>
+          <div class="chat-tool-card-foot"><span>🎨 ${esc((card.prompt || '').slice(0, 48))}（点图放大）</span></div>
         </div>`;
       }
       if (card.kind === 'cinema' && Array.isArray(card.items) && card.items.length) {
         return `<div class="chat-tool-card is-cinema">
-          <div class="chat-tool-card-head">🍿 口袋影院搜索：${esc(card.keyword || '')}</div>
+          <div class="chat-tool-card-head">🍿 口袋影院：${esc(card.keyword || '')}</div>
           <div class="chat-tool-cinema-list">${card.items.map(v => `
-            <div class="chat-tool-cinema-item">
+            <button type="button" class="chat-tool-cinema-item" data-open-cinema-vod="${esc(v.vod_id)}">
               ${v.pic ? `<img src="${esc(v.pic)}" alt="" loading="lazy" />` : ''}
-              <div><strong>${esc(v.name)}</strong><small>${esc([v.remarks, v.score ? `${v.score}分` : '', v.year].filter(Boolean).join(' · '))}</small></div>
-            </div>
+              <div class="chat-tool-cinema-meta"><strong>${esc(v.name)}</strong><small>${esc([v.remarks, v.score ? `${v.score}分` : '', v.year].filter(Boolean).join(' · '))}</small></div>
+              <span class="chat-tool-play-pill">▶ 播放</span>
+            </button>
           `).join('')}</div>
         </div>`;
       }
       if (card.kind === 'media') {
+        const directUrl = card.videoUrl || card.audioUrl || card.images?.[0] || '';
+        const mediaPreview = card.mediaType === 'video' && card.videoUrl
+          ? `<video class="chat-tool-video" src="${esc(card.videoUrl)}" ${card.cover ? `poster="${esc(card.cover)}"` : ''} controls playsinline preload="metadata"></video>`
+          : (card.mediaType === 'images' && Array.isArray(card.images) && card.images.length
+            ? `<div class="chat-tool-gallery">${card.images.slice(0, 9).map(u => `<img src="${esc(u)}" alt="${esc(card.title || '图集')}" class="chat-tool-img" loading="lazy" />`).join('')}</div>`
+            : (card.mediaType === 'audio' && card.audioUrl
+              ? `<audio class="chat-tool-audio" src="${esc(card.audioUrl)}" controls preload="metadata"></audio>`
+              : (card.cover ? `<img src="${esc(card.cover)}" alt="" class="chat-tool-img" loading="lazy" />` : '')));
         return `<div class="chat-tool-card is-media">
           <div class="chat-tool-card-head">🎬 ${esc(card.title || '无水印解析结果')}</div>
           ${card.subtitle ? `<small class="chat-tool-card-sub">${esc(card.subtitle)}</small>` : ''}
-          ${card.videoUrl ? `<button type="button" class="chat-tool-copy-link" data-copy-url="${esc(card.videoUrl)}">复制无水印视频直链</button>` : ''}
+          ${mediaPreview}
+          ${directUrl ? `<div class="chat-tool-media-actions"><button type="button" class="chat-tool-copy-link" data-copy-url="${esc(directUrl)}">复制无水印直链</button></div>` : ''}
         </div>`;
+      }
+      if (card.kind === 'countdown' && Array.isArray(card.items) && card.items.length) {
+        return `<div class="chat-tool-card is-countdown">
+          <div class="chat-tool-card-head">${esc(card.title || '📅 纪念日与倒计时')}</div>
+          <div class="chat-tool-kv-list">${card.items.map(it => {
+            const badge = it.diffDays == null ? it.date : (it.diffDays === 0 ? '就是今天' : (it.diffDays > 0 ? `剩 ${it.diffDays} 天` : `已过 ${Math.abs(it.diffDays)} 天`));
+            return `<div class="chat-tool-kv-row"><div><strong>${esc(it.title)}</strong><small>${esc(it.date)}</small></div><span class="chat-tool-badge">${esc(badge)}</span></div>`;
+          }).join('')}</div>
+        </div>`;
+      }
+      if (card.kind === 'monitor' && Array.isArray(card.items) && card.items.length) {
+        return `<div class="chat-tool-card is-monitor">
+          <div class="chat-tool-card-head">📡 服务状态监控 · ${esc(card.summary || '')}</div>
+          <div class="chat-tool-kv-list">${card.items.map(it => {
+            const cls = it.ok === true ? 'is-ok' : (it.ok === false ? 'is-err' : '');
+            const tag = it.ok === true ? `${it.latencyMs || 0}ms` : (it.ok === false ? `异常 ${it.status || ''}`.trim() : '待测');
+            return `<div class="chat-tool-kv-row"><div><strong>${esc(it.name)}</strong><small>${esc(it.kind || '')}</small></div><span class="chat-tool-badge ${cls}">${esc(tag)}</span></div>`;
+          }).join('')}</div>
+        </div>`;
+      }
+      if (card.kind === 'links' && Array.isArray(card.items) && card.items.length) {
+        return `<details class="chat-tool-card is-links">
+          <summary class="chat-tool-card-head">${esc(card.title || '🌐 相关来源')} <span class="chat-tool-link-count">${card.items.length} 条 · 点击查看</span></summary>
+          <div class="chat-tool-link-list">${card.items.map(it => `
+            <a class="chat-tool-link-item" href="${esc(it.url)}" target="_blank" rel="noopener noreferrer">
+              <strong>${esc(it.title)}</strong>
+              ${it.subtitle ? `<small>${esc(it.subtitle.slice(0, 90))}</small>` : ''}
+            </a>
+          `).join('')}</div>
+        </details>`;
       }
       return '';
     }).join('')}</div>`;
@@ -415,7 +456,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       ${ai?`<details class="chat-reasoning" ${m.reasoning?'':'hidden'}><summary>推理内容</summary><pre>${esc(m.reasoning)}</pre></details>`:''}
       ${ai?`<div class="chat-tool-slot">${renderToolLogs(m.toolLogs)}${renderToolCards(m.toolCards)}</div>`:''}
       ${m.files?.length?`<div class="chat-attachments">${chips(m.files)}</div>`:''}
-      <div class="chat-msg-text">${esc(m.content || (m.streaming?streamingPlaceholder:''))}</div>
+      <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content) : esc(m.streaming?streamingPlaceholder:'')) : esc(m.content || '')}</div>
       ${failure?`<div class="chat-failure">${esc(failure)}</div>`:''}
       ${ai?`<footer class="chat-telemetry">${esc(metrics(m))}</footer>`:''}
       ${ai && canRetry && !m.streaming && (m.error || m.stopped) ? `<button type="button" data-retry-msg="${esc(m.id)}">${icon(RotateCcw)}重新生成</button>` : ''}
@@ -519,17 +560,33 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const placeholder = runningTool
         ? `正在调用「${(CHAT_TOOL_META[runningTool.name]?.label || runningTool.name)}」…`
         : (m.reasoning ? '正在思考…' : '正在等待首字响应…');
-      el.querySelector('.chat-msg-text').textContent=m.content || placeholder;
-      const details=el.querySelector('details');
-      details.hidden=!m.reasoning;
-      details.querySelector('pre').textContent=m.reasoning;
+      const msgEl = el.querySelector('.chat-msg-text');
+      if (msgEl) {
+        if (m.content) msgEl.innerHTML = renderChatMarkdown(m.content);
+        else msgEl.textContent = placeholder;
+      }
+      const details=el.querySelector('details.chat-reasoning');
+      if (details) {
+        details.hidden=!m.reasoning;
+        details.querySelector('pre').textContent=m.reasoning;
+      }
       const slot=el.querySelector('.chat-tool-slot');
-      if (slot) slot.innerHTML=renderToolLogs(m.toolLogs)+renderToolCards(m.toolCards);
+      if (slot) {
+        const sig = JSON.stringify([
+          (m.toolLogs || []).map(l => [l.id, l.state, l.ok, l.summary]),
+          (m.toolCards || []).length
+        ]);
+        if (slot.dataset.sig !== sig) {
+          slot.dataset.sig = sig;
+          slot.innerHTML = renderToolLogs(m.toolLogs) + renderToolCards(m.toolCards);
+        }
+      }
       el.querySelector('.chat-telemetry').textContent=metrics(m);
     } else {
-      const expanded=el.querySelector('details').open;
+      const expanded=Boolean(el.querySelector('details.chat-reasoning')?.open);
       el.insertAdjacentHTML('afterend',bubble(m,true));
-      el.nextElementSibling.querySelector('details').open=expanded;
+      const nextReason = el.nextElementSibling?.querySelector('details.chat-reasoning');
+      if (nextReason) nextReason.open=expanded;
       el.remove();
     }
     if (follow) scrollToEnd(list);
@@ -639,26 +696,33 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       let useNativeTools = useTools;
       let loopMessages = baseMessages.map(m => ({ ...m }));
       let result = null;
+      let collectedToolTranscript = [];
+      let downgradedAfterTools = false;
       const startedAt = performance.now();
 
       for (let round = 0; round < 5; round++) {
         if (!active() || run.cancelled) break;
-        const reqMessages = (!useNativeTools && useTools)
+        // On round 3+ (after up to 3 tool rounds), disable further tool calls so the model MUST write a clear final answer!
+        const forceFinalAnswer = round >= 3 && collectedToolTranscript.length > 0;
+        const allowToolsThisRound = useTools && !downgradedAfterTools && !forceFinalAnswer;
+        const baseReqMessages = (!useNativeTools && allowToolsThisRound)
           ? [{ role: 'system', content: FALLBACK_TOOL_PROMPT }, ...loopMessages]
           : loopMessages;
+        const reqMessages = forceFinalAnswer
+          ? [...baseReqMessages, { role: 'user', content: '已获取上述工具结果，请停止继续搜索，直接用清晰、有条理的中文回答我的问题。' }]
+          : baseReqMessages;
         const payload = {
           model,
           messages: reqMessages,
           ...options,
           stream: true,
-          ...(useNativeTools ? { tools: CHAT_TOOL_SCHEMAS, tool_choice: 'auto' } : {})
+          ...(useNativeTools && allowToolsThisRound ? { tools: CHAT_TOOL_SCHEMAS, tool_choice: 'auto' } : {})
         };
-        const roundPrefixText = '';
         run.task = streamConversation({
           url, apiKey, payload,
           onDelta(delta) {
             if (!active()) return;
-            if (delta.fullText !== undefined) reply.content = roundPrefixText + delta.fullText;
+            if (delta.fullText !== undefined) reply.content = delta.fullText;
             if (delta.reasoningText !== undefined) reply.reasoning = delta.reasoningText;
             if (delta.model) reply.model = delta.model;
             if (!delta.buffered && !reply.ttftMs && (delta.text?.trim() || delta.reasoning?.trim())) reply.ttftMs = delta.elapsedMs;
@@ -670,10 +734,23 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         if (!active()) return;
         if (result.aborted || run.cancelled) break;
 
-        // If relay model rejects native `tools` schema (HTTP 400/422), seamlessly downgrade to text tool protocol once!
-        if (!result.ok && useNativeTools && [400, 422].includes(result.status) &&
+        // 1) If Turn 1 rejects native `tools` schema (HTTP 400/422), downgrade to text tool protocol once
+        if (!result.ok && useNativeTools && !collectedToolTranscript.length && [400, 422].includes(result.status) &&
             /tool|function|unsupported|invalid|not support/i.test(result.error || '')) {
           useNativeTools = false;
+          reply.content = '';
+          reply.reasoning = '';
+          continue;
+        }
+        // 2) If Turn 2+ fails after tools already ran (relay rejected `role: 'tool'` or `tool_calls` in history),
+        //    automatically fall back ONCE to plain user-message tool summary so the user ALWAYS gets a clean answer!
+        if (!result.ok && collectedToolTranscript.length && !downgradedAfterTools) {
+          downgradedAfterTools = true;
+          useNativeTools = false;
+          loopMessages = [
+            ...baseMessages.map(m => ({ ...m })),
+            { role: 'user', content: '以下是系统已执行的工具返回结果，请直接根据这些真实结果用简洁清晰的中文回答我的问题：\n' + collectedToolTranscript.join('\n') }
+          ];
           reply.content = '';
           reply.reasoning = '';
           continue;
@@ -682,7 +759,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
 
         let toolCalls = Array.isArray(result.toolCalls) ? result.toolCalls : [];
         let cleanedText = result.text || '';
-        if (!toolCalls.length && useTools && !useNativeTools) {
+        if (!toolCalls.length && useTools && !useNativeTools && !downgradedAfterTools) {
           const parsed = extractTextToolCalls(cleanedText);
           if (parsed.calls.length) {
             toolCalls = parsed.calls;
@@ -690,20 +767,20 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             reply.content = cleanedText;
           }
         }
-        if (!toolCalls.length || round >= 4) break;
+        if (!toolCalls.length || forceFinalAnswer || round >= 4) break;
 
         // Execute requested tools sequentially and stream live progress chips into the bubble
         if (useNativeTools) {
           loopMessages.push({
             role: 'assistant',
-            content: cleanedText || null,
+            content: cleanedText || '',
             tool_calls: toolCalls
           });
         } else {
           loopMessages.push({ role: 'assistant', content: result.text || '' });
         }
 
-        const fallbackResults = [];
+        const roundTranscript = [];
         for (const tc of toolCalls) {
           if (!active() || run.cancelled) break;
           const fnName = tc.function?.name || '';
@@ -720,29 +797,53 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           if (execRes?.card) reply.toolCards.push(execRes.card);
           if (visible(st, t)) updateReply(getRoot(), reply);
 
-          const serialized = JSON.stringify(execRes?.result ?? { ok: logEntry.ok, summary: logEntry.summary });
+          const serialized = JSON.stringify(execRes?.result ?? { ok: logEntry.ok, summary: logEntry.summary }).slice(0, 6000);
+          roundTranscript.push(`【工具 ${fnName}】${serialized}`);
           if (useNativeTools) {
-            loopMessages.push({ role: 'tool', tool_call_id: tc.id, name: fnName, content: serialized });
-          } else {
-            fallbackResults.push(`【工具 ${fnName} 返回】${serialized}`);
+            loopMessages.push({ role: 'tool', tool_call_id: tc.id, content: serialized });
           }
         }
-        if (!useNativeTools && fallbackResults.length) {
-          loopMessages.push({ role: 'user', content: fallbackResults.join('\n') + '\n请根据以上工具结果直接用简洁中文回答用户。' });
+        collectedToolTranscript.push(...roundTranscript);
+        if (!useNativeTools && roundTranscript.length) {
+          loopMessages.push({ role: 'user', content: roundTranscript.join('\n') + '\n请根据以上工具结果直接用简洁中文回答用户。' });
         }
         // Reset content for next final assistant turn so tool-call preamble doesn't duplicate
         reply.content = '';
         if (visible(st, t)) updateReply(getRoot(), reply);
       }
 
+      // Final safety net: if tools ran and the model still produced empty text (e.g. reasoning-only turn),
+      // force ONE clean no-tools synthesis pass so the user NEVER gets raw tool-log lines as the reply!
+      if (result?.ok && !result.aborted && !run.cancelled && collectedToolTranscript.length && !String(result.text || reply.content || '').trim()) {
+        const synthMessages = [
+          ...baseMessages.map(m => ({ ...m })),
+          { role: 'user', content: '以下是系统已执行的工具返回结果，请直接基于这些结果用清晰简洁的中文回答我的问题：\n' + collectedToolTranscript.join('\n') }
+        ];
+        run.task = streamConversation({
+          url, apiKey,
+          payload: { model, messages: synthMessages, ...options, stream: true },
+          onDelta(delta) {
+            if (!active()) return;
+            if (delta.fullText !== undefined) reply.content = delta.fullText;
+            if (delta.reasoningText !== undefined) reply.reasoning = delta.reasoningText;
+            if (delta.model) reply.model = delta.model;
+            if (visible(st, t)) updateReply(getRoot(), reply);
+          }
+        });
+        if (visible(st, t)) controls(getRoot(), st, t);
+        const synthRes = await run.task.promise;
+        if (!active()) return;
+        if (synthRes?.ok && synthRes.text?.trim()) result = synthRes;
+      }
+
       if (!result) result = { ok: false, aborted: run.cancelled, totalMs: Math.round(performance.now() - startedAt), error: '' };
-      reply.ttftMs=result.ttftMs || reply.ttftMs;
+      reply.ttftMs=reply.ttftMs || result.ttftMs;
       reply.buffered=!!result.buffered;
-      reply.firstOutputKind=result.firstOutputKind || '';
+      reply.firstOutputKind=reply.firstOutputKind || result.firstOutputKind || '';
       reply.totalMs=Math.max(result.totalMs || 0, Math.round(performance.now() - startedAt));
       reply.status=result.status;
       reply.model=result.model || reply.model;
-      reply.content=result.text || reply.content;
+      reply.content=result.text || reply.content || (reply.toolLogs.length && result.ok && !run.cancelled && !result.aborted && !reply.toolCards.length ? reply.toolLogs.map(l => `${CHAT_TOOL_META[l.name]?.label || l.name}：${l.summary}`).join('\n') : '');
       reply.reasoning=result.reasoning || reply.reasoning;
       if (result.aborted || run.cancelled) reply.stopped=true;
       else if (!result.ok) reply.error=chatFailure(result,effort,apiKey);
@@ -888,6 +989,39 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       };
     }
     list.onclick=async e=>{
+      const toolImg=e.target.closest('.chat-tool-img');
+      if (toolImg?.src) {
+        const modal=getRoot()?.querySelector('#chat-preview');
+        if (modal) {
+          modal.innerHTML=`<header><strong>${esc(toolImg.alt || 'AI 生成图片')}</strong>
+            <button type="button" aria-label="关闭预览">${icon(X)}</button></header>`;
+          modal.querySelector('button').onclick=()=>modal.close();
+          const photo=new Image();
+          photo.src=toolImg.src;
+          photo.alt=toolImg.alt || 'AI 生成图片';
+          modal.append(photo);
+          modal.onclose=()=>modal.replaceChildren();
+          modal.showModal();
+        }
+        return;
+      }
+      const cinemaVodBtn=e.target.closest('[data-open-cinema-vod]');
+      if (cinemaVodBtn) {
+        const vodId=Number(cinemaVodBtn.dataset.openCinemaVod || 0);
+        if (vodId > 0) {
+          window.dispatchEvent(new CustomEvent('pocket-open-cinema-vod', { detail: { vodId } }));
+        }
+        return;
+      }
+      const copyCodeBtn=e.target.closest('[data-copy-code]');
+      if (copyCodeBtn) {
+        const codeText=copyCodeBtn.closest('.md-code-block')?.querySelector('code')?.textContent || '';
+        if (codeText) {
+          try { await navigator.clipboard.writeText(codeText); showToast('已复制代码'); }
+          catch { showToast('复制失败', true); }
+        }
+        return;
+      }
       const copyUrlBtn=e.target.closest('[data-copy-url]');
       if (copyUrlBtn) {
         try { await navigator.clipboard.writeText(copyUrlBtn.dataset.copyUrl); showToast('已复制无水印链接'); }

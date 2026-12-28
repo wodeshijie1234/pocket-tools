@@ -298,8 +298,15 @@ function mergeToolCallDeltas(map, deltas) {
   for (let i = 0; i < deltas.length; i++) {
     const tc = deltas[i];
     if (!tc || typeof tc !== 'object') continue;
-    const idx = Number.isInteger(tc.index) ? tc.index : i;
+    const baseIdx = Number.isInteger(tc.index) ? tc.index : i;
+    let idx = baseIdx;
     let entry = map.get(idx);
+    // Some OpenAI-compatible proxies omit `tc.index` when emitting multiple parallel tool calls in separate chunks,
+    // sending a brand-new `tc.id` at i=0; allocate a fresh slot instead of corrupting the previous tool call!
+    if (entry && tc.id && entry.id && tc.id !== entry.id && !Number.isInteger(tc.index)) {
+      idx = map.size;
+      entry = map.get(idx);
+    }
     if (!entry) {
       entry = {
         id: tc.id || `call_${idx}_${Date.now().toString(36)}`,
@@ -310,8 +317,19 @@ function mergeToolCallDeltas(map, deltas) {
     }
     if (tc.id) entry.id = tc.id;
     if (tc.type) entry.type = tc.type;
-    if (tc.function?.name) entry.function.name += String(tc.function.name);
-    if (tc.function?.arguments) entry.function.arguments += String(tc.function.arguments);
+    if (tc.function?.name) {
+      const n = String(tc.function.name);
+      if (!entry.function.name) entry.function.name = n;
+      else if (n !== entry.function.name && !entry.function.name.endsWith(n)) entry.function.name += n;
+    }
+    if (tc.function?.arguments) {
+      const a = String(tc.function.arguments);
+      if (entry.function.arguments && a === entry.function.arguments && a.trim().startsWith('{') && a.trim().endsWith('}')) {
+        // Relay resent complete arguments object; avoid duplicating JSON!
+      } else {
+        entry.function.arguments += a;
+      }
+    }
   }
   return map.size > 0;
 }
@@ -424,6 +442,11 @@ export function streamRelayChat({ url, apiKey, payload, timeoutMs = 60000, onDel
         if (cancelled) return {ok:false,aborted:true,ttftMs:0,totalMs:0,status:0};
         const res = await NetProbe.streamChat({ requestId, url, method: 'POST', headers, body, timeoutMs,
           totalTimeout:!managedTimeout,stopAtFirstOutput });
+        // Drain any in-flight Capacitor `streamChunk` events before removing the listener so the
+        // final SSE chunk (e.g. closing `tool_calls` JSON) is never lost on fast Android WebViews.
+        if (!stopAtFirstOutput && res?.ok && !cancelled) {
+          await new Promise(r => setTimeout(r, 25));
+        }
         // Native completion can reach JavaScript before the matching listener event.
         if (stopAtFirstOutput && res.firstOutputPayload && !(fullText.trim() || reasoningText.trim())) {
           try {

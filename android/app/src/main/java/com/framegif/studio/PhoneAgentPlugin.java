@@ -222,24 +222,104 @@ public class PhoneAgentPlugin extends Plugin {
                 == PackageManager.PERMISSION_GRANTED;
     }
 
+    private static String oemSignature() {
+        String m = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER;
+        String b = Build.BRAND == null ? "" : Build.BRAND;
+        return (m + " " + b).toLowerCase(Locale.ROOT);
+    }
+
+    private static String buildBrandLabel() {
+        String s = oemSignature();
+        if (s.contains("honor")) return "荣耀";
+        if (s.contains("huawei")) return "华为";
+        if (s.contains("xiaomi") || s.contains("redmi") || s.contains("poco")) return "小米/红米";
+        if (s.contains("oppo") || s.contains("oneplus") || s.contains("realme")) return "OPPO/一加/真我";
+        if (s.contains("vivo") || s.contains("iqoo")) return "vivo/iQOO";
+        if (s.contains("samsung")) return "三星";
+        if (s.contains("meizu")) return "魅族";
+        if (s.contains("nubia") || s.contains("zte")) return "努比亚/中兴";
+        return "当前机型";
+    }
+
     private static String buildA11yPathHint() {
-        String m = (Build.MANUFACTURER == null ? "" : Build.MANUFACTURER).toLowerCase(Locale.ROOT);
-        if (m.contains("xiaomi") || m.contains("redmi") || m.contains("poco")) {
-            return "无障碍 → 已下载的应用 → 口袋妖怪 · 语音控机助手 → 开启";
+        String s = oemSignature();
+        if (s.contains("honor")) {
+            return "设置 → 辅助功能 → 无障碍 → 已安装的服务（或下载的服务）→ 口袋妖怪 · 语音控机助手 → 开启";
         }
-        if (m.contains("huawei") || m.contains("honor")) {
-            return "无障碍 → 已安装的服务 → 口袋妖怪 · 语音控机助手 → 开启";
+        if (s.contains("huawei")) {
+            return "设置 → 辅助功能 → 无障碍 → 已安装的服务（或下载的服务）→ 口袋妖怪 · 语音控机助手 → 开启";
         }
-        if (m.contains("oppo") || m.contains("oneplus") || m.contains("realme")) {
-            return "无障碍 → 已下载的应用 → 口袋妖怪 · 语音控机助手 → 开启";
+        if (s.contains("xiaomi") || s.contains("redmi") || s.contains("poco")) {
+            return "设置 → 更多设置 → 无障碍（或辅助功能）→ 已下载的应用 → 口袋妖怪 · 语音控机助手 → 开启";
         }
-        if (m.contains("vivo") || m.contains("iqoo")) {
-            return "无障碍 → 已下载的服务 → 口袋妖怪 · 语音控机助手 → 开启";
+        if (s.contains("oppo") || s.contains("oneplus") || s.contains("realme")) {
+            return "设置 → 其他设置（或系统设置）→ 无障碍 → 已安装的应用（或已下载的应用）→ 口袋妖怪 · 语音控机助手 → 开启";
         }
-        if (m.contains("samsung")) {
-            return "无障碍 → 已安装的应用程序 → 口袋妖怪 · 语音控机助手 → 开启";
+        if (s.contains("vivo") || s.contains("iqoo")) {
+            return "设置 → 快捷与辅助 → 无障碍 → 已下载的服务 → 口袋妖怪 · 语音控机助手 → 开启";
         }
-        return "无障碍 → 已下载的应用 / 已安装的服务 → 口袋妖怪 · 语音控机助手 → 开启";
+        if (s.contains("samsung")) {
+            return "设置 → 辅助功能 → 已安装的应用 → 口袋妖怪 · 语音控机助手 → 开启";
+        }
+        return "设置 → 无障碍（或辅助功能）→ 已下载的应用 / 已安装的服务 → 口袋妖怪 · 语音控机助手 → 开启";
+    }
+
+    private static String buildA11yBrandTips() {
+        String s = oemSignature();
+        if (s.contains("honor")) {
+            return "若开关置灰或找不到：① 先到「设置 → 系统和更新 → 纯净模式」关掉「增强防护」；② 点下方「解除受限」→ 右上角 ⋮ →「允许受限制的设置」；③ 点「防后台关闭」进入「设置 → 应用 → 应用启动管理」关掉自动管理并开启自启动/后台活动";
+        }
+        if (s.contains("huawei")) {
+            return "若开关置灰或找不到：① 先到「设置 → 系统和更新 → 纯净模式」关掉「增强防护」；② 点下方「解除受限」→ 右上角 ⋮ →「允许受限制的设置」；③ 点「防后台关闭」进入「设置 → 应用和服务 → 应用启动管理」改为手动管理并全开";
+        }
+        if (s.contains("xiaomi") || s.contains("redmi") || s.contains("poco")) {
+            return "若开关置灰提示「受限设置」：先点一下置灰开关，再点下方「解除受限」→ 应用信息右上角 ⋮ 或页面底部点「允许受限制的设置」即可";
+        }
+        if (s.contains("oppo") || s.contains("oneplus") || s.contains("realme")) {
+            return "若开关置灰：先点一下置灰开关，再点下方「解除受限」→ 右上角 ⋮ →「允许受限制的设置」；建议同时点「防后台关闭」允许后台运行";
+        }
+        if (s.contains("vivo") || s.contains("iqoo")) {
+            return "若开关置灰：先点一下置灰开关，再点下方「解除受限」→ 右上角 ⋮（或高级权限）解除限制；建议同时点「防后台关闭」开启允许后台高耗电";
+        }
+        if (s.contains("samsung")) {
+            return "若开关置灰：① 先点一下置灰开关，再点下方「解除受限」→ 右上角 ⋮ →「允许受限制的设置」；② 如仍被拦截，请到「设置 → 安全与隐私 → 自动拦截程序」临时关闭后再开启";
+        }
+        return "若开关置灰提示「受限设置」：先点一下置灰开关，再点下方「解除受限」在右上角 ⋮ 或页面底部允许即可";
+    }
+
+    private boolean isHarmonyContainer() {
+        try {
+            // Detect HarmonyOS NEXT (5.0+) Android containers (卓易通 / 出境易 / 鸿蒙5兼容层)
+            String disp = (Build.DISPLAY == null ? "" : Build.DISPLAY) + " " + (Build.FINGERPRINT == null ? "" : Build.FINGERPRINT);
+            if (disp.toLowerCase(Locale.ROOT).contains("harmonyos 5") || disp.toLowerCase(Locale.ROOT).contains("next")) {
+                return true;
+            }
+            PackageManager pm = getContext().getPackageManager();
+            String[] containerPkgs = new String[]{"com.droi.tong", "com.droi.adocker", "com.excean.gspace"};
+            for (String p : containerPkgs) {
+                try {
+                    pm.getPackageInfo(p, 0);
+                    return true;
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private boolean startActivitySafe(Intent intent) {
+        if (intent == null) return false;
+        try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            android.app.Activity act = getActivity();
+            if (act != null && !act.isFinishing()) {
+                act.startActivity(intent);
+                return true;
+            }
+            getContext().startActivity(intent);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     @PluginMethod
@@ -247,7 +327,7 @@ public class PhoneAgentPlugin extends Plugin {
         IO.execute(() -> {
             boolean bound = PhoneAgentAccessibilityService.isRunning();
             boolean grantedInSettings = bound || PhoneAgentAccessibilityService.isEnabledInSettings(getContext());
-            // On Samsung OneUI / Huawei / OPPO / vivo, AccessibilityService can take 200~600ms to finish
+            // On Samsung OneUI / Huawei / Honor / OPPO / vivo, AccessibilityService can take 200~600ms to finish
             // binding on cold launch or resume; wait briefly before reporting it as unbound!
             if (!bound && grantedInSettings) {
                 for (int i = 0; i < 8; i++) {
@@ -269,50 +349,99 @@ public class PhoneAgentPlugin extends Plugin {
             ret.put("sdkInt", Build.VERSION.SDK_INT);
             ret.put("canTakeScreenshot", Build.VERSION.SDK_INT >= Build.VERSION_CODES.R);
             ret.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
+            ret.put("brand", Build.BRAND == null ? "" : Build.BRAND);
+            ret.put("brandLabel", buildBrandLabel());
             ret.put("a11yPathHint", buildA11yPathHint());
+            ret.put("a11yBrandTips", buildA11yBrandTips());
+            ret.put("isHarmonyContainer", isHarmonyContainer());
             call.resolve(ret);
         });
     }
 
     @PluginMethod
     public void openAppDetailsSettings(PluginCall call) {
-        try {
-            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-            intent.setData(Uri.parse("package:" + getContext().getPackageName()));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(intent);
-            JSObject ret = new JSObject();
-            ret.put("ok", true);
-            call.resolve(ret);
-        } catch (Throwable t) {
-            call.reject("无法打开应用详情页: " + t.getMessage());
+        mainHandler.post(() -> {
+            String pkg = getContext().getPackageName();
+            String target = "";
+            Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg));
+            if (startActivitySafe(details)) {
+                target = "app_details";
+            } else if (startActivitySafe(new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS))) {
+                target = "manage_apps";
+            } else if (startActivitySafe(new Intent(Settings.ACTION_SETTINGS))) {
+                target = "settings";
+            }
+            if (!target.isEmpty()) {
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("target", target);
+                call.resolve(ret);
+            } else {
+                call.reject("无法自动跳转，请手动打开手机「设置 → 应用管理 → 口袋妖怪」");
+            }
+        });
+    }
+
+    private java.util.List<Intent> buildOemAccessibilityIntents() {
+        String s = oemSignature();
+        java.util.List<Intent> list = new java.util.ArrayList<>();
+        // Standard Android ACTION_ACCESSIBILITY_SETTINGS (clean, ZERO :settings:* extras) works across
+        // HarmonyOS, MagicOS, HyperOS, ColorOS, OriginOS, OneUI, and AOSP without triggering fragment SecurityException.
+        list.add(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        if (s.contains("honor")) {
+            list.add(new Intent().setClassName("com.hihonor.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$MoreAssistanceSettingsActivity"));
+        } else if (s.contains("huawei")) {
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+            list.add(new Intent().setClassName("com.huawei.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$MoreAssistanceSettingsActivity"));
+        } else if (s.contains("xiaomi") || s.contains("redmi") || s.contains("poco")) {
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.MiuiSettings"));
+        } else if (s.contains("oppo") || s.contains("oneplus") || s.contains("realme")) {
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+            list.add(new Intent().setClassName("com.oplus.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+        } else if (s.contains("vivo") || s.contains("iqoo")) {
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+        } else if (s.contains("samsung")) {
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+        } else {
+            list.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
         }
+        return list;
     }
 
     @PluginMethod
     public void openAccessibilitySettings(PluginCall call) {
-        try {
-            String component = getContext().getPackageName() + "/" + PhoneAgentAccessibilityService.class.getName();
-            Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-            Bundle args = new Bundle();
-            args.putString(":settings:fragment_args_key", component);
-            intent.putExtra(":settings:fragment_args_key", component);
-            intent.putExtra(":settings:show_fragment_args", args);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(intent);
-            final String hint = "👉 " + buildA11yPathHint();
-            mainHandler.postDelayed(() -> {
-                try {
-                    android.widget.Toast.makeText(getContext(), hint, android.widget.Toast.LENGTH_LONG).show();
-                } catch (Throwable ignored) {}
-            }, 350);
-            JSObject ret = new JSObject();
-            ret.put("ok", true);
-            ret.put("hint", buildA11yPathHint());
-            call.resolve(ret);
-        } catch (Throwable t) {
-            call.reject("无法打开无障碍设置: " + t.getMessage());
-        }
+        mainHandler.post(() -> {
+            // Show guidance Toast WHILE our Activity is still foreground so Android 11+ / HarmonyOS / MagicOS
+            // never suppress it under background-toast restrictions, and it stays visible over Settings!
+            final String pathHint = buildA11yPathHint();
+            try {
+                android.widget.Toast.makeText(getContext(), "👉 " + pathHint, android.widget.Toast.LENGTH_LONG).show();
+            } catch (Throwable ignored) {}
+            String target = "";
+            for (Intent candidate : buildOemAccessibilityIntents()) {
+                if (startActivitySafe(candidate)) {
+                    target = "accessibility";
+                    break;
+                }
+            }
+            if (target.isEmpty() && startActivitySafe(new Intent(Settings.ACTION_SETTINGS))) {
+                target = "settings";
+            }
+            if (!target.isEmpty()) {
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("target", target);
+                ret.put("brandLabel", buildBrandLabel());
+                ret.put("hint", pathHint);
+                call.resolve(ret);
+            } else {
+                call.reject("无法自动跳转，请手动打开：" + pathHint);
+            }
+        });
     }
 
     @PluginMethod

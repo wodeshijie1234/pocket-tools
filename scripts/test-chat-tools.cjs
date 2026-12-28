@@ -27,7 +27,7 @@ async function main() {
           // Turn 1: stream standard OpenAI tool_calls delta for get_current_time + search_cinema
           const sse = [
             'data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_time_1', type: 'function', function: { name: 'get_current_time', arguments: '' } }] } }] }),
-            'data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '{}' } }] } }] }),
+            'data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { name: 'get_current_time', arguments: '{}' } }] } }] }),
             'data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 1, id: 'call_cin_2', type: 'function', function: { name: 'search_cinema', arguments: '{"keyword":"斗罗"}' } }] }, finish_reason: 'tool_calls' }] }),
             'data: [DONE]\n'
           ].join('\n\n') + '\n';
@@ -99,7 +99,7 @@ async function main() {
     assert.equal(called[1].name, 'search_cinema');
     assert.equal(seenPayloads.length, 2);
     assert.ok(Array.isArray(seenPayloads[0].tools) && seenPayloads[0].tools.length === 10);
-    assert.ok(seenPayloads[1].messages.some(m => m.role === 'tool' && m.name === 'search_cinema'));
+    assert.ok(seenPayloads[1].messages.some(m => m.role === 'tool' && m.tool_call_id === 'call_cin_2'));
 
     // Toggle tools OFF and verify state persists
     await page.locator('#chat-tools-btn').click();

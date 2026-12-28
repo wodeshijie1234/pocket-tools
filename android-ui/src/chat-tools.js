@@ -1,6 +1,6 @@
 import { registerPlugin } from '@capacitor/core';
 import { downloadAuthedImageDataUrl, probeHttp } from './net-bridge.js';
-import { parseAggregateLink } from './aggregate-parser.js';
+import { PLATFORM_LABELS, parseAggregateLink } from './aggregate-parser.js';
 import { searchCinema } from './cinema-api.js';
 import { ZIMAGE_DEFAULT_KEY, ZIMAGE_DEFAULT_URL } from './sticker-engine.js';
 
@@ -137,9 +137,9 @@ export const CHAT_TOOL_SCHEMAS = [
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['list', 'add'], description: 'list 查看全部倒计时，add 新增一条倒计时' },
-          title: { type: 'string', description: '新增倒计时时的标题' },
-          date: { type: 'string', description: '目标日期，格式 YYYY-MM-DD' },
+          action: { type: 'string', enum: ['list', 'add', 'delete'], description: 'list 查看全部倒计时，add 新增一条倒计时，delete 删除一条倒计时' },
+          title: { type: 'string', description: '倒计时标题（新增或删除时填写）' },
+          date: { type: 'string', description: '目标日期，支持 YYYY-MM-DD（如 2027-02-06）或 明天/后天/3天后/1月1日' },
           repeat: { type: 'string', enum: ['none', 'yearly', 'monthly'], description: '重复周期，默认 none' }
         },
         required: ['action']
@@ -194,30 +194,40 @@ export function extractTextToolCalls(rawText) {
   return { calls, cleanedText };
 }
 
-function stripHtml(html) {
-  return String(html || '')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
+function decodeHtmlEntities(s) {
+  return String(s || '')
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      try { return String.fromCodePoint(parseInt(hex, 16)); } catch { return ''; }
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      try { return String.fromCodePoint(Number(dec)); } catch { return ''; }
+    })
+    .replace(/&middot;/gi, '·')
+    .replace(/&mdash;/gi, '—')
+    .replace(/&ndash;/gi, '–')
+    .replace(/&hellip;/gi, '…')
+    .replace(/&ldquo;/gi, '“')
+    .replace(/&rdquo;/gi, '”')
+    .replace(/&lsquo;/gi, '‘')
+    .replace(/&rsquo;/gi, '’')
+    .replace(/&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/\s+/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
     .trim();
 }
 
-function decodeHtmlEntities(s) {
-  return String(s || '')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, ' ')
+function stripHtml(html) {
+  return decodeHtmlEntities(
+    String(html || '')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+  )
+    .replace(/\s+/g, ' ')
     .trim();
 }
 
@@ -240,16 +250,37 @@ function parseDdgHtml(html) {
   return results;
 }
 
+function decodeBingRedirectUrl(href) {
+  const clean = decodeHtmlEntities(href);
+  const m = clean.match(/[?&]u=a1([A-Za-z0-9_-]+)/);
+  if (m) {
+    try {
+      const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+      const pad = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      const decoded = atob(pad);
+      if (/^https?:\/\//i.test(decoded)) return decoded;
+    } catch { /* ignore */ }
+  }
+  return clean;
+}
+
 function parseBingHtml(html) {
   const results = [];
-  const itemRe = /<li class="b_algo"[\s\S]*?<h2[^>]*>[\s\S]*?<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:<p[^>]*>([\s\S]*?)<\/p>)?/gi;
+  const liRe = /<li\b[^>]*class="[^"]*\bb_algo\b[^"]*"[^>]*>([\s\S]*?)<\/li>/gi;
   let m;
-  while ((m = itemRe.exec(html)) !== null && results.length < 6) {
-    const href = decodeHtmlEntities(m[1]);
-    const title = stripHtml(m[2]);
-    const snippet = stripHtml(m[3] || '');
-    if (title && /^https?:\/\//i.test(href)) {
-      results.push({ title, url: href, snippet });
+  while ((m = liRe.exec(html)) !== null && results.length < 6) {
+    const block = m[1];
+    // Mobile Bing uses <a href="..."><h2>Title</h2></a>; Desktop Bing uses <h2><a href="...">Title</a></h2>
+    let linkM = block.match(/<a[^>]+href="([^"]+)"[^>]*>\s*<h2[^>]*>([\s\S]*?)<\/h2>\s*<\/a>/i)
+      || block.match(/<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>\s*<\/h2>/i);
+    if (!linkM) continue;
+    const url = decodeBingRedirectUrl(linkM[1]);
+    const title = stripHtml(linkM[2]);
+    const capM = block.match(/<div[^>]+class="[^"]*\bb_caption\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+    const pM = (capM ? capM[1] : block).match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+    const snippet = stripHtml(pM ? pM[1] : '');
+    if (title && /^https?:\/\//i.test(url)) {
+      results.push({ title, url, snippet });
     }
   }
   return results;
@@ -259,10 +290,67 @@ async function runWebSearch(query) {
   const q = String(query || '').trim();
   if (!q) return { ok: false, summary: '搜索词为空', result: { error: 'query is required' } };
   const ua = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
+
+  // 0. If query targets a specific GitHub repo via site:github.com/owner/repo, query GitHub API directly
+  //    (Bing CN breaks on `site:github.com/...` and returns unrelated news!)
+  const ghRepoMatch = q.match(/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/i);
+  if (ghRepoMatch) {
+    const [, owner, repo] = ghRepoMatch;
+    try {
+      const [repoRes, relRes] = await Promise.all([
+        probeHttp({ url: `https://api.github.com/repos/${owner}/${repo}`, method: 'GET', headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'PocketTools/5.4' }, timeoutMs: 10000 }),
+        probeHttp({ url: `https://api.github.com/repos/${owner}/${repo}/releases?per_page=3`, method: 'GET', headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'PocketTools/5.4' }, timeoutMs: 10000 })
+      ]);
+      if (repoRes?.ok && repoRes.body) {
+        const repoData = JSON.parse(repoRes.body);
+        let releases = [];
+        try {
+          if (relRes?.ok && relRes.body) {
+            releases = (JSON.parse(relRes.body) || []).slice(0, 3).map(r => ({
+              tag: r.tag_name,
+              name: r.name,
+              url: r.html_url,
+              publishedAt: r.published_at,
+              assets: (r.assets || []).slice(0, 4).map(a => ({ name: a.name, size: a.size, downloadUrl: a.browser_download_url })),
+              notes: String(r.body || '').slice(0, 600)
+            }));
+          }
+        } catch { /* ignore */ }
+        const items = [
+          { title: `${repoData.full_name} (★ ${repoData.stargazers_count || 0})`, url: repoData.html_url, snippet: repoData.description || '' },
+          ...releases.map(r => ({ title: `Release ${r.tag || r.name}`, url: r.url, snippet: r.notes.slice(0, 120) }))
+        ];
+        return {
+          ok: true,
+          summary: `已获取 GitHub 仓库 ${repoData.full_name} 及 ${releases.length} 个版本`,
+          result: {
+            engine: 'github_api',
+            repo: {
+              fullName: repoData.full_name,
+              description: repoData.description,
+              stars: repoData.stargazers_count,
+              language: repoData.language,
+              homepage: repoData.homepage,
+              url: repoData.html_url
+            },
+            releases
+          },
+          card: {
+            kind: 'links',
+            title: `⭐ GitHub 仓库：${repoData.full_name}`,
+            items: items.slice(0, 4).map(it => ({ title: it.title, subtitle: it.snippet, url: it.url }))
+          }
+        };
+      }
+    } catch { /* fall through to Bing */ }
+  }
+
+  // Clean `site:` syntax that Bing CN mishandles
+  const cleanBingQuery = q.replace(/\bsite:[^\s]+/gi, '').trim() || q;
   // 1. Try Bing CN (reliable in mainland China without proxy!)
   try {
     const bingRes = await probeHttp({
-      url: `https://cn.bing.com/search?q=${encodeURIComponent(q)}&count=8`,
+      url: `https://cn.bing.com/search?q=${encodeURIComponent(cleanBingQuery)}&count=8`,
       method: 'GET',
       headers: { 'User-Agent': ua, 'Accept-Language': 'zh-CN,zh;q=0.9' },
       timeoutMs: 12000
@@ -273,7 +361,12 @@ async function runWebSearch(query) {
         return {
           ok: true,
           summary: `找到 ${items.length} 条搜索结果`,
-          result: { engine: 'bing', query: q, results: items }
+          result: { engine: 'bing', query: q, results: items },
+          card: {
+            kind: 'links',
+            title: `🌐 搜索结果：${q}`,
+            items: items.slice(0, 4).map(it => ({ title: it.title, subtitle: it.snippet, url: it.url }))
+          }
         };
       }
     }
@@ -293,7 +386,12 @@ async function runWebSearch(query) {
         return {
           ok: true,
           summary: `找到 ${items.length} 条搜索结果`,
-          result: { engine: 'duckduckgo', query: q, results: items }
+          result: { engine: 'duckduckgo', query: q, results: items },
+          card: {
+            kind: 'links',
+            title: `🌐 搜索结果：${q}`,
+            items: items.slice(0, 4).map(it => ({ title: it.title, subtitle: it.snippet, url: it.url }))
+          }
         };
       }
     }
@@ -306,13 +404,52 @@ async function runFetchWebpage(rawUrl) {
   let url = String(rawUrl || '').trim();
   if (!url) return { ok: false, summary: '链接为空', result: { error: 'url is required' } };
   if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
-  const res = await probeHttp({
+
+  // Smart GitHub repo/README handler: works reliably in mainland China via GitHub API / raw mirror!
+  const ghMatch = url.match(/^https?:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)(?:\/(.*))?$/i);
+  if (ghMatch) {
+    const [, owner, repo, rest = ''] = ghMatch;
+    try {
+      const apiUrl = /^releases/i.test(rest)
+        ? `https://api.github.com/repos/${owner}/${repo}/releases?per_page=3`
+        : `https://api.github.com/repos/${owner}/${repo}/readme`;
+      const apiRes = await probeHttp({
+        url: apiUrl,
+        method: 'GET',
+        headers: {
+          Accept: /^releases/i.test(rest) ? 'application/vnd.github+json' : 'application/vnd.github.raw+json',
+          'User-Agent': 'PocketTools/5.4'
+        },
+        timeoutMs: 12000,
+        maxBodyBytes: 512 * 1024
+      });
+      if (apiRes?.ok && apiRes.body) {
+        const text = String(apiRes.body).slice(0, 4200);
+        return {
+          ok: true,
+          summary: `已读取 GitHub「${owner}/${repo}」(${text.length} 字)`,
+          result: { url, title: `${owner}/${repo}`, content: text }
+        };
+      }
+    } catch { /* fall through to direct fetch */ }
+  }
+
+  let res = await probeHttp({
     url,
     method: 'GET',
     headers: { 'Accept': 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9' },
     timeoutMs: 15000,
     maxBodyBytes: 512 * 1024
   });
+  if (!res?.ok && /^https?:\/\/(?:raw\.githubusercontent\.com|github\.com)\//i.test(url)) {
+    res = await probeHttp({
+      url: `https://ghfast.top/${url}`,
+      method: 'GET',
+      headers: { 'Accept': 'text/html,text/plain,*/*;q=0.9' },
+      timeoutMs: 15000,
+      maxBodyBytes: 512 * 1024
+    }).catch(() => res);
+  }
   if (!res?.ok) {
     return { ok: false, summary: `读取失败 (HTTP ${res?.status || 0})`, result: { url, status: res?.status || 0, error: res?.error || '无法读取网页' } };
   }
@@ -348,7 +485,16 @@ async function runSearchGithubAi(query) {
     return {
       ok: true,
       summary: `检索到 ${items.length} 个热门仓库`,
-      result: { query: q, items }
+      result: { query: q, items },
+      card: {
+        kind: 'links',
+        title: `⭐ GitHub 热门项目：${q}`,
+        items: items.slice(0, 4).map(r => ({
+          title: `${r.name} (★ ${r.stars})`,
+          subtitle: [r.language, r.description].filter(Boolean).join(' · '),
+          url: r.url
+        }))
+      }
     };
   } catch {
     return { ok: false, summary: 'GitHub 数据解析失败', result: { error: 'invalid json' } };
@@ -362,27 +508,54 @@ async function runParseWatermarkFree(inputUrl) {
   if (!parsed?.ok) {
     return { ok: false, summary: parsed?.error || '解析失败', result: { error: parsed?.error || '无法解析该链接' } };
   }
-  const bestVideo = parsed.videoUrl || parsed.videos?.[0]?.url || '';
-  const images = Array.isArray(parsed.images) ? parsed.images.slice(0, 9) : [];
+  const site = parsed.site || 'unknown';
+  const platformLabel = PLATFORM_LABELS[site] || parsed.platformLabel || site || '媒体';
+  const medias = Array.isArray(parsed.medias) ? parsed.medias : [];
+  const videos = medias.filter(m => (m.type === 'video' || m.media_type === 'video') && m.url);
+  const images = medias.filter(m => (m.type === 'image' || m.media_type === 'image') && m.url);
+  const audios = medias.filter(m => (m.type === 'audio' || m.media_type === 'audio') && m.url);
+
+  let bestVideo = parsed.videoUrl || '';
+  if (!bestVideo && videos.length) {
+    const v = videos[0];
+    const variants = Array.isArray(v.variants) ? v.variants : [];
+    const defIdx = Math.max(0, variants.findIndex(x => x.is_default));
+    bestVideo = variants[defIdx]?.url || v.url || '';
+  }
+  const imageUrls = images.map(im => im.url).filter(Boolean).slice(0, 9);
+  const bestAudio = audios[0]?.url || '';
+  const cover = parsed.cover || videos[0]?.preview || images[0]?.preview || imageUrls[0] || '';
+  const author = parsed.author_name || parsed.author || '';
+  const title = parsed.title || `${platformLabel}作品`;
+
+  if (!bestVideo && !imageUrls.length && !bestAudio) {
+    return { ok: false, summary: '未提取到可下载的无水印直链', result: { platform: platformLabel, title, author, error: '未提取到可下载的视频、图片或音频直链' } };
+  }
+  const mediaKind = bestVideo ? '无水印视频' : (imageUrls.length ? `无水印图集(${imageUrls.length}张)` : '音频');
   return {
     ok: true,
-    summary: `已解析 ${parsed.platformLabel || parsed.platform || '媒体'}：${(parsed.title || '无标题').slice(0, 20)}`,
+    summary: `已解析 ${platformLabel}${mediaKind}：${title.slice(0, 18)}`,
     result: {
-      platform: parsed.platformLabel || parsed.platform || '',
-      title: parsed.title || '',
-      author: parsed.author || '',
+      platform: platformLabel,
+      title,
+      author,
+      mediaType: bestVideo ? 'video' : (imageUrls.length ? 'images' : 'audio'),
       videoUrl: bestVideo,
-      imageCount: images.length,
-      images: images.slice(0, 4),
-      cover: parsed.cover || ''
+      audioUrl: bestAudio,
+      imageCount: imageUrls.length,
+      images: imageUrls.slice(0, 6),
+      cover
     },
     card: {
       kind: 'media',
-      title: parsed.title || '无水印解析结果',
-      subtitle: [parsed.platformLabel || parsed.platform, parsed.author].filter(Boolean).join(' · '),
-      cover: parsed.cover || images[0] || '',
+      mediaType: bestVideo ? 'video' : (imageUrls.length ? 'images' : 'audio'),
+      title,
+      subtitle: [platformLabel, author, mediaKind].filter(Boolean).join(' · '),
+      cover,
       videoUrl: bestVideo,
-      imageCount: images.length
+      audioUrl: bestAudio,
+      images: imageUrls.slice(0, 9),
+      imageCount: imageUrls.length
     }
   };
 }
@@ -390,9 +563,10 @@ async function runParseWatermarkFree(inputUrl) {
 async function runSearchCinema(keyword) {
   const kw = String(keyword || '').trim();
   if (!kw) return { ok: false, summary: '搜索词为空', result: { error: 'keyword is required' } };
-  const list = await searchCinema(kw, 1, 10);
-  if (!Array.isArray(list) || !list.length) {
-    return { ok: true, summary: `未找到「${kw}」相关片源`, result: { keyword: kw, items: [] } };
+  const res = await searchCinema(kw, 1, 10);
+  const list = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
+  if (!list.length) {
+    return { ok: true, summary: `未找到「${kw}」相关片源`, result: { keyword: kw, total: 0, items: [] } };
   }
   const top = list.slice(0, 6).map(v => ({
     vod_id: v.vod_id,
@@ -405,8 +579,8 @@ async function runSearchCinema(keyword) {
   }));
   return {
     ok: true,
-    summary: `口袋影院找到 ${list.length} 部相关影片`,
-    result: { keyword: kw, total: list.length, items: top },
+    summary: `口袋影院找到 ${res?.total || list.length} 部相关影片`,
+    result: { keyword: kw, total: res?.total || list.length, items: top },
     card: {
       kind: 'cinema',
       keyword: kw,
@@ -415,9 +589,46 @@ async function runSearchCinema(keyword) {
   };
 }
 
+async function compressDataUrlForStorage(dataUrl, maxSide = 768, quality = 0.82) {
+  if (typeof document === 'undefined' || typeof Image === 'undefined' || !dataUrl || dataUrl.length < 90000) {
+    return dataUrl;
+  }
+  return new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width || maxSide;
+        const h = img.naturalHeight || img.height || maxSide;
+        const scale = Math.min(1, maxSide / Math.max(w, h));
+        const cw = Math.max(1, Math.round(w * scale));
+        const ch = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        canvas.getContext('2d').drawImage(img, 0, 0, cw, ch);
+        const out = canvas.toDataURL('image/jpeg', quality);
+        resolve(out && out.length < dataUrl.length ? out : dataUrl);
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+function normalizeResolution(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (/^\d{3,4}x\d{3,4}$/.test(s)) return s;
+  if (/竖|portrait|vertical|9:16|3:4/.test(s)) return '880x1184';
+  if (/横|landscape|horizontal|16:9|4:3/.test(s)) return '1184x880';
+  return '1024x1024';
+}
+
 async function runGenerateImage(prompt, size = '1024x1024') {
   const p = String(prompt || '').trim();
   if (!p) return { ok: false, summary: '提示词为空', result: { error: 'prompt is required' } };
+  const resolution = normalizeResolution(size);
   let baseUrl = ZIMAGE_DEFAULT_URL;
   let apiKey = ZIMAGE_DEFAULT_KEY;
   try {
@@ -428,13 +639,14 @@ async function runGenerateImage(prompt, size = '1024x1024') {
   if (!apiKey) {
     return { ok: false, summary: '未配置生图密钥', result: { error: '请在「AI 表情包」设置中配置绘图密钥' } };
   }
-  const endpoint = baseUrl.replace(/\/+$/, '') + '/v1/images/generations';
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const endpoint = cleanBase + '/v1/images/generations';
   const res = await probeHttp({
     url: endpoint,
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ prompt: p, size: size || '1024x1024', n: 1 }),
-    timeoutMs: 120000
+    body: JSON.stringify({ prompt: p, resolution }),
+    timeoutMs: 180000
   });
   if (!res?.ok) {
     return { ok: false, summary: `生图失败 (HTTP ${res?.status || 0})`, result: { error: res?.error || `HTTP ${res?.status}` } };
@@ -443,19 +655,21 @@ async function runGenerateImage(prompt, size = '1024x1024') {
     const data = JSON.parse(res.body || '{}');
     const item = data?.data?.[0] || data?.images?.[0] || {};
     let dataUrl = '';
+    const rawImgUrl = item.url || item.url_png || '';
     if (item.b64_json) {
       dataUrl = `data:image/png;base64,${item.b64_json}`;
-    } else if (item.url) {
-      const imgUrl = /^https?:\/\//i.test(item.url) ? item.url : (baseUrl.replace(/\/+$/, '') + (item.url.startsWith('/') ? '' : '/') + item.url);
-      const dl = await downloadAuthedImageDataUrl({ url: imgUrl, headers: { Authorization: `Bearer ${apiKey}` }, timeoutMs: 60000 });
+    } else if (rawImgUrl) {
+      const imgUrl = /^https?:\/\//i.test(rawImgUrl) ? rawImgUrl : (cleanBase + (rawImgUrl.startsWith('/') ? '' : '/') + rawImgUrl);
+      const dl = await downloadAuthedImageDataUrl({ url: imgUrl, headers: { Authorization: `Bearer ${apiKey}` }, timeoutMs: 90000 });
       if (dl?.ok && dl.dataUrl) dataUrl = dl.dataUrl;
     }
     if (!dataUrl) return { ok: false, summary: '未获取到生成图片', result: { error: '生图接口未返回有效图片数据' } };
+    const compactDataUrl = await compressDataUrlForStorage(dataUrl, 768, 0.82);
     return {
       ok: true,
       summary: '图片已生成',
-      result: { ok: true, prompt: p, size: size || '1024x1024', note: '图片已直接渲染在对话卡片中展示给用户' },
-      card: { kind: 'image', prompt: p, dataUrl }
+      result: { ok: true, prompt: p, resolution, note: '图片已直接渲染在对话卡片中展示给用户' },
+      card: { kind: 'image', prompt: p, dataUrl: compactDataUrl }
     };
   } catch {
     return { ok: false, summary: '生图响应解析失败', result: { error: 'invalid image response' } };
@@ -464,7 +678,8 @@ async function runGenerateImage(prompt, size = '1024x1024') {
 
 function runCheckServiceMonitor() {
   try {
-    const store = JSON.parse(localStorage.getItem(MONITOR_STORE_KEY) || '{}');
+    const raw = localStorage.getItem(MONITOR_STORE_KEY) || localStorage.getItem('frame_service_monitor_v1') || '{}';
+    const store = JSON.parse(raw);
     const services = Array.isArray(store.services) ? store.services : [];
     if (!services.length) {
       return { ok: true, summary: '暂未添加任何监控项', result: { total: 0, items: [] } };
@@ -486,37 +701,139 @@ function runCheckServiceMonitor() {
     return {
       ok: true,
       summary: `共 ${items.length} 项：${okCount} 正常 / ${errCount} 异常`,
-      result: { total: items.length, okCount, errCount, items }
+      result: { total: items.length, okCount, errCount, items },
+      card: {
+        kind: 'monitor',
+        summary: `${okCount} 正常 / ${errCount} 异常`,
+        items: items.slice(0, 6)
+      }
     };
   } catch {
     return { ok: false, summary: '读取监控数据失败', result: { error: 'storage read failed' } };
   }
 }
 
+function fmtYmd(d) {
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function normalizeDateString(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  // Relative Chinese/English dates: 今天 / 明天 / 后天 / 大后天 / N天后
+  if (/^(今天|今日|today)$/i.test(s)) return fmtYmd(today);
+  if (/^(明天|明日|tomorrow)$/i.test(s)) return fmtYmd(new Date(today.getTime() + 86400000));
+  if (/^(后天)$/.test(s)) return fmtYmd(new Date(today.getTime() + 2 * 86400000));
+  if (/^(大后天)$/.test(s)) return fmtYmd(new Date(today.getTime() + 3 * 86400000));
+  const relDays = s.match(/^(\d{1,4})\s*(?:天后|日后|days?)$/i);
+  if (relDays) return fmtYmd(new Date(today.getTime() + Number(relDays[1]) * 86400000));
+
+  // Full Y-M-D with -, /, ., or 年月日 (with optional time suffix)
+  const full = s.match(/(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/);
+  if (full) {
+    const y = Number(full[1]), m = Number(full[2]), d = Number(full[3]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      const check = new Date(y, m - 1, d);
+      if (check.getFullYear() === y && check.getMonth() === m - 1 && check.getDate() === d) {
+        return fmtYmd(check);
+      }
+    }
+  }
+
+  // Month + Day without year: 1月5日 / 01-05 / 1/5
+  const md = s.match(/^(\d{1,2})\s*[-/.月]\s*(\d{1,2})[日号]?$/);
+  if (md) {
+    const m = Number(md[1]), d = Number(md[2]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      let target = new Date(today.getFullYear(), m - 1, d);
+      if (target < today) target = new Date(today.getFullYear() + 1, m - 1, d);
+      return fmtYmd(target);
+    }
+  }
+
+  // Last resort: native Date.parse for ISO/RFC strings
+  const ts = Date.parse(s);
+  if (Number.isFinite(ts)) return fmtYmd(new Date(ts));
+  return '';
+}
+
 function runManageCountdown(args) {
-  const action = args?.action === 'add' ? 'add' : 'list';
+  const rawAct = String(args?.action || '').trim().toLowerCase();
+  const title = String(args?.title || args?.name || args?.label || args?.event || '').trim();
+  const rawDate = args?.date || args?.target_date || args?.targetDate || args?.time || args?.datetime || '';
+  const isDelete = /^(delete|remove|del|rm|删除)$/.test(rawAct);
+  const isAdd = /^(add|create|new|set|新增|添加)$/.test(rawAct) || (!rawAct && Boolean(title && rawDate));
+
   let list = [];
   try {
-    const saved = JSON.parse(localStorage.getItem(DAYS_KEY) || '[]');
+    const saved = JSON.parse(localStorage.getItem(DAYS_KEY) || localStorage.getItem('frame_days_cards_v1') || '[]');
     if (Array.isArray(saved)) list = saved;
   } catch { /* ignore */ }
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
-  if (action === 'add') {
-    const title = String(args?.title || '').trim();
-    const date = String(args?.date || '').trim();
-    if (!title || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      return { ok: false, summary: '标题或日期格式无效', result: { error: '需要 title 和 YYYY-MM-DD 格式的 date' } };
+  if (isDelete) {
+    const id = String(args?.id || '').trim();
+    const before = list.length;
+    let deletedTitle = title || id;
+    list = list.filter(item => {
+      if (id && item.id === id) { deletedTitle = item.title || deletedTitle; return false; }
+      if (title && String(item.title || '').trim() === title) { deletedTitle = item.title; return false; }
+      return true;
+    });
+    // Fallback: unique partial title match (e.g. user says "删掉跨年" for "跨年倒计时")
+    if (list.length === before && title) {
+      const partial = list.filter(item => String(item.title || '').includes(title));
+      if (partial.length === 1) {
+        deletedTitle = partial[0].title;
+        list = list.filter(item => item !== partial[0]);
+      }
+    }
+    if (list.length === before) {
+      return { ok: false, summary: `未找到倒计时「${title || id}」`, result: { error: '未找到匹配的倒计时条目', total: list.length } };
+    }
+    try {
+      localStorage.setItem(DAYS_KEY, JSON.stringify(list));
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('pocket-days-updated'));
+      }
+    } catch { /* ignore */ }
+    return { ok: true, summary: `已删除倒计时「${deletedTitle}」`, result: { deleted: deletedTitle, total: list.length } };
+  }
+
+  if (isAdd) {
+    const date = normalizeDateString(rawDate);
+    if (!title || !date) {
+      return {
+        ok: false,
+        summary: !title ? '缺少倒计时标题' : `无法识别日期「${rawDate}」`,
+        result: { error: !title ? '请提供倒计时标题 (title)' : `无法解析日期「${rawDate}」，请传 YYYY-MM-DD（如 2027-02-06）` }
+      };
     }
     const repeat = ['none', 'yearly', 'monthly'].includes(args?.repeat) ? args.repeat : 'none';
     const item = { id: 'day_' + Date.now().toString(36), title, date, repeat, category: '日程' };
     list.unshift(item);
-    try { localStorage.setItem(DAYS_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+    try {
+      localStorage.setItem(DAYS_KEY, JSON.stringify(list));
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('pocket-days-updated'));
+      }
+    } catch { /* ignore */ }
+    const [y, m, d] = date.split('-').map(Number);
+    const diffDays = Math.round((new Date(y, m - 1, d).getTime() - today.getTime()) / 86400000);
     return {
       ok: true,
       summary: `已新增倒计时「${title}」(${date})`,
-      result: { added: item, total: list.length }
+      result: { added: { ...item, diffDays }, total: list.length },
+      card: {
+        kind: 'countdown',
+        title: '📅 已更新纪念日与倒计时',
+        items: [{ title, date, diffDays }]
+      }
     };
   }
 
@@ -524,12 +841,13 @@ function runManageCountdown(args) {
     const [y, m, d] = String(item.date || '').split('-').map(Number);
     const target = y && m && d ? new Date(y, m - 1, d) : null;
     const diffDays = target ? Math.round((target.getTime() - today.getTime()) / 86400000) : null;
-    return { title: item.title, date: item.date, repeat: item.repeat || 'none', diffDays };
+    return { id: item.id, title: item.title, date: item.date, repeat: item.repeat || 'none', diffDays };
   });
   return {
     ok: true,
     summary: `共 ${enriched.length} 条倒计时`,
-    result: { total: enriched.length, items: enriched }
+    result: { total: enriched.length, items: enriched },
+    card: enriched.length ? { kind: 'countdown', title: '📅 纪念日与倒计时', items: enriched.slice(0, 6) } : undefined
   };
 }
 
@@ -583,13 +901,44 @@ async function runControlPhone(goal) {
   };
 }
 
-export async function executeChatTool(name, rawArgs) {
-  let args = {};
-  if (rawArgs && typeof rawArgs === 'object') {
-    args = rawArgs;
-  } else if (typeof rawArgs === 'string' && rawArgs.trim()) {
-    try { args = JSON.parse(rawArgs); } catch { args = {}; }
+function parseToolArguments(rawArgs) {
+  if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) return rawArgs;
+  if (typeof rawArgs !== 'string') return {};
+  let s = rawArgs.trim();
+  if (!s) return {};
+  // Strip optional markdown code fences
+  const fence = s.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fence) s = fence[1].trim();
+  const tryParse = str => {
+    try {
+      const v = JSON.parse(str);
+      // Unwrap double-encoded JSON strings returned by some OpenAI-compatible relays!
+      if (typeof v === 'string') {
+        const inner = JSON.parse(v);
+        if (inner && typeof inner === 'object') return inner;
+      }
+      if (v && typeof v === 'object') return v;
+    } catch { /* ignore */ }
+    return null;
+  };
+  let parsed = tryParse(s);
+  if (parsed) return parsed;
+  // Clean trailing commas before } or ]
+  const cleaned = s.replace(/,\s*([}\]])/g, '$1');
+  parsed = tryParse(cleaned);
+  if (parsed) return parsed;
+  // Extract first {...} object block if surrounded by stray text
+  const first = cleaned.indexOf('{');
+  const last = cleaned.lastIndexOf('}');
+  if (first >= 0 && last > first) {
+    parsed = tryParse(cleaned.slice(first, last + 1));
+    if (parsed) return parsed;
   }
+  return {};
+}
+
+export async function executeChatTool(name, rawArgs) {
+  const args = parseToolArguments(rawArgs);
   if (typeof window.__mockChatTool === 'function') {
     return window.__mockChatTool(name, args);
   }
@@ -606,15 +955,15 @@ export async function executeChatTool(name, rawArgs) {
           result: { formatted, iso: now.toISOString(), weekday: weekdays[now.getDay()], timestamp: now.getTime() }
         };
       }
-      case 'web_search': return await runWebSearch(args.query);
-      case 'fetch_webpage': return await runFetchWebpage(args.url);
-      case 'search_github_ai': return await runSearchGithubAi(args.query);
-      case 'parse_watermark_free': return await runParseWatermarkFree(args.url);
-      case 'search_cinema': return await runSearchCinema(args.keyword);
-      case 'generate_image': return await runGenerateImage(args.prompt, args.size);
+      case 'web_search': return await runWebSearch(args.query || args.q || args.keyword || args.keywords || args.search || args.text);
+      case 'fetch_webpage': return await runFetchWebpage(args.url || args.link || args.href || args.uri);
+      case 'search_github_ai': return await runSearchGithubAi(args.query || args.q || args.keyword || args.topic || args.name);
+      case 'parse_watermark_free': return await runParseWatermarkFree(args.url || args.link || args.text || args.share_text || args.input);
+      case 'search_cinema': return await runSearchCinema(args.keyword || args.query || args.wd || args.name || args.title || args.q);
+      case 'generate_image': return await runGenerateImage(args.prompt || args.description || args.text || args.content, args.size || args.resolution);
       case 'check_service_monitor': return runCheckServiceMonitor();
       case 'manage_countdown': return runManageCountdown(args);
-      case 'control_phone': return await runControlPhone(args.goal);
+      case 'control_phone': return await runControlPhone(args.goal || args.command || args.instruction || args.action || args.text);
       default:
         return { ok: false, summary: `未知工具：${name}`, result: { error: `Unknown tool: ${name}` } };
     }
