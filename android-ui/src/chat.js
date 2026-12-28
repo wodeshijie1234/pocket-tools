@@ -55,6 +55,18 @@ function selectedEffort(st) {
 const isAndroid=()=>Boolean(window.androidBridge || window.Capacitor?.getPlatform?.()==='android');
 const icon = glyph => createElement(glyph, {'aria-hidden':'true','stroke-width':1.8}).outerHTML;
 
+// Auto-resize sandboxed HTML/SVG preview iframes to fit their rendered content height.
+if (typeof window !== 'undefined' && !window.__pocketHtmlResizeBound) {
+  window.__pocketHtmlResizeBound = true;
+  window.addEventListener('message', ev => {
+    const data = ev?.data;
+    if (!data || data.type !== 'pocket-html-height' || !data.id) return;
+    const h = Math.max(200, Math.min(520, Math.ceil(Number(data.height) || 0) + 8));
+    const frame = document.querySelector(`iframe.md-html-frame[data-frame-id="${CSS.escape(String(data.id))}"]`);
+    if (frame) frame.style.height = `${h}px`;
+  });
+}
+
 export function createChatHub({state, station, save, render, getRoot, showToast, esc, uid}) {
   const drafts = new Map();
   const pending = new Map();
@@ -623,7 +635,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       ${ai?`<details class="chat-reasoning" ${m.reasoning?'':'hidden'}><summary>推理内容</summary><pre>${esc(m.reasoning)}</pre></details>`:''}
       ${ai?`<div class="chat-tool-slot">${renderToolLogs(m.toolLogs)}${renderToolCards(m.toolCards)}</div>`:''}
       ${m.files?.length?`<div class="chat-attachments">${chips(m.files)}</div>`:''}
-      <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content) : esc(m.streaming?streamingPlaceholder:'')) : esc(m.content || '')}</div>
+      <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content, { streaming: !!m.streaming }) : esc(m.streaming?streamingPlaceholder:'')) : esc(m.content || '')}</div>
       ${failure?`<div class="chat-failure">${esc(failure)}</div>`:''}
       ${ai?`<footer class="chat-telemetry">${esc(metrics(m))}</footer>`:''}
       ${ai && canRetry && !m.streaming && (m.error || m.stopped) ? `<button type="button" data-retry-msg="${esc(m.id)}">${icon(RotateCcw)}重新生成</button>` : ''}
@@ -728,7 +740,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         : (m.reasoning ? '正在思考…' : '正在等待首字响应…');
       const msgEl = el.querySelector('.chat-msg-text');
       if (msgEl) {
-        if (m.content) msgEl.innerHTML = renderChatMarkdown(m.content);
+        if (m.content) msgEl.innerHTML = renderChatMarkdown(m.content, { streaming: true });
         else msgEl.textContent = placeholder;
       }
       const details=el.querySelector('details.chat-reasoning');
@@ -1180,9 +1192,39 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         }
         return;
       }
+      const htmlTabBtn=e.target.closest('[data-html-tab]');
+      if (htmlTabBtn) {
+        const card=htmlTabBtn.closest('.md-html-card');
+        if (card) {
+          const mode=htmlTabBtn.dataset.htmlTab;
+          for (const b of card.querySelectorAll('[data-html-tab]')) b.classList.toggle('active', b === htmlTabBtn);
+          const pv=card.querySelector('.md-html-preview');
+          const cd=card.querySelector('.md-html-code');
+          if (pv) pv.hidden = mode !== 'preview';
+          if (cd) cd.hidden = mode !== 'code';
+        }
+        return;
+      }
+      const htmlFsBtn=e.target.closest('[data-html-fullscreen]');
+      if (htmlFsBtn) {
+        const card=htmlFsBtn.closest('.md-html-card');
+        const frame=card?.querySelector('iframe.md-html-frame');
+        const srcdoc=frame?.getAttribute('srcdoc') || '';
+        if (srcdoc) {
+          const dlg=document.createElement('dialog');
+          dlg.className='html-fullscreen-modal';
+          dlg.innerHTML=`<header class="html-fs-head"><strong>HTML 全屏预览</strong><button type="button" class="html-fs-close" aria-label="关闭全屏">关闭</button></header><iframe class="html-fs-frame" sandbox="allow-scripts allow-forms allow-modals allow-popups" referrerpolicy="no-referrer"></iframe>`;
+          dlg.querySelector('iframe').setAttribute('srcdoc', srcdoc);
+          dlg.querySelector('.html-fs-close').onclick=()=>dlg.close();
+          dlg.onclose=()=>dlg.remove();
+          document.body.appendChild(dlg);
+          dlg.showModal();
+        }
+        return;
+      }
       const copyCodeBtn=e.target.closest('[data-copy-code]');
       if (copyCodeBtn) {
-        const codeText=copyCodeBtn.closest('.md-code-block')?.querySelector('code')?.textContent || '';
+        const codeText=copyCodeBtn.closest('.md-code-block, .md-html-card')?.querySelector('code')?.textContent || '';
         if (codeText) {
           try { await navigator.clipboard.writeText(codeText); showToast('已复制代码'); }
           catch { showToast('复制失败', true); }

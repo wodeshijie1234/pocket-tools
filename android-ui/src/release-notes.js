@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.7.4';
+export const APP_VERSION = '5.7.5';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.7.5',
+    date: '2026-12-28',
+    title: '对话支持 HTML / SVG 自动实时渲染预览',
+    items: ['AI 对话输出 HTML 或 SVG 代码完成后自动在安全沙箱中实时渲染，支持「预览 / 代码」切换、自适应高度、全屏交互预览及一键复制代码。']
+  },
   {
     version: '5.7.4',
     date: '2026-12-28',
