@@ -11,6 +11,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -481,6 +483,8 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     /** Tiny floating dot shown while the pill is hidden (background mode).
      *  Immune to DND/notification rules because it rides the accessibility overlay.
      *  Tap -> restore the full pill. Color reflects current agent state. */
+    /** 后台指示球：底部导航同款 Siri 球（conic 彩色外环旋转 + radial 内球呼吸）。
+     *  running → 旋转；confirm/wait_user → 暂停旋转提示用户；done/终止 → 缩放淡出消失。 */
     public void showMiniDot(final String state) {
         mainHandler.post(() -> {
             try {
@@ -490,15 +494,33 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 if (miniDotView != null && !miniDotView.isAttachedToWindow()) {
                     try { wm.removeViewImmediate(miniDotView); } catch (Throwable ignored) {}
                     miniDotView = null;
+                    cancelMiniDotSpin();
                 }
                 if (miniDotView == null) {
-                    View dot = new View(this);
-                    GradientDrawable bg = new GradientDrawable();
-                    bg.setShape(GradientDrawable.OVAL);
-                    bg.setColor(miniDotColor(state));
-                    bg.setStroke(dp(1), 0x8838BDF8);
-                    dot.setBackground(bg);
-                    dot.setAlpha(0.82f);
+                    View dot = new View(this) {
+                        @Override
+                        protected void onDraw(android.graphics.Canvas canvas) {
+                            float cx = getWidth() / 2f;
+                            float cy = getHeight() / 2f;
+                            float outerR = Math.min(cx, cy) - dp(1);
+                            // 外环：conic 彩色（与底部 siri-orb-btn 同色标）
+                            android.graphics.Paint ring = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                            ring.setStyle(android.graphics.Paint.Style.STROKE);
+                            ring.setStrokeWidth(dp(3));
+                            ring.setShader(new android.graphics.SweepGradient(cx, cy, new int[]{
+                                    0xFF38BDF8, 0xFF818CF8, 0xFFEC4899, 0xFFF59E0B, 0xFF34D399, 0xFF38BDF8}, null));
+                            canvas.drawCircle(cx, cy, outerR, ring);
+                            // 内球：radial 高光（与 siri-orb-btn i 同色标）
+                            android.graphics.Paint core = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                            core.setShader(new android.graphics.RadialGradient(
+                                    cx - outerR * 0.28f, cy - outerR * 0.34f, outerR,
+                                    new int[]{0xF2FFFFFF, 0x8CA5B4FC, 0xD90F172A}, null,
+                                    android.graphics.Shader.TileMode.CLAMP));
+                            float breathe = 1f + 0.06f * breatheFactor;
+                            canvas.drawCircle(cx, cy, (outerR - dp(2)) * breathe, core);
+                        }
+                    };
+                    dot.setAlpha(0.94f);
                     dot.setClickable(true);
                     dot.setOnClickListener(v -> {
                         v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
@@ -506,7 +528,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                         if (cb != null) cb.onQuiet(false);
                     });
                     WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                            dp(24), dp(24),
+                            dp(28), dp(28),
                             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                                     | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
@@ -516,33 +538,84 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
                     }
                     lp.gravity = Gravity.TOP | Gravity.END;
-                    lp.x = dp(12);
-                    lp.y = getStatusBarHeight() + dp(6);
+                    lp.x = dp(10);
+                    lp.y = getStatusBarHeight() + dp(4);
                     wm.addView(dot, lp);
                     miniDotView = dot;
-                } else {
-                    GradientDrawable bg = new GradientDrawable();
-                    bg.setShape(GradientDrawable.OVAL);
-                    bg.setColor(miniDotColor(state));
-                    bg.setStroke(dp(1), 0x8838BDF8);
-                    miniDotView.setBackground(bg);
+                    startMiniDotSpin(dot);
                 }
+                // 状态驱动：running 旋转；confirm/等待用户 暂停旋转（提示需要关注）
+                if ("running".equals(state) || "listening".equals(state) || "speaking".equals(state)
+                        || "ask".equals(state)) {
+                    resumeMiniDotSpin();
+                } else {
+                    pauseMiniDotSpin();
+                }
+                if (miniDotView != null) miniDotView.invalidate();
             } catch (Throwable ignored) {}
         });
     }
 
-    private static int miniDotColor(String state) {
-        if ("confirm".equals(state)) return 0xFFF59E0B;
-        if ("done".equals(state)) return 0xFF10B981;
-        if ("running".equals(state)) return 0xFF38BDF8;
-        if ("speaking".equals(state)) return 0xFF10B981;
-        return 0xFF22D3EE; // listening
+    private ObjectAnimator miniDotSpin = null;
+    private ValueAnimator miniDotBreathe = null;
+    private float breatheFactor = 0f;
+
+    private void startMiniDotSpin(View dot) {
+        cancelMiniDotSpin();
+        miniDotSpin = ObjectAnimator.ofFloat(dot, View.ROTATION, 0f, 360f);
+        miniDotSpin.setDuration(6000L);
+        miniDotSpin.setRepeatCount(ValueAnimator.INFINITE);
+        miniDotSpin.setInterpolator(new android.view.animation.LinearInterpolator());
+        miniDotSpin.start();
+        miniDotBreathe = ValueAnimator.ofFloat(0f, 1f);
+        miniDotBreathe.setDuration(1300L);
+        miniDotBreathe.setRepeatCount(ValueAnimator.INFINITE);
+        miniDotBreathe.setRepeatMode(ValueAnimator.REVERSE);
+        miniDotBreathe.addUpdateListener(a -> {
+            breatheFactor = (float) a.getAnimatedValue();
+            if (miniDotView != null) miniDotView.invalidate();
+        });
+        miniDotBreathe.start();
+    }
+
+    private void resumeMiniDotSpin() {
+        if (miniDotSpin != null && miniDotSpin.isPaused()) miniDotSpin.resume();
+        if (miniDotBreathe != null && miniDotBreathe.isPaused()) miniDotBreathe.resume();
+    }
+
+    private void pauseMiniDotSpin() {
+        if (miniDotSpin != null && miniDotSpin.isRunning()) miniDotSpin.pause();
+        if (miniDotBreathe != null && miniDotBreathe.isRunning()) miniDotBreathe.pause();
+    }
+
+    private void cancelMiniDotSpin() {
+        if (miniDotSpin != null) { miniDotSpin.cancel(); miniDotSpin = null; }
+        if (miniDotBreathe != null) { miniDotBreathe.cancel(); miniDotBreathe = null; }
+    }
+
+    /** 完成/终止：彩色球缩放淡出动态消失（不再是常驻圆点）。 */
+    public void hideMiniDotAnimated() {
+        mainHandler.post(() -> {
+            View dot = miniDotView;
+            miniDotView = null;
+            cancelMiniDotSpin();
+            if (dot == null || wm == null) return;
+            try {
+                dot.animate().scaleX(1.7f).scaleY(1.7f).alpha(0f).setDuration(420L)
+                        .withEndAction(() -> {
+                            try { wm.removeViewImmediate(dot); } catch (Throwable ignored) {}
+                        }).start();
+            } catch (Throwable ignored) {
+                try { wm.removeViewImmediate(dot); } catch (Throwable ignored2) {}
+            }
+        });
     }
 
     public void hideMiniDot() {
         mainHandler.post(() -> {
             View dot = miniDotView;
             miniDotView = null;
+            cancelMiniDotSpin();
             if (dot != null && wm != null) {
                 try { wm.removeViewImmediate(dot); } catch (Throwable ignored) {}
             }
@@ -882,7 +955,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     pill.addView(voiceBtn, voiceLp);
 
                     TextView backAppBtn = new TextView(this);
-                    backAppBtn.setText("返回APP");
+                    backAppBtn.setText("返回");
                     backAppBtn.setSingleLine(true);
                     backAppBtn.setTextColor(Color.WHITE);
                     backAppBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);

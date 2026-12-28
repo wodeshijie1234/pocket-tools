@@ -210,8 +210,8 @@ public class NativePhoneAgentRunner {
             VoiceAgentForegroundService.updateStatus(appCtx, doneText);
             PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
             if (svc != null) {
-                svc.hideMiniDot();
-                // 即使处于后台圆点模式也直接恢复悬浮条，用户对终止原因有感知
+                // 后台彩球动态消失（完成/终止），同时恢复悬浮条让用户有完整感知
+                svc.hideMiniDotAnimated();
                 String mode = (isQuestion && chatSource) ? "ask" : "done";
                 String hint = isQuestion
                         ? "点「语音」说出回答，任务将自动继续 · 「返回APP」可打字"

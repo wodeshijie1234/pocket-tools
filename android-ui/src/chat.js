@@ -113,10 +113,15 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
 
   // 通过原生桥执行一次手机任务；onDone(summary, ok) 在任务结束（或超时）时回调。
   async function executePhoneGoal(st, goal, replyMsg, onDone) {
+    const startedAt = Date.now();
     const r = await phoneGoalCore(st, goal);
     replyMsg.streaming = false;
     replyMsg.content = `${r.ok?'✅':'⚠️'} ${r.summary}`;
     replyMsg.process = r.process || [];
+    replyMsg.procMs = Date.now() - startedAt;
+    const d = new Date();
+    replyMsg.doneAt = `${d.getHours()}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`;
+    replyMsg.ok = r.ok;
     save();
     if (visible(st, current(st))) {
       const root = getRoot();
@@ -365,6 +370,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   }
   function metrics(m) {
     if (m.streaming) return m.ttftMs ? `首字 TTFT ${m.ttftMs}ms · 流式生成中…` : '最多等待 5 分钟，可随时停止';
+    if (m.model==='手机助手' && m.procMs) {
+      const secs = (m.procMs/1000).toFixed(1);
+      return [m.ok===false?'失败':'已完成', `用时 ${secs}s`, m.doneAt?`完成 ${m.doneAt}`:''].filter(Boolean).join(' · ');
+    }
     return [m.stopped?'已停止':'',m.buffered?'整包响应':m.ttftMs?`${m.firstOutputKind==='reasoning'?'思考首字':'TTFT'} ${m.ttftMs}ms`:'',
       m.totalMs?`总计 ${(m.totalMs/1000).toFixed(2)}s`:'',m.tpsLabel,
       m.status?`HTTP ${m.status}`:'',m.model,m.effort ? '思考强度 '+effortChoices.find(([v])=>v===m.effort)?.[1] : ''].filter(Boolean).join(' · ');
