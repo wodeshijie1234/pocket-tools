@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.7.0';
+export const APP_VERSION = '5.7.1';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.7.1',
+    date: '2026-12-28',
+    title: '对话工具与手机控机合二为一（极简单开关）',
+    items: ['合并底部工具与手机模式为单一「🔧」全能开关（开=自动调用工具+控机，关=纯聊天），明确控机与文档交付指令 0ms 直通原生控机内核，完整保留「过程」日志、Siri 彩球与交付闭环。']
+  },
   {
     version: '5.7.0',
     date: '2026-12-28',
