@@ -603,7 +603,16 @@ public class NativePhoneAgentRunner {
 
             long t0 = System.currentTimeMillis();
             try {
-                String text = transcribeWavSmart(wavBytes);
+                // In wake-word standby (before woken): use FREE lightweight SenseVoiceSmall ONLY (0 LLM calls, 0 paid ASR, 0 OEM crashes),
+                // and locally drop tiny clicks (<350ms) or long ambient TV noise (>7s) without any network request!
+                final boolean standbyCheckOnly = isWaitingForWakeWord();
+                if (standbyCheckOnly && (recMs < 350L || recMs > 7000L)) {
+                    if (specScreenFuture != null) specScreenFuture.cancel(true);
+                    transcribing.set(false);
+                    listener.onRequestListen();
+                    return;
+                }
+                String text = standbyCheckOnly ? transcribeWavWithModel(wavBytes, STT_FALLBACK_MODEL, 6000) : transcribeWavSmart(wavBytes);
                 long sttMs = System.currentTimeMillis() - t0;
                 if (!sessionActive.get() || myGen != runGen.get()) {
                     if (specScreenFuture != null) specScreenFuture.cancel(true);

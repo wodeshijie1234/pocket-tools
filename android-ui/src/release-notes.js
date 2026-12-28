@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.8.2';
+export const APP_VERSION = '5.8.3';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.8.3',
+    date: '2026-12-28',
+    title: '全安卓机型通用零大模型唤醒待命（移除厂商语音弹窗）',
+    items: ['移除依赖厂商系统语音引擎的 SpeechRecognizer 方案（消除小米等机型授权弹窗与系统进程崩溃），改用全机型通用本地录音 + 免费轻量语音唤醒校验，待命期间零大模型调用、零厂商弹窗。']
+  },
   {
     version: '5.8.2',
     date: '2026-12-28',
