@@ -1,6 +1,6 @@
 {
   "name": "gif-sticker-maker",
-  "version": "5.7.8",
+  "version": "5.7.9",
   "private": true,
   "type": "module",
   "scripts": {

@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.7.8';
+export const APP_VERSION = '5.7.9';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.7.9',
+    date: '2026-12-28',
+    title: '控机防乱滑动熔断 + 扩展步骤记忆与克制收工纪律',
+    items: ['将控机规划上下文记忆从 6 步扩展到 16 步，新增连续滑动视觉纠偏与过度滑动自动收手保护，避免找商品/浏览列表时无止境反复上下乱滑。']
+  },
   {
     version: '5.7.8',
     date: '2026-12-28',

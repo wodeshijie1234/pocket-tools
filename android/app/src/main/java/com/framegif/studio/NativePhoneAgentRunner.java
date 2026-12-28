@@ -758,6 +758,9 @@ public class NativePhoneAgentRunner {
         boolean userConfirmedSensitive = false;
         String lastActionSig = "";
         int repeatCount = 0;
+        int totalScrolls = 0;
+        int recentScrolls = 0;
+        int recentScrollWindow = 0;
         boolean launchedPreApp = false;
 
         // 0ms Dynamic Compound Pre-Launch (matches ANY installed app or game on the phone!)
@@ -800,7 +803,7 @@ public class NativePhoneAgentRunner {
             notifyStatus("第 " + turn + " 步 · 思考中…", "running");
 
             long capT0 = System.currentTimeMillis();
-            boolean needVision = repeatCount >= 1;
+            boolean needVision = repeatCount >= 1 || recentScrolls >= 3;
             JSONObject screen = null;
             boolean usedSpec = false;
             if (turn == 1 && !launchedPreApp && !needVision && specScreenFuture != null) {
@@ -823,7 +826,9 @@ public class NativePhoneAgentRunner {
 
             String stuckHint = repeatCount >= 1
                     ? "上一动作重复执行且画面未变化，请仔细查看带红色[id]标号的截图，换其他按钮、滑动或直接 finish/reply！"
-                    : "";
+                    : (recentScrolls >= 3
+                        ? "已连续滑动多次（共滑" + totalScrolls + "次）！严禁继续盲目上下滑动！若已看到符合条件的目标，请立刻点击进入并直接输出 finish(summary写清推荐结果)；严禁在列表里无止境乱滑！"
+                        : "");
 
             final int turnNum = turn;
             long llmT0 = System.currentTimeMillis();
@@ -1001,6 +1006,37 @@ public class NativePhoneAgentRunner {
                     }
                 }
 
+                boolean isScrollAct = "scroll_down".equals(action) || "scroll_up".equals(action);
+                if (isScrollAct) {
+                    totalScrolls++;
+                    recentScrolls++;
+                    recentScrollWindow++;
+                } else {
+                    recentScrollWindow++;
+                    if ("type".equals(action) || "make_doc".equals(action) || "web_search".equals(action) || "launch".equals(action)) {
+                        recentScrolls = 0;
+                        recentScrollWindow = 0;
+                    } else if (recentScrollWindow > 8) {
+                        recentScrolls = Math.max(0, recentScrolls - 1);
+                    }
+                }
+                if (totalScrolls >= 8 && recentScrolls >= 4) {
+                    String stopSum = "已在当前页面浏览多屏内容，已自动停止继续滑动，避免反复翻页。你可以直接告诉我需要查看或点开哪一项。";
+                    trace("🛡 检测到过度滑动(" + totalScrolls + "次)，自动收手");
+                    runningTask.set(false);
+                    recordRecentTurn(goal, stopSum, curPkg);
+                    svc.hapticTick(true);
+                    showOverlay("✓ 已停止继续滑动", stopSum, "listening");
+                    notifyStatus(stopSum, "listening");
+                    if (oneShot) {
+                        fireGoalResult(stopSum, true);
+                        return;
+                    }
+                    if (wakeStandbyMode) awakeUntilMs = System.currentTimeMillis() + 30000L;
+                    fireVoiceTurn(goal, stopSum, true);
+                    if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
+                    return;
+                }
                 String label = formatActionLabel(action, act, hitLabel, x, y);
                 if (bIdx == 0) {
                     trace("🧠 #" + turn + "(读" + (usedSpec ? "0ms预" : capMs + "ms") + "/思" + llmMs + "ms) " + label + (batch.size() > 1 ? " [连招x" + batch.size() + "]" : ""));
@@ -1588,7 +1624,8 @@ public class NativePhoneAgentRunner {
                 + "6.用户说「给某人发消息/发个XX」未指定应用时默认直接打开微信(com.tencent.mm)发消息;仅在真正支付/转账/删除/退出账号前用ask_confirm,普通聊天发消息直接执行不弹窗。\n"
                 + "7.【实时信息获取路线-按序尝试】需要实时数据（电影排片/票价/新闻/天气/价格等）时：①优先打开手机上已装的对应App（美团/猫眼/大众点评等）；launch 返回未生效=未安装，立即换路线绝不重试同一包名！②App 没有 → launch 打开浏览器 → type 输入搜索词（如「广州 猫眼 电影排片 票价」）→ 点击进入权威来源详情页 → 用 scroll_down 翻页读屏收集数据；③web_search 可先用于快速了解概况。拿到屏幕或搜索数据后必须 make_doc 整理交付，绝不允许空手 finish；数据不全标「待核实」。\n"
                 + "8.【搜索不足继续搜】web_search 结果不够具体时，换更精准的关键词再搜（同一任务最多搜3次）；涉及城市/位置且用户未说明时，默认使用广州查询一次，并把结果整理交付；禁止因缺位置信息而直接 finish 空手收工，若确需用户补充则用 reply 提问（如「请告诉我你在哪个城市」）。\n"
-                + "9.【授权与登录】系统权限弹窗（通知/存储/定位申请）直接点击「允许/仅这一次/始终允许」继续任务，不要终止！用户首次使用某App的引导页/广告弹窗，点「跳过/以后再说/×」关闭；锁屏/密码/账号登录/验证码页面输出 wait_user 等待用户操作，完成后自动继续，严禁乱点密码键盘！\n";
+                + "9.【授权与登录】系统权限弹窗（通知/存储/定位申请）直接点击「允许/仅这一次/始终允许」继续任务，不要终止！用户首次使用某App的引导页/广告弹窗，点「跳过/以后再说/×」关闭；锁屏/密码/账号登录/验证码页面输出 wait_user 等待用户操作，完成后自动继续，严禁乱点密码键盘！\n"
+                + "10.【浏览与找商品克制铁律】用户说「帮我找一台/找一个/找成色新的XX」时，搜出列表后最多浏览1~2屏、挑出最符合条件的1个目标点进详情页，确认信息后立刻输出 finish(summary写清名称/价格/成色亮点)！严禁在列表里反复上下滑动超过3次，严禁不停点开十几个商品不收工！\n";
 
         StringBuilder userSb = new StringBuilder();
         userSb.append("目标：").append(goal).append("\n\n");
@@ -1607,8 +1644,8 @@ public class NativePhoneAgentRunner {
             userSb.append("注意：").append(stuckHint).append("\n\n");
         }
         if (!history.isEmpty()) {
-            userSb.append("已执行：\n");
-            int start = Math.max(0, history.size() - 6);
+            userSb.append("已执行（共").append(history.size()).append("步）：\n");
+            int start = Math.max(0, history.size() - 16);
             for (int i = start; i < history.size(); i++) userSb.append(history.get(i)).append('\n');
             userSb.append('\n');
         }
