@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.io.File;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -912,9 +913,49 @@ public class NativePhoneAgentRunner {
         if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
     }
 
+    /** Agent-driven deliverable: build a real xlsx/docx/txt/csv file, save a public copy and pop the share sheet. */
+    private boolean performMakeDoc(JSONObject act) {
+        try {
+            String docType = act.optString("docType", "xlsx").trim().toLowerCase(Locale.ROOT);
+            String title = act.optString("title", "").trim();
+            String content = act.optString("content", "");
+            if (content.trim().isEmpty()) return false;
+            long now = System.currentTimeMillis();
+            String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmm", Locale.ROOT).format(new java.util.Date(now));
+            String stem = (title.isEmpty() ? "汇总" : title).replaceAll("[\\\\/:*?\"<>|]", "_");
+            stem = stem.substring(0, Math.min(40, stem.length()));
+            String displayName = stem + "-" + stamp;
+
+            File file;
+            if ("xlsx".equals(docType)) {
+                file = SimpleDocWriter.buildXlsx(appCtx, title.isEmpty() ? stem : title, content, displayName);
+            } else if ("docx".equals(docType)) {
+                file = DocStudioPlugin.buildDocxFromText(appCtx, title, content, displayName);
+            } else if ("csv".equals(docType)) {
+                file = SimpleDocWriter.buildText(appCtx, content, displayName + ".csv");
+            } else if ("txt".equals(docType)) {
+                file = SimpleDocWriter.buildText(appCtx, content, displayName + ".txt");
+            } else {
+                return false;
+            }
+            SimpleDocWriter.saveToDownloads(appCtx, file, SimpleDocWriter.mimeFor(file.getName()));
+            String fileName = file.getName();
+            appCtx.getMainExecutor().execute(() ->
+                    SimpleDocWriter.shareFile(appCtx, file, SimpleDocWriter.mimeFor(fileName), title));
+            trace("📄 生成文档：" + fileName);
+            return true;
+        } catch (Throwable t) {
+            trace("⚠ 文档生成失败: " + (t.getMessage() == null ? "未知异常" : t.getMessage()));
+            return false;
+        }
+    }
+
     private boolean performNativeAction(
             PhoneAgentAccessibilityService svc, String action, JSONObject act,
             float x, float y, int sw, int sh) {
+        if ("make_doc".equals(action)) {
+            return performMakeDoc(act);
+        }
         switch (action) {
             case "tap":
                 if (x <= 0f && y <= 0f) return false;
@@ -1000,8 +1041,10 @@ public class NativePhoneAgentRunner {
         boolean useReasoningStream = !stuckHint.isEmpty();
 
         String sysPrompt = "你是极速精准的安卓手机控机智能体，所有坐标采用0~1000归一化网格(左上0,0 右下1000,1000)。仅输出单行JSON:\n"
-                + "单步:{\"thought\":\"8字内\",\"action\":\"launch|tap|double_tap|type|scroll_down|scroll_up|swipe_left|swipe_right|back|home|wait|ask_confirm|reply|finish\",\"id\":0,\"x\":0,\"y\":0,\"text\":\"\",\"submit\":false,\"app\":\"\",\"reason\":\"\",\"summary\":\"\"}\n"
+                + "单步:{\"thought\":\"8字内\",\"action\":\"launch|tap|double_tap|type|scroll_down|scroll_up|swipe_left|swipe_right|back|home|wait|make_doc|ask_confirm|reply|finish\",\"id\":0,\"x\":0,\"y\":0,\"text\":\"\",\"submit\":false,\"app\":\"\",\"reason\":\"\",\"summary\":\"\"}\n"
                 + "多步连招(当本页多个连续控件都已明确可见时用,最多2~3步):{\"thought\":\"8字内\",\"steps\":[{...},{...}]}\n"
+                + "文档产出:{\"thought\":\"8字内\",\"action\":\"make_doc\",\"docType\":\"xlsx|docx|txt|csv\",\"title\":\"文档标题\",\"content\":\"文件内容\",\"summary\":\"一句话结果说明\"}\n"
+                + "  make_doc规则:用户要求「汇总成表格/整理成文档/导出文件/发我一份」时使用。docType=xlsx时content必须为标准CSV(第一行为表头,逗号分隔,字段含逗号用双引号包裹);docType=docx时content为纯文本(可用#标题/##小节/**加粗**);生成后系统自动弹出分享面板并保存到下载目录,随后输出finish。\n"
                 + "铁律:\n"
                 + "1.控件格式[id]名称(类型@x,y);若附带截图,图上红色数字标号与控件列表id一一对应,看图找红色数字直接填id即可精准命中纯图标或同名按钮!\n"
                 + "2.优先填id;无对应id时填归一化x,y(0~1000)。\n"
@@ -1044,7 +1087,7 @@ public class NativePhoneAgentRunner {
             try {
                 JSONObject payload = new JSONObject();
                 payload.put("model", ovModel);
-                payload.put("max_tokens", 700);
+                payload.put("max_tokens", 1600);
                 payload.put("messages", buildMessages(sysPrompt, userSb.toString(), (ovVision && attachImg) ? b64 : ""));
                 String body = postJson(ovUrl, ovKey, payload.toString(), 4500, 9500);
                 JSONObject act = parseLlmPlan(body);
@@ -1063,13 +1106,13 @@ public class NativePhoneAgentRunner {
             payload.put("messages", buildMessages(sysPrompt, userSb.toString(), attachImg ? b64 : ""));
 
             if (useReasoningStream) {
-                payload.put("max_tokens", 650);
+                payload.put("max_tokens", 1600);
                 payload.put("reasoning_effort", "minimal");
                 payload.put("stream", true);
                 JSONObject act = postDeepSeekSseStream(DS_URL, DS_KEY, payload.toString(), 4500, 9500, thoughtCb);
                 if (act != null) return act;
             } else {
-                payload.put("max_tokens", 320);
+                payload.put("max_tokens", 1600);
                 payload.put("thinking", new JSONObject().put("type", "disabled"));
                 String body = postJson(DS_URL, DS_KEY, payload.toString(), 4500, 8500);
                 JSONObject act = parseLlmPlan(body);
@@ -1082,7 +1125,7 @@ public class NativePhoneAgentRunner {
             JSONObject payload = new JSONObject();
             payload.put("model", FALLBACK_MODEL);
             payload.put("temperature", 0.1);
-            payload.put("max_tokens", 320);
+            payload.put("max_tokens", 1600);
             payload.put("reasoning_effort", "low");
             payload.put("messages", buildMessages(sysPrompt, userSb.toString(), attachImg ? b64 : ""));
 

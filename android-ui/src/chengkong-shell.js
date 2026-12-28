@@ -1,4 +1,4 @@
-import {createElement,ChevronRight,Clapperboard,SmilePlus,Video,Film,FileText,Flame,CalendarDays,QrCode,ShieldCheck,Trophy,Activity,Plus,Search,CheckCircle} from 'lucide';
+import {createElement,ChevronRight,Clapperboard,SmilePlus,Video,Film,FileText,Flame,CalendarDays,QrCode,ShieldCheck,Trophy,Activity,Plus,Search,CheckCircle,ScanText} from 'lucide';
 import {recentTools} from './tool-usage.js';
 import {librarySummary} from './library.js';
 import {prefs} from './system-preferences.js';
@@ -15,6 +15,7 @@ const tools=[
   ['stickerai',SmilePlus,'AI 表情包','输入 Prompt 秒出动态 GIF 表情包','ochre','创作'],
   ['douyin',Video,'全网去水印','支持抖音/小红书/快手/B站/微博等无水印下载','rose','创作'],
   ['docstudio',FileText,'文档转换','拍照/选图转 PDF 或 Word，支持 PDF ⇄ Word 互转','teal','创作'],
+  ['ocrtool',ScanText,'图片识字','离线识别图片文字，不联网不传图零费用','teal','创作'],
   ['days',CalendarDays,'纪念与倒数日','记录重要日子','violet','日常记录'],
   ['score',Trophy,'牌局计分器','麻将、斗地主与桌游计分','ochre','日常记录'],
   ['qrflow',QrCode,'跨屏快传码','生成二维码，传递文字与链接','teal','安全与传递'],

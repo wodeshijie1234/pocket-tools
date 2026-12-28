@@ -137,10 +137,9 @@
   .chat-empty > svg {display:none}
 }
 
-/* 手机操作模式切换按钮 */
-.chat-phone-btn {display:flex;align-items:center;gap:4px;flex:none;min-height:36px;padding:0 10px;border-radius:12px;font-size:0.8rem;font-weight:550;color:var(--blue);background:var(--blue-soft);border:none;cursor:pointer}
-.chat-phone-btn span {font-size:0.8rem}
-.chat-phone-btn.active {color:#fff;background:var(--blue)}
+/* 手机操作模式切换按钮（仅图标，无大底） */
+.chat-phone-btn {flex:none;min-width:36px;min-height:36px;padding:0 4px;border:none;background:transparent;font-size:1.15rem;line-height:1;cursor:pointer;border-radius:10px;opacity:.75}
+.chat-phone-btn.active {background:var(--blue-soft);opacity:1}
 @media(max-height:540px) {
-  #tool-content .chat-phone-btn {min-height:30px;height:30px;padding:0 7px}
+  #tool-content .chat-phone-btn {min-width:30px;height:30px;min-height:30px;padding:0 3px}
 }

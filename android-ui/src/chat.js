@@ -427,7 +427,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             ${!st.activeModel?'<option disabled selected value="">未选择模型</option>':''}
             ${models.map(m=>`<option value="${esc(m)}" ${m===st.activeModel?'selected':''}>${esc(m)}</option>`).join('')}
           </select>
-          <button type="button" id="chat-phone-btn" class="chat-phone-btn ${phoneMode?'active':''}" aria-pressed="${phoneMode}" title="手机操作模式：消息直接交给手机助手执行，不发大模型">📱<span>手机</span></button>
+          <button type="button" id="chat-phone-btn" class="chat-phone-btn ${phoneMode?'active':''}" aria-pressed="${phoneMode}" aria-label="手机操作模式" title="手机操作模式：消息直接交给手机助手执行，不发大模型">📱</button>
           <button type="button" id="chat-model-btn" class="choice-trigger chat-model-trigger" data-picker="relay-quick-model" aria-haspopup="dialog" aria-controls="chat-model-dialog" aria-label="选择对话模型，${esc(st.activeModel || '未选择模型')}" title="${esc(st.activeModel || '选择对话模型')}"><span>${esc(st.activeModel || '选择模型')}</span>${icon(ChevronDown)}</button>
           <select id="chat-effort" aria-label="思考强度" ${st.activeModel?'':'disabled'}
             data-help="仅对当前站点的这个模型生效。支持的档位由接口决定，强度越高可能越慢、费用越高。">
