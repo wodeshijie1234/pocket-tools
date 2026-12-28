@@ -78,52 +78,6 @@ public class VoiceAgentForegroundService extends Service {
         post(ctx, "口袋妖怪 · 手机助手等待确认", prompt == null || prompt.isEmpty() ? "敏感操作需要确认" : prompt, true);
     }
 
-    public static final int RESULT_NOTIF_ID = 2402;
-    public static final String RESULT_CHANNEL_ID = "pocket_agent_result_v1";
-
-    /**
-     * 真后台「静默执行不打扰」：任务结束后只留一条可点击查看的结果通知（非常驻，点击进 App 对话页）。
-     * 不依赖前台服务是否仍在运行，直接发通知。
-     */
-    public static void notifyResult(Context ctx, String title, String text) {
-        if (ctx == null) return;
-        try {
-            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) return;
-            ensureResultChannel(nm);
-            Intent launch = new Intent(ctx, MainActivity.class);
-            launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
-            launch.putExtra("pocket_navigate", "chat");
-            PendingIntent pi = PendingIntent.getActivity(ctx, 1002, launch,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            String msg = text == null || text.trim().isEmpty() ? "已完成" : text.trim();
-            Notification n = new NotificationCompat.Builder(ctx, RESULT_CHANNEL_ID)
-                    .setSmallIcon(R.mipmap.ic_launcher)
-                    .setContentTitle(title == null || title.isEmpty() ? "手机助手" : title)
-                    .setContentText(msg)
-                    .setStyle(new NotificationCompat.BigTextStyle().bigText(msg))
-                    .setAutoCancel(true)
-                    .setOngoing(false)
-                    .setOnlyAlertOnce(true)
-                    .setSilent(true)
-                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                    .setContentIntent(pi)
-                    .build();
-            nm.notify(RESULT_NOTIF_ID, n);
-        } catch (Throwable ignored) {}
-    }
-
-    private static void ensureResultChannel(NotificationManager nm) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(RESULT_CHANNEL_ID) == null) {
-            NotificationChannel ch = new NotificationChannel(
-                    RESULT_CHANNEL_ID, "手机助手任务结果", NotificationManager.IMPORTANCE_DEFAULT);
-            ch.setDescription("后台任务完成后的结果通知，点击查看");
-            ch.setSound(null, null);
-            ch.enableVibration(false);
-            nm.createNotificationChannel(ch);
-        }
-    }
-
     private static void post(Context ctx, String title, String text, boolean confirm) {
         if (ctx == null || !running) return;
         VoiceAgentForegroundService self = runningInstance;
