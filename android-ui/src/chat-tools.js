@@ -1,6 +1,6 @@
 import { registerPlugin } from '@capacitor/core';
 import { downloadAuthedImageDataUrl, probeHttp } from './net-bridge.js';
-import { parseAggregateLink } from './aggregate-parser.js';
+import { PLATFORM_LABELS, parseAggregateLink } from './aggregate-parser.js';
 import { searchCinema } from './cinema-api.js';
 import { ZIMAGE_DEFAULT_KEY, ZIMAGE_DEFAULT_URL } from './sticker-engine.js';
 
@@ -383,27 +383,51 @@ async function runParseWatermarkFree(inputUrl) {
   if (!parsed?.ok) {
     return { ok: false, summary: parsed?.error || '解析失败', result: { error: parsed?.error || '无法解析该链接' } };
   }
-  const bestVideo = parsed.videoUrl || parsed.videos?.[0]?.url || '';
-  const images = Array.isArray(parsed.images) ? parsed.images.slice(0, 9) : [];
+  const site = parsed.site || 'unknown';
+  const platformLabel = PLATFORM_LABELS[site] || parsed.platformLabel || site || '媒体';
+  const medias = Array.isArray(parsed.medias) ? parsed.medias : [];
+  const videos = medias.filter(m => (m.type === 'video' || m.media_type === 'video') && m.url);
+  const images = medias.filter(m => (m.type === 'image' || m.media_type === 'image') && m.url);
+  const audios = medias.filter(m => (m.type === 'audio' || m.media_type === 'audio') && m.url);
+
+  let bestVideo = parsed.videoUrl || '';
+  if (!bestVideo && videos.length) {
+    const v = videos[0];
+    const variants = Array.isArray(v.variants) ? v.variants : [];
+    const defIdx = Math.max(0, variants.findIndex(x => x.is_default));
+    bestVideo = variants[defIdx]?.url || v.url || '';
+  }
+  const imageUrls = images.map(im => im.url).filter(Boolean).slice(0, 9);
+  const bestAudio = audios[0]?.url || '';
+  const cover = parsed.cover || videos[0]?.preview || images[0]?.preview || imageUrls[0] || '';
+  const author = parsed.author_name || parsed.author || '';
+  const title = parsed.title || `${platformLabel}作品`;
+
+  if (!bestVideo && !imageUrls.length && !bestAudio) {
+    return { ok: false, summary: '未提取到可下载的无水印直链', result: { platform: platformLabel, title, author, error: '未提取到可下载的视频、图片或音频直链' } };
+  }
+  const mediaKind = bestVideo ? '无水印视频' : (imageUrls.length ? `无水印图集(${imageUrls.length}张)` : '音频');
   return {
     ok: true,
-    summary: `已解析 ${parsed.platformLabel || parsed.platform || '媒体'}：${(parsed.title || '无标题').slice(0, 20)}`,
+    summary: `已解析 ${platformLabel}${mediaKind}：${title.slice(0, 18)}`,
     result: {
-      platform: parsed.platformLabel || parsed.platform || '',
-      title: parsed.title || '',
-      author: parsed.author || '',
+      platform: platformLabel,
+      title,
+      author,
+      mediaType: bestVideo ? 'video' : (imageUrls.length ? 'images' : 'audio'),
       videoUrl: bestVideo,
-      imageCount: images.length,
-      images: images.slice(0, 4),
-      cover: parsed.cover || ''
+      audioUrl: bestAudio,
+      imageCount: imageUrls.length,
+      images: imageUrls.slice(0, 6),
+      cover
     },
     card: {
       kind: 'media',
-      title: parsed.title || '无水印解析结果',
-      subtitle: [parsed.platformLabel || parsed.platform, parsed.author].filter(Boolean).join(' · '),
-      cover: parsed.cover || images[0] || '',
-      videoUrl: bestVideo,
-      imageCount: images.length
+      title,
+      subtitle: [platformLabel, author, mediaKind].filter(Boolean).join(' · '),
+      cover,
+      videoUrl: bestVideo || bestAudio || imageUrls[0] || '',
+      imageCount: imageUrls.length
     }
   };
 }
@@ -411,9 +435,10 @@ async function runParseWatermarkFree(inputUrl) {
 async function runSearchCinema(keyword) {
   const kw = String(keyword || '').trim();
   if (!kw) return { ok: false, summary: '搜索词为空', result: { error: 'keyword is required' } };
-  const list = await searchCinema(kw, 1, 10);
-  if (!Array.isArray(list) || !list.length) {
-    return { ok: true, summary: `未找到「${kw}」相关片源`, result: { keyword: kw, items: [] } };
+  const res = await searchCinema(kw, 1, 10);
+  const list = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
+  if (!list.length) {
+    return { ok: true, summary: `未找到「${kw}」相关片源`, result: { keyword: kw, total: 0, items: [] } };
   }
   const top = list.slice(0, 6).map(v => ({
     vod_id: v.vod_id,
@@ -426,8 +451,8 @@ async function runSearchCinema(keyword) {
   }));
   return {
     ok: true,
-    summary: `口袋影院找到 ${list.length} 部相关影片`,
-    result: { keyword: kw, total: list.length, items: top },
+    summary: `口袋影院找到 ${res?.total || list.length} 部相关影片`,
+    result: { keyword: kw, total: res?.total || list.length, items: top },
     card: {
       kind: 'cinema',
       keyword: kw,
@@ -449,13 +474,14 @@ async function runGenerateImage(prompt, size = '1024x1024') {
   if (!apiKey) {
     return { ok: false, summary: '未配置生图密钥', result: { error: '请在「AI 表情包」设置中配置绘图密钥' } };
   }
-  const endpoint = baseUrl.replace(/\/+$/, '') + '/v1/images/generations';
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const endpoint = cleanBase + '/v1/images/generations';
   const res = await probeHttp({
     url: endpoint,
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ prompt: p, size: size || '1024x1024', n: 1 }),
-    timeoutMs: 120000
+    body: JSON.stringify({ prompt: p, resolution: size || '1024x1024' }),
+    timeoutMs: 180000
   });
   if (!res?.ok) {
     return { ok: false, summary: `生图失败 (HTTP ${res?.status || 0})`, result: { error: res?.error || `HTTP ${res?.status}` } };
@@ -464,18 +490,19 @@ async function runGenerateImage(prompt, size = '1024x1024') {
     const data = JSON.parse(res.body || '{}');
     const item = data?.data?.[0] || data?.images?.[0] || {};
     let dataUrl = '';
+    const rawImgUrl = item.url || item.url_png || '';
     if (item.b64_json) {
       dataUrl = `data:image/png;base64,${item.b64_json}`;
-    } else if (item.url) {
-      const imgUrl = /^https?:\/\//i.test(item.url) ? item.url : (baseUrl.replace(/\/+$/, '') + (item.url.startsWith('/') ? '' : '/') + item.url);
-      const dl = await downloadAuthedImageDataUrl({ url: imgUrl, headers: { Authorization: `Bearer ${apiKey}` }, timeoutMs: 60000 });
+    } else if (rawImgUrl) {
+      const imgUrl = /^https?:\/\//i.test(rawImgUrl) ? rawImgUrl : (cleanBase + (rawImgUrl.startsWith('/') ? '' : '/') + rawImgUrl);
+      const dl = await downloadAuthedImageDataUrl({ url: imgUrl, headers: { Authorization: `Bearer ${apiKey}` }, timeoutMs: 90000 });
       if (dl?.ok && dl.dataUrl) dataUrl = dl.dataUrl;
     }
     if (!dataUrl) return { ok: false, summary: '未获取到生成图片', result: { error: '生图接口未返回有效图片数据' } };
     return {
       ok: true,
       summary: '图片已生成',
-      result: { ok: true, prompt: p, size: size || '1024x1024', note: '图片已直接渲染在对话卡片中展示给用户' },
+      result: { ok: true, prompt: p, resolution: size || '1024x1024', note: '图片已直接渲染在对话卡片中展示给用户' },
       card: { kind: 'image', prompt: p, dataUrl }
     };
   } catch {
