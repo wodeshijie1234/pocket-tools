@@ -118,6 +118,12 @@ public class NativePhoneAgentRunner {
     }
     private volatile GoalResultListener goalResultListener = null;
     private volatile boolean oneShot = false;
+    // quiet=true: floating pill hidden, progress mirrored into the status-bar chip.
+    // Toggled live: chat one-shot starts quiet; the pill's 隐藏 button and the
+    // notification's 显示操作 action switch it back and forth at any time.
+    private volatile boolean quietMode = false;
+    private volatile String lastQuietCaption = "";
+    private volatile String lastQuietState = "listening";
     private volatile String ovUrl = "";
     private volatile String ovKey = "";
     private volatile String ovModel = "";
@@ -141,9 +147,30 @@ public class NativePhoneAgentRunner {
         this.goalResultListener = l;
     }
 
+    /** Switch between floating-pill (foreground) and status-chip (background) rendering, live. */
+    public void setQuietMode(boolean q) {
+        if (quietMode == q) return;
+        quietMode = q;
+        PhoneAgentAccessibilityService.quietOverlay = q;
+        PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+        if (q) {
+            if (svc != null) svc.hideOverlay();
+            if (svc != null && sessionActive.get()) svc.showMiniDot(lastQuietState);
+        } else {
+            if (svc != null) svc.hideMiniDot();
+            if (sessionActive.get()) {
+                String cap = lastQuietCaption == null || lastQuietCaption.isEmpty() ? "持续聆听中…" : lastQuietCaption;
+                String st = lastQuietState == null ? "listening" : lastQuietState;
+                showOverlay(cap, "", st);
+            }
+        }
+    }
+
     /** Run a single goal from the chat entry: no continuous mic listening, auto session teardown, fires goalResult. */
     public void runGoalOneShot(String rawGoal) {
         oneShot = true;
+        quietMode = true;
+        PhoneAgentAccessibilityService.quietOverlay = true;
         runGoalInternal(rawGoal, null);
     }
 
@@ -156,6 +183,9 @@ public class NativePhoneAgentRunner {
         }
         if (oneShot) {
             oneShot = false;
+            VoiceAgentForegroundService.updateStatus(appCtx,
+                    (ok ? "✓ 已完成：" : "⚠ ") + (summary == null || summary.trim().isEmpty() ? "已完成" : summary.trim()));
+            if (quietMode) sleepQuiet(2500); // leave the result visible on the chip briefly
             stopSession("one_shot_done");
         }
     }
@@ -222,6 +252,8 @@ public class NativePhoneAgentRunner {
     }
 
     public void startSession() {
+        quietMode = false; // voice sessions always start in foreground pill mode
+        PhoneAgentAccessibilityService.quietOverlay = false;
         boolean alreadyActive = sessionActive.getAndSet(true);
         PhoneAgentAccessibilityService.setSessionActive(true);
         if (!VoiceAgentForegroundService.isRunning()) {
@@ -265,7 +297,10 @@ public class NativePhoneAgentRunner {
         PhoneAgentAccessibilityService.setSessionActive(false);
         VoiceAgentForegroundService.stop(appCtx);
         PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
-        if (svc != null) svc.hideOverlay();
+        if (svc != null) {
+            svc.hideOverlay();
+            svc.hideMiniDot();
+        }
         if (wasActive && !"user_close".equals(reason)) {
             listener.onSessionEnded(reason == null ? "" : reason);
         }
@@ -999,6 +1034,11 @@ public class NativePhoneAgentRunner {
         userSb.append(tree.isEmpty() ? "(无障碍树为空，请按截图红色标号或0~1000坐标操作)" : tree);
         userSb.append("\n\n输出单行 JSON：");
 
+        // No planner available at all (no chat override, no built-in keys): fail fast with clear guidance.
+        if (ovUrl.isEmpty() && DS_KEY.isEmpty() && FALLBACK_KEY.isEmpty()) {
+            throw new RuntimeException("手机助手还没有可用的大模型：请在「流式对话」右上角⚙配置接口和模型后再试（打开App等简单指令不受影响）");
+        }
+
         // 0. Chat station planner override (流式对话站点配置优先，失败自动落回内置引擎)
         if (!ovUrl.isEmpty() && !ovKey.isEmpty() && !ovModel.isEmpty()) {
             try {
@@ -1050,7 +1090,10 @@ public class NativePhoneAgentRunner {
             JSONObject act = parseLlmPlan(body);
             if (act != null) return act;
         } catch (Throwable t) {
-            throw new RuntimeException("思考超时，请再说一次");
+            boolean hasAnyKey = !ovKey.isEmpty() || !DS_KEY.isEmpty() || !FALLBACK_KEY.isEmpty();
+            throw new RuntimeException(hasAnyKey
+                    ? "思考超时，请再说一次"
+                    : "手机助手还没有可用的大模型：请在「流式对话」右上角⚙配置接口和模型后再试（打开App等简单指令不受影响）");
         }
         return null;
     }
@@ -1510,11 +1553,20 @@ public class NativePhoneAgentRunner {
     }
 
     private void showOverlay(String text, String thought, String mode) {
+        if (quietMode) return; // background mode: pill hidden, status chip carries the progress
         PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
         if (svc != null) svc.showOverlay(text, thought, mode);
     }
 
     private void notifyStatus(String caption, String state) {
+        if (quietMode) {
+            lastQuietCaption = caption;
+            lastQuietState = state;
+            PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+            if (svc != null) svc.showMiniDot(state); // keep the dot color in sync
+            if ("confirm".equals(state)) VoiceAgentForegroundService.showConfirm(appCtx, caption);
+            else VoiceAgentForegroundService.updateStatus(appCtx, caption);
+        }
         listener.onStatus(caption, state);
     }
 

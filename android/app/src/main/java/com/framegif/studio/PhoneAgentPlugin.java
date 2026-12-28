@@ -67,11 +67,24 @@ public class PhoneAgentPlugin extends Plugin {
     private Thread audioThread;
     private NativePhoneAgentRunner nativeRunner;
 
+    // Static bridges for the status-bar chip: notification action buttons and the
+    // pill's hide button reach the runner without going through the WebView bridge.
+    private static volatile NativePhoneAgentRunner sRunner = null;
+
+    public static void dispatchNotificationConfirm(boolean allowed) {
+        NativePhoneAgentRunner r = sRunner;
+        if (r != null) r.resolveConfirm(allowed);
+    }
+
+    public static void dispatchQuiet(boolean quiet) {
+        NativePhoneAgentRunner r = sRunner;
+        if (r != null) r.setQuietMode(quiet);
+    }
+
     @Override
     public void load() {
         super.load();
-        nativeRunner = new NativePhoneAgentRunner(getContext(), new NativePhoneAgentRunner.Listener() {
-            @Override
+        nativeRunner = new NativePhoneAgentRunner(getContext(), new NativePhoneAgentRunner.Listener() {            @Override
             public void onStatus(String caption, String state) {
                 JSObject evt = new JSObject();
                 evt.put("caption", caption);
@@ -130,6 +143,8 @@ public class PhoneAgentPlugin extends Plugin {
                 notifyListeners("agentStoppedByUser", evt);
             }
         });
+        sRunner = nativeRunner;
+        PhoneAgentAccessibilityService.setOnQuietCallback(quiet -> dispatchQuiet(quiet));
         PhoneAgentAccessibilityService.setOnStopCallback(() -> {
             IO.execute(() -> {
                 stopAudioCaptureInternal(true);

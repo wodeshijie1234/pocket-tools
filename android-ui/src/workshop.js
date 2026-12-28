@@ -151,6 +151,13 @@ export function initWorkshop(showToast) {
     const tile={dataset:{tool:name,monitor:name==='monitor'?(sub || 'all'):''},querySelector:()=>({textContent:pageTitles[name]})};
     open(tile,trigger || document.querySelector('[data-pocket=home]'),sub);
   }
+  // 通知栏小条点击 → 深链到手机助手的操作界面（聊天页）。MainActivity 原生层调用。
+  window.__pocketNavigate = page => {
+    try {
+      if (page === 'chat') { openRoute('relay', null, 'chat'); return true; }
+      return false;
+    } catch { return false; }
+  };
 
   function open(tile, trigger = tile, routeSub = '') {
     opener = trigger;

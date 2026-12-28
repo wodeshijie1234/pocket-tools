@@ -447,6 +447,93 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         onConfirmCallback = cb;
     }
 
+    /** Callback interface for the pill's hide button (switch to background chip mode). */
+    public interface QuietCallback {
+        void onQuiet(boolean quiet);
+    }
+    private static volatile QuietCallback onQuietCallback = null;
+
+    public static void setOnQuietCallback(QuietCallback cb) {
+        onQuietCallback = cb;
+    }
+
+    // Background (quiet) mode master switch, enforced at this service layer so that
+    // EVERY overlay call site (runner, plugin audio loops, JS bridge) is funneled
+    // through one gate — nobody can silently resurrect the pill while hidden.
+    public static volatile boolean quietOverlay = false;
+
+    private View miniDotView = null;
+
+    /** Tiny floating dot shown while the pill is hidden (background mode).
+     *  Immune to DND/notification rules because it rides the accessibility overlay.
+     *  Tap -> restore the full pill. Color reflects current agent state. */
+    public void showMiniDot(final String state) {
+        mainHandler.post(() -> {
+            try {
+                if (!sessionActive) return;
+                if (wm == null) wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                if (wm == null) return;
+                if (miniDotView != null && !miniDotView.isAttachedToWindow()) {
+                    try { wm.removeViewImmediate(miniDotView); } catch (Throwable ignored) {}
+                    miniDotView = null;
+                }
+                if (miniDotView == null) {
+                    View dot = new View(this);
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setShape(GradientDrawable.OVAL);
+                    bg.setColor(miniDotColor(state));
+                    bg.setStroke(dp(1), 0x8838BDF8);
+                    dot.setBackground(bg);
+                    dot.setAlpha(0.82f);
+                    dot.setClickable(true);
+                    dot.setOnClickListener(v -> {
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        QuietCallback cb = onQuietCallback;
+                        if (cb != null) cb.onQuiet(false);
+                    });
+                    WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                            dp(24), dp(24),
+                            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                    | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                            PixelFormat.TRANSLUCENT);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                    }
+                    lp.gravity = Gravity.TOP | Gravity.END;
+                    lp.x = dp(12);
+                    lp.y = getStatusBarHeight() + dp(6);
+                    wm.addView(dot, lp);
+                    miniDotView = dot;
+                } else {
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setShape(GradientDrawable.OVAL);
+                    bg.setColor(miniDotColor(state));
+                    bg.setStroke(dp(1), 0x8838BDF8);
+                    miniDotView.setBackground(bg);
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private static int miniDotColor(String state) {
+        if ("confirm".equals(state)) return 0xFFF59E0B;
+        if ("running".equals(state)) return 0xFF38BDF8;
+        if ("speaking".equals(state)) return 0xFF10B981;
+        return 0xFF22D3EE; // listening
+    }
+
+    public void hideMiniDot() {
+        mainHandler.post(() -> {
+            View dot = miniDotView;
+            miniDotView = null;
+            if (dot != null && wm != null) {
+                try { wm.removeViewImmediate(dot); } catch (Throwable ignored) {}
+            }
+        });
+    }
+
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
@@ -542,6 +629,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
 
     public void showOverlay(final String text, final String thought, final String mode) {
         if (!sessionActive) return;
+        if (quietOverlay) return; // background mode: progress lives on the status-bar chip
         agentBusy = true;
         final String safeMode = mode == null ? "running" : mode.toLowerCase(Locale.ROOT);
         mainHandler.post(() -> {
@@ -711,8 +799,30 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     });
                     pill.addView(stopBtn, stopLp);
 
+                    // 隐藏操作 pill -> status-bar chip: keeps the agent running in the background,
+                    // tap the chip's 显示操作 action to bring the pill back at any time.
+                    TextView hideBtn = new TextView(this);
+                    hideBtn.setText("隐藏");
+                    hideBtn.setSingleLine(true);
+                    hideBtn.setTextColor(0xFFCBD5E1);
+                    hideBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+                    hideBtn.setPadding(dp(8), dp(5), dp(8), dp(5));
+                    GradientDrawable hideBg = new GradientDrawable();
+                    hideBg.setColor(0xFF334155);
+                    hideBg.setCornerRadius(dp(999));
+                    hideBtn.setBackground(hideBg);
+                    LinearLayout.LayoutParams hideLp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    hideLp.setMarginStart(dp(5));
+                    hideBtn.setOnClickListener(v -> {
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        QuietCallback cb = onQuietCallback;
+                        if (cb != null) cb.onQuiet(true);
+                    });
+                    pill.addView(hideBtn, hideLp);
+
                     int[] initSz = getRealScreenSize();
-                    int pillWidth = Math.min(dp(348), Math.max(dp(260), initSz[0] - dp(24)));
+                    int pillWidth = Math.min(dp(392), Math.max(dp(280), initSz[0] - dp(24)));
                     WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                             pillWidth,
                             WindowManager.LayoutParams.WRAP_CONTENT,
