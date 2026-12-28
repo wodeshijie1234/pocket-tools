@@ -62,16 +62,23 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     return new Promise(resolve => {
       let settled = false;
       let timer = null;
+      let listenerHandle = null;
       const done = (ok, summary) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        listener?.remove?.();
+        if (listenerHandle) {
+          listenerHandle.remove?.().catch?.(() => {});
+          listenerHandle = null;
+        }
         resolve({ ok, summary });
       };
-      const listener = PhoneAgent.addListener('goalResult', evt => {
+      Promise.resolve(PhoneAgent.addListener('goalResult', evt => {
         done(!!evt.ok, `${String(evt.summary||'已完成')}`);
-      });
+      })).then(handle => {
+        if (settled) handle?.remove?.().catch?.(() => {});
+        else listenerHandle = handle;
+      }).catch(() => {});
       timer = setTimeout(() => done(false, '手机助手没有返回结果（可能超时或无障碍服务被系统关闭）。'), 150000);
       const useStation = st.baseUrl && st.apiKey && st.activeModel;
       const goalPayload = {
