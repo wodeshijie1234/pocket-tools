@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.9.1';
+export const APP_VERSION = '5.9.2';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.9.2',
+    date: '2026-12-28',
+    title: '模型上下文窗口选择（32K–1M）+ 会话列表 5 条折叠 + 定时时间精准解析',
+    items: ['对话新增按模型记忆的上下文 Token 窗口选择（32K/64K/128K/256K/512K/1M/不限）并按预算自动裁剪历史；左侧边栏对话与语音默认展示 5 条其余折叠进「更多」；修复首页仍显示已删定时任务以及对话创建定时任务的时间解析不准问题。']
+  },
   {
     version: '5.9.1',
     date: '2026-12-28',

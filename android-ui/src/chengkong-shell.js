@@ -55,7 +55,7 @@ export function createChengkongShell({navigate,showToast,getSummaries,getLifeSum
       const hasNative=Array.isArray(window.Capacitor?.PluginHeaders) && window.Capacitor.PluginHeaders.some(p=>p.name==='ScheduledTask');
       if(hasNative){
         const r=await ScheduledTask.list();
-        if(Array.isArray(r?.tasks)) list=r.tasks;
+        if(Array.isArray(r?.tasks)) list=r.tasks.filter(t=>t && t.status!=='cancelled');
       }
     } catch { /* fallback empty */ }
     if(cntEl) cntEl.textContent=list.length ? `全部 ${list.length} 个` : '新建';

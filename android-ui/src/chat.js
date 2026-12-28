@@ -53,6 +53,20 @@ function selectedEffort(st) {
   return effortChoices.some(([key])=>key===value) ? value : 'low';
 }
 
+const contextChoices = [
+  ['32768', '32K', '轻量上下文，省 Token / 防超限', '32K'],
+  ['65536', '64K', '常规长对话与文档分析', '64K'],
+  ['131072', '128K（默认）', '主流大模型标准上下文', '128K'],
+  ['262144', '256K', '超长代码库 / 多文档上下文', '256K'],
+  ['524288', '512K', '极长对话与大文件处理', '512K'],
+  ['1048576', '1M', '百万级超长上下文窗口', '1M'],
+  ['-1', '不限制', '携带当前会话全部历史消息', '不限']
+];
+function selectedContext(st) {
+  const value=String(st.contextWindows?.[st.activeModel] ?? st.contextTurns ?? '131072');
+  return contextChoices.some(([key])=>key===value) ? value : '131072';
+}
+
 const isAndroid=()=>Boolean(window.androidBridge || window.Capacitor?.getPlatform?.()==='android');
 const icon = glyph => createElement(glyph, {'aria-hidden':'true','stroke-width':1.8}).outerHTML;
 
@@ -406,6 +420,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     let schedOpen=false;
     let chatOpen=true;
     let voiceOpen=true;
+    let chatExpanded=false;
+    let voiceExpanded=false;
+    const DEFAULT_LIMIT=5;
     const selectedIds=new Set();
     dialog.innerHTML=`
       <header class="thread-head">
@@ -486,8 +503,16 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       batchDelBtn.innerHTML=`${icon(Trash2)}删除所选${selectedIds.size?` (${selectedIds.size})`:''}`;
     };
 
-    const renderGroup=(container, items, emptyText)=>{
-      container.innerHTML=items.map(t=>{
+    const renderGroup=(container, items, emptyText, groupKey, expanded)=>{
+      const searching=Boolean(search.value.trim());
+      const capped=!searching && !expanded && items.length>DEFAULT_LIMIT;
+      const shown=capped ? items.slice(0, DEFAULT_LIMIT) : items;
+      const moreHtml=capped
+        ? `<button type="button" class="codex-more-btn" data-more-group="${groupKey}">更多（还有 ${items.length - DEFAULT_LIMIT} 条）</button>`
+        : (!searching && expanded && items.length>DEFAULT_LIMIT
+          ? `<button type="button" class="codex-more-btn" data-less-group="${groupKey}">收起</button>`
+          : '');
+      container.innerHTML=(shown.map(t=>{
         const checked=selectedIds.has(t.id);
         return `
         <div class="thread-row ${!selectMode && t===current(st)?'selected':''} ${selectMode && checked?'is-checked':''}">
@@ -501,9 +526,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             <button type="button" data-delete aria-label="删除会话">${icon(Trash2)}</button>
           `}
         </div>`;
-      }).join('') || `<p class="codex-empty">${emptyText}</p>`;
+      }).join('') + moreHtml) || `<p class="codex-empty">${emptyText}</p>`;
       container.querySelectorAll('.thread-row').forEach((row,i)=>{
-        const t=items[i];
+        const t=shown[i];
         if (selectMode) {
           row.onclick=()=>{
             if (selectedIds.has(t.id)) selectedIds.delete(t.id);
@@ -540,6 +565,18 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           };
         };
       });
+      const moreBtn=container.querySelector('[data-more-group]');
+      if (moreBtn) moreBtn.onclick=()=>{
+        if (groupKey==='chat') chatExpanded=true;
+        else voiceExpanded=true;
+        redraw();
+      };
+      const lessBtn=container.querySelector('[data-less-group]');
+      if (lessBtn) lessBtn.onclick=()=>{
+        if (groupKey==='chat') chatExpanded=false;
+        else voiceExpanded=false;
+        redraw();
+      };
     };
 
     const redraw=()=>{
@@ -550,8 +587,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       syncBatchBar(chatItems, voiceItems);
       chatList.hidden=!chatOpen;
       voiceList.hidden=!voiceOpen;
-      if (chatOpen) renderGroup(chatList, chatItems, '暂无对话记录');
-      if (voiceOpen) renderGroup(voiceList, voiceItems, '暂无语音话题');
+      if (chatOpen) renderGroup(chatList, chatItems, '暂无对话记录', 'chat', chatExpanded);
+      if (voiceOpen) renderGroup(voiceList, voiceItems, '暂无语音话题', 'voice', voiceExpanded);
     };
 
     for (const secBtn of dialog.querySelectorAll('[data-toggle-sec]')) {
@@ -821,6 +858,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const t=current(st);
     const ready=configured && st.activeModel;
     const effort=selectedEffort(st);
+    const ctxTurns=selectedContext(st);
     return `
       <div class="chat-top">
         <div class="thread-head">
@@ -887,6 +925,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           <select id="chat-effort" aria-label="思考强度" ${st.activeModel?'':'disabled'}
             data-help="仅对当前站点的这个模型生效。支持的档位由接口决定，强度越高可能越慢、费用越高。">
             ${effortChoices.map(([value,label,hint,short])=>`<option value="${value}" data-hint="${hint}" ${short?`data-short="${short}"`:''} ${value===effort?'selected':''}>${label}</option>`).join('')}
+          </select>
+          <select id="chat-context" aria-label="上下文" ${st.activeModel?'':'disabled'}
+            data-help="按当前模型支持的上下文窗口（如 128K / 256K / 1M）自动裁剪历史消息，防止超限报错。">
+            ${contextChoices.map(([value,label,hint,short])=>`<option value="${value}" data-hint="${hint}" ${short?`data-short="${short}"`:''} ${value===ctxTurns?'selected':''}>${label}</option>`).join('')}
           </select>
           <button type="submit" id="relay-send-btn" class="send-btn" aria-label="发送消息" title="发送" disabled>${icon(ArrowUp)}</button>
           <button type="button" id="relay-stop-btn" class="stop-btn" aria-label="停止生成" title="停止生成" hidden>${icon(Square)}</button>
@@ -1037,7 +1079,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           files.push(file);
         }
       }
-      const baseMessages=await buildMessages(t,user,files,st.systemPrompt,retryId ? position-1 : position);
+      const baseMessages=await buildMessages(t,user,files,st.systemPrompt,retryId ? position-1 : position,Number(selectedContext(st)));
       if (!active()) return;
       if (retryId) t.messages[position]=reply;
       else {
@@ -1332,6 +1374,13 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       if (!st.activeModel) return;
       st.efforts={...st.efforts,[st.activeModel]:value};
       if (value==='low') delete st.efforts[st.activeModel];
+      save();
+    };
+    $('#chat-context').onchange=event=>{
+      const value=event.target.value;
+      if (!st.activeModel) return;
+      st.contextWindows={...st.contextWindows,[st.activeModel]:value};
+      if (value==='131072') delete st.contextWindows[st.activeModel];
       save();
     };
     const modelDialog=$('#chat-model-dialog');

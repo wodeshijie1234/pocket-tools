@@ -131,13 +131,48 @@ function fileLabel(item) {
   return type+' · '+(item.size>=MB?(item.size/MB).toFixed(1)+' MB':Math.ceil(item.size/1024)+' KB');
 }
 
+function estimateTokens(text) {
+  const s = String(text || '');
+  if (!s) return 0;
+  let cjk = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) > 0x2e7f) cjk++;
+  }
+  const other = s.length - cjk;
+  return Math.ceil(cjk * 0.75 + other * 0.28) + 4;
+}
+
+function messageTokens(m) {
+  if (!m) return 0;
+  let n = estimateTokens(m.content || '');
+  if (Array.isArray(m.files)) {
+    for (const f of m.files) n += f?.isImage ? 800 : Math.min(4000, Math.ceil((f?.size || 0) / 3));
+  }
+  return n;
+}
+
 // Restrict replay to the current site and conversation. Do not send internal IDs or paths.
-async function buildMessages(thread, user, files, systemPrompt, end=thread.messages.length) {
+async function buildMessages(thread, user, files, systemPrompt, end=thread.messages.length, contextLimitTokens=128000) {
   const messages=[];
   if (systemPrompt?.trim()) messages.push({role:'system',content:systemPrompt.trim()});
   let remaining=fileLimit-files.reduce((n,f)=>n+f.size,0);
-  // Count failed turns toward the same six-turn budget as successful replies.
-  const history=thread.messages.slice(Math.max(thread.contextStart||0,end-12),end);
+  const startBase = thread.contextStart || 0;
+  let history;
+  if (!contextLimitTokens || contextLimitTokens < 0) {
+    history = thread.messages.slice(startBase, end);
+  } else {
+    // Keep as many recent messages as fit within the selected token context window (reserving 15% for output + current prompt)
+    const reserve = estimateTokens(systemPrompt) + messageTokens(user) + Math.min(8192, Math.floor(contextLimitTokens * 0.15));
+    let budget = Math.max(1024, contextLimitTokens - reserve);
+    let sliceStart = end;
+    for (let i = end - 1; i >= startBase; i--) {
+      const cost = messageTokens(thread.messages[i]);
+      if (sliceStart < end && cost > budget) break;
+      budget -= cost;
+      sliceStart = i;
+    }
+    history = thread.messages.slice(sliceStart, end);
+  }
   // A follow-up like “继续” needs the unanswered question. Only an explicit retry
   // resends a failed turn's attachments, which may have caused the rejection.
   const recent=[];

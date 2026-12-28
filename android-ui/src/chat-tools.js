@@ -166,16 +166,19 @@ export const CHAT_TOOL_SCHEMAS = [
     type: 'function',
     function: {
       name: 'schedule_task',
-      description: '创建定时任务：在指定时间自动执行手机操作（打开App/整理信息/导出文件等），或发送提醒通知。用户说「N分钟后…」「明天早上8点…」「每天晚上…」「稍后提醒我…」时调用。时间规则：N分钟后→triggerAt=now+N*60000；今天X点→今天该时刻戳；每天X点→明天该时刻戳且 repeat=daily。',
+      description: '创建定时任务：在指定时间自动执行手机操作（打开App/整理信息/导出文件等），或发送提醒通知。用户说「N分钟后…」「明天早上8点…」「每天上午9点…」「今晚9点半提醒我…」时调用。强烈优先传 time("HH:mm" 或 "yyyy-MM-dd HH:mm") 或 delayMinutes(延后分钟数)，不要手算毫秒时间戳！',
       parameters: {
         type: 'object',
         properties: {
           goal: { type: 'string', description: '到点要执行的任务完整描述（面向手机助手指令），提醒通知则为提醒内容' },
-          triggerAt: { type: 'number', description: '触发时刻毫秒时间戳' },
+          time: { type: 'string', description: '推荐：24小时制触发时间，如 "09:00"、"21:30" 或 "2026-12-29 09:00"' },
+          delayMinutes: { type: 'number', description: '相对当前延后的分钟数，如 5、30、60（与 time 二选一）' },
+          dayOffset: { type: 'number', description: '可选天数偏移：0=今天，1=明天，2=后天（配合 HH:mm 使用）' },
+          triggerAt: { type: 'number', description: '可选：触发时刻毫秒时间戳（仅当未传 time 和 delayMinutes 时使用）' },
           type: { type: 'string', description: 'agent=到点启动手机助手执行（默认）；notify=纯提醒通知' },
           repeat: { type: 'string', description: 'once=单次（默认）；daily=每天同一时刻' }
         },
-        required: ['goal', 'triggerAt']
+        required: ['goal']
       }
     }
   },
@@ -981,26 +984,79 @@ async function runScheduleTask(args) {
   const repeat = String(args.repeat || 'once') === 'daily' ? 'daily' : 'once';
   if (!goal) return { ok: false, summary: '定时任务目标为空', result: { error: 'goal required' } };
   // 触发时间自适应解析：毫秒戳 / 秒戳 / ISO 字符串 / 任意可读时间描述
-  let triggerAt = 0;
-  const raw = args.triggerAt;
-  const asNum = Number(raw);
-  if (Number.isFinite(asNum) && asNum > 0) {
-    triggerAt = asNum;
-    if (triggerAt > 1e9 && triggerAt < 1e11) triggerAt *= 1000; // 秒级自动转毫秒
-  } else if (raw != null) {
-    const s = String(raw).replace(/^["'\s]+|["'\s]+$/g, '');
-    let parsed = Date.parse(s);
-    // 时区陷阱：模型把本地时间拼成 UTC（Z 结尾）会差偏移——过去 0.5~14 小时内自动修正
-    if (Number.isFinite(parsed) && parsed < Date.now() && /Z$/i.test(s)) {
-      const gap = Date.now() - parsed;
-      if (gap > 30 * 60000 && gap <= 14 * 3600000) parsed -= new Date().getTimezoneOffset() * 60000;
+  const parseChineseClock = (str, dayOffsetHint = null) => {
+    const s = String(str || '').trim();
+    if (!s) return 0;
+    const fullM = s.match(/(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})[日号\sT]+(\d{1,2})[:：点时](\d{1,2})?/);
+    if (fullM) {
+      const dt = new Date(Number(fullM[1]), Number(fullM[2]) - 1, Number(fullM[3]), Number(fullM[4]), Number(fullM[5] || 0), 0, 0);
+      if (!isNaN(dt.getTime())) return dt.getTime();
     }
-    if (Number.isFinite(parsed)) triggerAt = parsed;
+    let dayOff = dayOffsetHint;
+    if (dayOff == null) {
+      if (/后天/.test(s)) dayOff = 2;
+      else if (/明天|明早|明晚/.test(s)) dayOff = 1;
+      else if (/今天|今晚/.test(s)) dayOff = 0;
+    }
+    const hm = s.match(/(?:(凌晨|早上|上午|中午|下午|傍晚|晚上|今晚|明早|明晚)\s*)?(\d{1,2})\s*(?:[:：]|点钟?|时)\s*(半|\d{1,2})?/);
+    if (hm) {
+      const period = hm[1] || '';
+      let h = Number(hm[2]);
+      const min = hm[3] === '半' ? 30 : Number(hm[3] || 0);
+      if (/下午|傍晚|晚上|今晚|明晚/.test(period) && h >= 1 && h <= 11) h += 12;
+      else if (/中午/.test(period) && h >= 1 && h <= 5) h += 12;
+      else if (/凌晨/.test(period) && h === 12) h = 0;
+      const dt = new Date();
+      dt.setSeconds(0, 0);
+      dt.setHours(Math.max(0, Math.min(23, h)), Math.max(0, Math.min(59, min)), 0, 0);
+      if (dayOff != null && Number.isFinite(Number(dayOff))) {
+        dt.setDate(dt.getDate() + Number(dayOff));
+      } else if (dt.getTime() <= Date.now() + 15000) {
+        dt.setDate(dt.getDate() + 1);
+      }
+      return dt.getTime();
+    }
+    return 0;
+  };
+
+  let triggerAt = 0;
+  const timeArg = String(args.time || args.at || args.scheduleTime || '').trim();
+  const delayNum = Number(args.delayMinutes ?? args.delay_minutes ?? args.delay);
+  const dayOffArg = args.dayOffset != null ? Number(args.dayOffset) : null;
+
+  if (timeArg) {
+    triggerAt = parseChineseClock(timeArg, dayOffArg);
   }
-  if (!triggerAt || triggerAt < Date.now()) {
-    // 仍无效：看 goal 里的相对时间（N分钟后），否则默认 10 分钟后
-    const rel = goal.match(/(\d+)\s*分钟/);
-    triggerAt = Date.now() + (rel ? Math.min(1440, Number(rel[1])) : 10) * 60 * 1000;
+  if (!triggerAt && Number.isFinite(delayNum) && delayNum > 0) {
+    triggerAt = Date.now() + Math.min(43200, delayNum) * 60 * 1000;
+  }
+  if (!triggerAt) {
+    const raw = args.triggerAt;
+    const asNum = Number(raw);
+    if (Number.isFinite(asNum) && asNum > 0) {
+      triggerAt = asNum;
+      if (triggerAt > 1e9 && triggerAt < 1e11) triggerAt *= 1000;
+    } else if (raw != null) {
+      const s = String(raw).replace(/^["'\s]+|["'\s]+$/g, '');
+      triggerAt = parseChineseClock(s, dayOffArg);
+      if (!triggerAt) {
+        let parsed = Date.parse(s);
+        if (Number.isFinite(parsed) && parsed < Date.now() && /Z$/i.test(s)) {
+          const gap = Date.now() - parsed;
+          if (gap > 30 * 60000 && gap <= 14 * 3600000) parsed -= new Date().getTimezoneOffset() * 60000;
+        }
+        if (Number.isFinite(parsed)) triggerAt = parsed;
+      }
+    }
+  }
+  if (!triggerAt || triggerAt <= Date.now() + 5000) {
+    const hrM = goal.match(/(\d+(?:\.\d+)?)\s*(?:个)?小时后?/);
+    const minM = goal.match(/(\d+)\s*分钟后?/);
+    const clockFromGoal = parseChineseClock(goal, dayOffArg);
+    if (hrM) triggerAt = Date.now() + Math.round(Number(hrM[1]) * 3600 * 1000);
+    else if (minM) triggerAt = Date.now() + Math.min(1440, Number(minM[1])) * 60 * 1000;
+    else if (clockFromGoal > Date.now() + 5000) triggerAt = clockFromGoal;
+    else triggerAt = Date.now() + 10 * 60 * 1000;
   }
   try {
     const ScheduledTask = registerPlugin('ScheduledTask');
