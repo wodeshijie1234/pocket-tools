@@ -200,7 +200,8 @@ details.chat-tool-card.is-links[open] summary{margin-bottom:8px}
 .chat-tool-link-item small{display:block;font-size:11px;color:#64748b;margin-top:2px;line-height:1.4}
 
 /* Streaming Markdown Typography inside AI Bubbles */
-.chat-msg-text.is-md{white-space:normal;word-break:break-word;line-height:1.68}
+.chat-msg-text.is-md{white-space:normal;word-break:break-word;line-height:1.68;user-select:text;-webkit-user-select:text;-webkit-touch-callout:default}
+.chat-msg-text.is-md *,.chat-bubble.is-user .chat-msg-text{user-select:text;-webkit-user-select:text}
 .chat-msg-text.is-md .md-p{margin:0 0 8px}
 .chat-msg-text.is-md .md-p:last-child{margin-bottom:0}
 .chat-msg-text.is-md .md-h{margin:10px 0 6px;font-weight:700;line-height:1.38;color:var(--text,#1f2937)}
@@ -208,9 +209,22 @@ details.chat-tool-card.is-links[open] summary{margin-bottom:8px}
 .chat-msg-text.is-md .md-h2{font-size:1rem}
 .chat-msg-text.is-md .md-h3,.chat-msg-text.is-md .md-h4{font-size:0.93rem}
 .chat-msg-text.is-md strong{font-weight:700;color:var(--text,#111827)}
+.chat-msg-text.is-md .md-mark{background:#fef08a;color:#111827;padding:0 3px;border-radius:4px}
+.chat-msg-text.is-md .md-img{display:block;max-width:100%;height:auto;border-radius:10px;margin:8px 0;border:1px solid rgba(15,23,42,.08)}
 .chat-msg-text.is-md .md-list{margin:4px 0 8px;padding-left:20px;display:flex;flex-direction:column;gap:4px}
 .chat-msg-text.is-md .md-list li{line-height:1.6}
+.chat-msg-text.is-md .md-list li.md-li-l1{margin-left:14px}
+.chat-msg-text.is-md .md-list li.md-li-l2{margin-left:28px}
+.chat-msg-text.is-md .md-list li.md-li-l3{margin-left:42px}
+.chat-msg-text.is-md .md-list li.md-task-item{list-style:none;margin-left:-18px;display:flex;align-items:flex-start;gap:7px}
+.chat-msg-text.is-md .md-task-box{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;margin-top:4px;border-radius:4px;border:1.5px solid #94a3b8;font-size:10px;font-weight:700;flex-shrink:0;color:#fff;background:#fff}
+.chat-msg-text.is-md .md-task-box.is-checked{background:#2f6b56;border-color:#2f6b56}
 .chat-msg-text.is-md .md-quote{margin:6px 0 8px;padding:6px 10px;border-left:3px solid #405a4f;background:rgba(64,90,79,.06);border-radius:0 8px 8px 0;color:var(--text-2,#475569);font-size:0.92em}
+.chat-msg-text.is-md .md-callout{padding:8px 11px}
+.chat-msg-text.is-md .md-callout-title{font-weight:700;font-size:0.86em;margin-bottom:3px;color:#1e293b}
+.chat-msg-text.is-md .md-callout.is-tip{border-left-color:#16a34a;background:rgba(22,163,74,.07)}
+.chat-msg-text.is-md .md-callout.is-warning,.chat-msg-text.is-md .md-callout.is-caution{border-left-color:#d97706;background:rgba(217,119,6,.08)}
+.chat-msg-text.is-md .md-callout.is-important{border-left-color:#2563eb;background:rgba(37,99,235,.07)}
 .chat-msg-text.is-md .md-hr{border:0;border-top:1px solid var(--stroke,rgba(15,23,42,.1));margin:10px 0}
 .chat-msg-text.is-md .md-inline-code{font-family:var(--mono,ui-monospace,monospace);font-size:0.86em;padding:1px 5px;border-radius:6px;background:rgba(64,90,79,.1);color:#2d473c}
 .chat-msg-text.is-md .md-link{color:#2f6b56;text-decoration:underline;text-underline-offset:2px;word-break:break-all}
@@ -218,10 +232,13 @@ details.chat-tool-card.is-links[open] summary{margin-bottom:8px}
 .chat-msg-text.is-md .md-code-head{display:flex;align-items:center;justify-content:space-between;padding:5px 10px;background:rgba(255,255,255,.06);font-size:11px;color:#a7b8ae}
 .chat-msg-text.is-md .md-code-copy{border:0;background:rgba(255,255,255,.12);color:#eef5f0;padding:2px 8px;border-radius:6px;font-size:11px;cursor:pointer}
 .chat-msg-text.is-md .md-code-block pre{margin:0;padding:10px 12px;overflow-x:auto;font-family:var(--mono,ui-monospace,monospace);font-size:12.5px;line-height:1.55;white-space:pre}
-.chat-msg-text.is-md .md-table-wrap{margin:8px 0;overflow-x:auto;border-radius:9px;border:1px solid var(--stroke,rgba(15,23,42,.12))}
-.chat-msg-text.is-md .md-table{width:100%;border-collapse:collapse;font-size:12.5px}
-.chat-msg-text.is-md .md-table th,.chat-msg-text.is-md .md-table td{padding:6px 9px;border-bottom:1px solid var(--stroke,rgba(15,23,42,.08));text-align:left}
-.chat-msg-text.is-md .md-table th{background:rgba(64,90,79,.08);font-weight:650}
+.chat-msg-text.is-md .md-table-wrap{margin:10px 0;overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:10px;border:1px solid var(--stroke,rgba(15,23,42,.12));background:#fff}
+.chat-msg-text.is-md .md-table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:260px}
+.chat-msg-text.is-md .md-table th,.chat-msg-text.is-md .md-table td{padding:7px 10px;border-bottom:1px solid var(--stroke,rgba(15,23,42,.08));border-right:1px solid var(--stroke,rgba(15,23,42,.06));text-align:left;vertical-align:top;line-height:1.5}
+.chat-msg-text.is-md .md-table th:last-child,.chat-msg-text.is-md .md-table td:last-child{border-right:0}
+.chat-msg-text.is-md .md-table tbody tr:last-child td{border-bottom:0}
+.chat-msg-text.is-md .md-table tbody tr:nth-child(even){background:rgba(64,90,79,.03)}
+.chat-msg-text.is-md .md-table th{background:rgba(64,90,79,.09);font-weight:650;color:var(--text,#111827);white-space:nowrap}
 
 /* 手机助手消息：可折叠执行过程（思考/工具调用/步骤） */
 .chat-process {margin:2px 0 6px}
@@ -230,6 +247,9 @@ details.chat-tool-card.is-links[open] summary{margin-bottom:8px}
 .chat-process summary::before {content:'▸ '}
 .chat-process[open] summary::before {content:'▾ '}
 .chat-process pre {margin:6px 0 0;padding:8px 10px;border-radius:10px;background:#f1f5f9;border:1px solid #e2e8f0;font-size:0.72rem;line-height:1.55;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:#1e293b;font-weight:500}
+.chat-process-links{margin-top:6px;display:flex;flex-direction:column;gap:8px}
+.chat-process-link-group{display:flex;flex-direction:column;gap:5px}
+.chat-process-link-title{font-size:11.5px;font-weight:600;color:#475569;padding-left:2px}
 
 /* AI 对话内嵌 HTML/SVG 实时预览卡片 */
 .chat-msg-text.is-md .md-html-card{margin:10px 0;border-radius:12px;overflow:hidden;border:1px solid rgba(15,23,42,.12);background:#fff;box-shadow:0 2px 10px rgba(15,23,42,.05)}
@@ -257,3 +277,24 @@ dialog.html-fullscreen-modal::backdrop{background:rgba(15,23,42,.5)}
 .chat-tool-chip.is-clickable:hover { opacity: .82; }
 .sched-modal-body { max-height: 58vh; overflow-y: auto; }
 .sched-tag.done { background: var(--soft, #eef2f6); color: var(--muted, #64748b); }
+
+/* 长按部分划词浮条 + 引用追问条 */
+.chat-sel-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 12px 6px;padding:7px 10px;border-radius:12px;background:#1f2e28;color:#eef5f0;box-shadow:0 6px 18px rgba(15,23,42,.18);font-size:12px}
+.chat-sel-bar[hidden]{display:none}
+.chat-sel-preview{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#d6e4dc}
+.chat-sel-actions{display:flex;align-items:center;gap:5px;flex-shrink:0}
+.chat-sel-ask{border:0;background:#40a070;color:#fff;padding:4px 11px;border-radius:8px;font-size:12px;font-weight:650;cursor:pointer}
+.chat-sel-copy{border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.1);color:#eef5f0;padding:4px 9px;border-radius:8px;font-size:12px;cursor:pointer}
+.chat-sel-close{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border:0;background:transparent;color:#b8ccc1;border-radius:7px;cursor:pointer}
+.chat-sel-close svg{width:14px;height:14px}
+.chat-quote-bar{display:flex;align-items:center;gap:8px;margin:0 0 6px;padding:6px 10px;border-radius:10px;background:rgba(64,90,79,.08);border-left:3px solid #2f6b56;font-size:12px;color:#2c4238}
+.chat-quote-bar[hidden]{display:none}
+.chat-quote-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-quote-clear{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border:0;background:transparent;color:#52695e;border-radius:6px;cursor:pointer;flex-shrink:0}
+.chat-quote-clear svg{width:14px;height:14px}
+
+/* 会话列表双栏（对话 / 语音） */
+.thread-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:0 14px 10px;padding:3px;border-radius:11px;background:rgba(15,23,42,.06)}
+.thread-tabs [role=tab]{border:0;background:transparent;color:var(--text-2,#475569);padding:7px 10px;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer;transition:background .15s,color .15s}
+.thread-tabs [role=tab][aria-selected=true]{background:#fff;color:var(--text,#111827);box-shadow:0 1px 4px rgba(15,23,42,.08)}
+.thread-tabs [role=tab] span{font-weight:500;opacity:.7;font-size:12px}

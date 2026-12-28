@@ -144,6 +144,18 @@ public class PhoneAgentPlugin extends Plugin {
             }
         });
         sRunner = nativeRunner;
+        nativeRunner.setVoiceTurnListener((goal, summary, ok, traces) -> {
+            JSObject evt = new JSObject();
+            evt.put("goal", goal);
+            evt.put("summary", summary);
+            evt.put("ok", ok);
+            com.getcapacitor.JSArray arr = new com.getcapacitor.JSArray();
+            if (traces != null) {
+                for (String t : traces) arr.put(t);
+            }
+            evt.put("process", arr);
+            notifyListeners("voiceTaskDone", evt);
+        });
         PhoneAgentAccessibilityService.setOnQuietCallback(quiet -> dispatchQuiet(quiet));
         PhoneAgentAccessibilityService.setOnResumeListenCallback(resumeVoice -> IO.execute(() -> {
             if (nativeRunner != null) nativeRunner.continueSession(resumeVoice);
@@ -1550,6 +1562,44 @@ public class PhoneAgentPlugin extends Plugin {
         if (svc != null) svc.hideOverlay();
         JSObject ret = new JSObject();
         ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void setWakeWordConfig(PluginCall call) {
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        String phrase = call.getString("phrase", "小袋小袋");
+        if (phrase == null || phrase.trim().isEmpty()) phrase = "小袋小袋";
+        else phrase = phrase.trim();
+        try {
+            getContext().getSharedPreferences("pocket_voice_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean("wake_word_enabled", enabled)
+                    .putString("wake_word_phrase", phrase)
+                    .apply();
+        } catch (Throwable ignored) {}
+        if (nativeRunner != null) {
+            nativeRunner.setWakeWordConfig(enabled, phrase);
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("enabled", enabled);
+        ret.put("phrase", phrase);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getWakeWordConfig(PluginCall call) {
+        boolean enabled = false;
+        String phrase = "小袋小袋";
+        try {
+            android.content.SharedPreferences sp = getContext().getSharedPreferences("pocket_voice_prefs", Context.MODE_PRIVATE);
+            enabled = sp.getBoolean("wake_word_enabled", false);
+            phrase = sp.getString("wake_word_phrase", "小袋小袋");
+        } catch (Throwable ignored) {}
+        JSObject ret = new JSObject();
+        ret.put("enabled", enabled);
+        ret.put("phrase", phrase == null || phrase.trim().isEmpty() ? "小袋小袋" : phrase.trim());
         call.resolve(ret);
     }
 

@@ -127,7 +127,15 @@ public class NativePhoneAgentRunner {
     public interface GoalResultListener {
         void onGoalResult(String summary, boolean ok);
     }
+    public interface VoiceTurnListener {
+        void onVoiceTurn(String goal, String summary, boolean ok, List<String> traces);
+    }
     private volatile GoalResultListener goalResultListener = null;
+    private volatile VoiceTurnListener voiceTurnListener = null;
+    private final List<String> currentTurnTraces = java.util.Collections.synchronizedList(new ArrayList<>());
+    private volatile boolean wakeWordEnabled = false;
+    private volatile String wakeWordPhrase = "小袋小袋";
+    private volatile long awakeUntilMs = 0L;
     private volatile boolean oneShot = false;
     private volatile boolean skipFgsStart = false;  // 定时任务由无障碍服务轮询执行，不要拉起 mic 型 FGS（Android 14+ 后台会崩）
     // true = 任务来自聊天入口（文字触发）：全程不碰麦克风；需要用户补充时悬浮条显示「语音」按钮。
@@ -159,6 +167,55 @@ public class NativePhoneAgentRunner {
 
     public void setGoalResultListener(GoalResultListener l) {
         this.goalResultListener = l;
+    }
+
+    public void setVoiceTurnListener(VoiceTurnListener l) {
+        this.voiceTurnListener = l;
+    }
+
+    public void setWakeWordConfig(boolean enabled, String phrase) {
+        this.wakeWordEnabled = enabled;
+        String clean = phrase == null ? "" : phrase.trim();
+        this.wakeWordPhrase = clean.isEmpty() ? "小袋小袋" : clean;
+        this.awakeUntilMs = 0L;
+    }
+
+    public boolean isWakeWordEnabled() {
+        return wakeWordEnabled;
+    }
+
+    public String getWakeWordPhrase() {
+        return wakeWordPhrase;
+    }
+
+    /** Match custom wake phrase(s) (comma/space separated). Returns remaining command ("") if matched, or null if not matched. */
+    private String matchWakeWord(String raw) {
+        if (raw == null || raw.isEmpty() || wakeWordPhrase == null || wakeWordPhrase.isEmpty()) return null;
+        String[] phrases = wakeWordPhrase.split("[,，、;；\\s]+");
+        String lowerRaw = raw.toLowerCase(java.util.Locale.ROOT);
+        for (String p : phrases) {
+            String cleanP = p == null ? "" : p.trim().toLowerCase(java.util.Locale.ROOT);
+            if (cleanP.isEmpty()) continue;
+            int idx = lowerRaw.indexOf(cleanP);
+            if (idx >= 0) {
+                String rest = raw.substring(idx + cleanP.length())
+                        .replaceFirst("^[\\s，,。！!？?：:、]+", "")
+                        .trim();
+                return rest;
+            }
+        }
+        return null;
+    }
+
+    private void fireVoiceTurn(String goal, String summary, boolean ok) {
+        if (oneShot || chatSource) return;
+        VoiceTurnListener l = voiceTurnListener;
+        if (l == null) return;
+        List<String> snap;
+        synchronized (currentTurnTraces) {
+            snap = new ArrayList<>(currentTurnTraces);
+        }
+        try { l.onVoiceTurn(goal == null ? "" : goal, summary == null ? "" : summary, ok, snap); } catch (Throwable ignored) {}
     }
 
     /** Switch between floating-pill (foreground) and status-chip (background) rendering, live. */
@@ -267,6 +324,14 @@ public class NativePhoneAgentRunner {
     public NativePhoneAgentRunner(Context ctx, Listener listener) {
         this.appCtx = ctx.getApplicationContext();
         this.listener = listener;
+        try {
+            android.content.SharedPreferences sp = this.appCtx.getSharedPreferences("pocket_voice_prefs", Context.MODE_PRIVATE);
+            this.wakeWordEnabled = sp.getBoolean("wake_word_enabled", false);
+            String savedPhrase = sp.getString("wake_word_phrase", "小袋小袋");
+            if (savedPhrase != null && !savedPhrase.trim().isEmpty()) {
+                this.wakeWordPhrase = savedPhrase.trim();
+            }
+        } catch (Throwable ignored) {}
     }
 
     public boolean isSessionActive() {
@@ -458,7 +523,35 @@ public class NativePhoneAgentRunner {
                     listener.onRequestListen();
                     return;
                 }
-                if (mediaDuring) {
+                if (wakeWordEnabled && wakeWordPhrase != null && !wakeWordPhrase.isEmpty()) {
+                    String afterWake = matchWakeWord(text);
+                    long now = System.currentTimeMillis();
+                    if (afterWake != null) {
+                        awakeUntilMs = now + 12000L;
+                        if (afterWake.isEmpty()) {
+                            if (specScreenFuture != null) specScreenFuture.cancel(true);
+                            transcribing.set(false);
+                            PhoneAgentAccessibilityService wakeSvc = PhoneAgentAccessibilityService.getInstance();
+                            if (wakeSvc != null) wakeSvc.hapticTick(true);
+                            trace("🔔 已唤醒（「" + text + "」），等待指令…");
+                            showOverlay("我在听，请说指令…", "已通过「" + wakeWordPhrase + "」唤醒", "listening");
+                            notifyStatus("已唤醒，请说指令…", "listening");
+                            listener.onRequestListen();
+                            return;
+                        }
+                        text = afterWake;
+                    } else if (now <= awakeUntilMs) {
+                        awakeUntilMs = now + 8000L;
+                    } else {
+                        if (specScreenFuture != null) specScreenFuture.cancel(true);
+                        transcribing.set(false);
+                        trace("💤 等待唤醒词「" + wakeWordPhrase + "」: " + text);
+                        showOverlay("等待唤醒词「" + wakeWordPhrase + "」…", "说出唤醒词即可执行指令", "listening");
+                        notifyStatus("等待唤醒词「" + wakeWordPhrase + "」…", "listening");
+                        listener.onRequestListen();
+                        return;
+                    }
+                } else if (mediaDuring) {
                     String validated = validateSpeakerMediaCommand(text);
                     if (validated == null) {
                         // Phone speaker was playing Douyin/video/music: reject video dialogue/lyrics!
@@ -472,6 +565,7 @@ public class NativePhoneAgentRunner {
                     }
                     text = validated;
                 }
+                currentTurnTraces.clear();
                 trace("🎙 录" + recMs + "ms → 识" + sttMs + "ms：「" + text + "」");
                 showOverlay("听到：「" + text + "」", "准备执行…", "running");
                 notifyStatus(text, "running");
@@ -612,8 +706,10 @@ public class NativePhoneAgentRunner {
             }
         }
 
-        for (int turn = 1; turn <= 10; turn++) {
-            if (myGen != runGen.get() || !sessionActive.get()) return;
+        for (int turn = 1; myGen == runGen.get() && sessionActive.get(); turn++) {
+            if (history.size() > 120) {
+                history.subList(0, history.size() - 80).clear();
+            }
 
             // 屏障：锁屏（密码解锁期间）不消耗回合，等待解锁后自动继续。
             android.app.KeyguardManager km = (android.app.KeyguardManager) appCtx.getSystemService(Context.KEYGUARD_SERVICE);
@@ -817,6 +913,7 @@ public class NativePhoneAgentRunner {
                         fireGoalResult(summary, true, "reply".equals(action));
                         return;
                     }
+                    fireVoiceTurn(goal, summary, true);
                     if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
                     return;
                 }
@@ -893,6 +990,7 @@ public class NativePhoneAgentRunner {
                 fireGoalResult("本轮已完成", true);
                 return;
             }
+            fireVoiceTurn(goal, "本轮已完成", true);
             if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
         }
     }
@@ -1037,6 +1135,7 @@ public class NativePhoneAgentRunner {
             fireGoalResult((ok ? "已" : "未生效：") + label, ok);
             return;
         }
+        fireVoiceTurn(g, (ok ? "已" : "未生效：") + label, ok);
         if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
     }
 
@@ -1986,6 +2085,9 @@ public class NativePhoneAgentRunner {
     }
 
     private void trace(String line) {
+        if (line != null && currentTurnTraces.size() < 300) {
+            currentTurnTraces.add(line);
+        }
         listener.onTrace(line);
     }
 

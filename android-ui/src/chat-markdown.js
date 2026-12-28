@@ -18,37 +18,99 @@ function renderInline(raw) {
   };
   s = s.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code class="md-inline-code">${code}</code>`));
 
-  // 2) Extract Markdown links [label](https://...) into placeholders BEFORE bare-URL & italic rules
+  // 2) Markdown images ![alt](https://...)
+  s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt, url) =>
+    stash(`<img class="md-img" src="${url}" alt="${alt}" loading="lazy" />`)
+  );
+
+  // 3) Extract Markdown links [label](https://...) into placeholders BEFORE bare-URL & italic rules
   //    so [https://a.com](https://a.com) never creates nested <a> tags and URLs with _/* stay intact!
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) =>
     stash(`<a class="md-link" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`)
   );
 
-  // 3) Extract bare URLs into placeholders too so _/* inside URLs never turn into <em>
+  // 4) Extract bare URLs into placeholders too so _/* inside URLs never turn into <em>
   s = s.replace(/(^|[\s(>：:])(https?:\/\/[^\s<)"'，。！？；、]+)/g, (_, pre, url) =>
     `${pre}${stash(`<a class="md-link" href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`)}`
   );
 
-  // 4) Bold, strikethrough, italic
-  s = s.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
+  // 5) Bold+Italic, Bold, Highlight, Strikethrough, Italic
+  s = s.replace(/\*\*\*([^\n]+?)\*\*\*/g, '<strong><em>$1</em></strong>');
+  s = s.replace(/___([^\n]+?)___/g, '<strong><em>$1</em></strong>');
+  s = s.replace(/\*\*([^\n]+?)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/__([^\n]+?)__/g, '<strong>$1</strong>');
+  s = s.replace(/==([^\n=]+?)==/g, '<mark class="md-mark">$1</mark>');
   s = s.replace(/~~([^~\n]+?)~~/g, '<del>$1</del>');
   s = s.replace(/(^|[^*])\*([^*\n]+?)\*(?!\*)/g, '$1<em>$2</em>');
+  s = s.replace(/(^|[\s(（【「『])_([^_\n]+?)_(?=$|[\s.,!?;:）】」』，。！？；：])/g, '$1<em>$2</em>');
 
-  // 5) Restore placeholders
+  // 6) Restore placeholders
   s = s.replace(/\u0000P(\d+)\u0000/g, (_, i) => placeholders[Number(i)] || '');
   return s;
 }
 
+function isTableSepLine(line) {
+  return /^\s*\|?[\s:=—─-]+\|[\s|:=—─-]*$/.test(line);
+}
+
+function splitTableRow(row) {
+  const cleaned = row.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '');
+  const cells = [];
+  let cur = '';
+  for (let i = 0; i < cleaned.length; i++) {
+    if (cleaned[i] === '\\' && cleaned[i + 1] === '|') {
+      cur += '|';
+      i++;
+    } else if (cleaned[i] === '|') {
+      cells.push(cur.trim());
+      cur = '';
+    } else {
+      cur += cleaned[i];
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
 function renderTable(lines) {
-  if (lines.length < 2) return lines.map(l => `<p>${renderInline(l)}</p>`).join('');
-  const splitRow = row => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
-  const head = splitRow(lines[0]);
-  const body = lines.slice(2).map(splitRow);
+  if (lines.length < 2) return lines.map(l => `<p class="md-p">${renderInline(l)}</p>`).join('');
+  const head = splitTableRow(lines[0]);
+  const aligns = splitTableRow(lines[1]).map(cell => {
+    const t = cell.replace(/\s+/g, '');
+    if (t.startsWith(':') && t.endsWith(':')) return 'center';
+    if (t.endsWith(':')) return 'right';
+    return 'left';
+  });
+  const body = lines.slice(2).map(splitTableRow);
   return `<div class="md-table-wrap"><table class="md-table"><thead><tr>${
-    head.map(h => `<th>${renderInline(h)}</th>`).join('')
+    head.map((h, i) => `<th style="text-align:${aligns[i] || 'left'}">${renderInline(h)}</th>`).join('')
   }</tr></thead><tbody>${
-    body.map(r => `<tr>${head.map((_, i) => `<td>${renderInline(r[i] ?? '')}</td>`).join('')}</tr>`).join('')
+    body.map(r => `<tr>${head.map((_, i) => `<td style="text-align:${aligns[i] || 'left'}">${renderInline(r[i] ?? '')}</td>`).join('')}</tr>`).join('')
   }</tbody></table></div>`;
+}
+
+function renderListItem(text, indent) {
+  const level = Math.min(3, Math.floor(indent / 2));
+  const cls = level > 0 ? ` class="md-li-l${level}"` : '';
+  const taskM = text.match(/^\[([ xX✓✔])\]\s+(.*)$/);
+  if (taskM) {
+    const checked = taskM[1] !== ' ';
+    return `<li class="md-task-item${level > 0 ? ` md-li-l${level}` : ''}"><span class="md-task-box${checked ? ' is-checked' : ''}" aria-hidden="true">${checked ? '✓' : ''}</span><span>${renderInline(taskM[2])}</span></li>`;
+  }
+  return `<li${cls}>${renderInline(text)}</li>`;
+}
+
+function renderBlockquote(qLines) {
+  const first = qLines[0] || '';
+  const calloutM = first.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i);
+  if (calloutM) {
+    const kind = calloutM[1].toLowerCase();
+    const labelMap = { note: '说明', tip: '提示', important: '重点', warning: '注意', caution: '警告' };
+    const title = calloutM[2] ? renderInline(calloutM[2]) : (labelMap[kind] || calloutM[1]);
+    const body = qLines.slice(1).map(l => l ? renderInline(l) : '').join('<br />');
+    return `<blockquote class="md-quote md-callout is-${kind}"><div class="md-callout-title">${title}</div>${body ? `<div class="md-callout-body">${body}</div>` : ''}</blockquote>`;
+  }
+  return `<blockquote class="md-quote">${qLines.map(renderInline).join('<br />')}</blockquote>`;
 }
 
 function renderTextBlocks(blockText) {
@@ -67,17 +129,18 @@ function renderTextBlocks(blockText) {
       continue;
     }
 
-    // Heading (# ~ ####)
-    const hm = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    // Heading (# ~ ######)
+    const hm = trimmed.match(/^(#{1,6})\s+(.+)$/);
     if (hm) {
-      const lvl = Math.min(4, hm[1].length);
-      out.push(`<h${lvl + 2} class="md-h md-h${lvl}">${renderInline(hm[2])}</h${lvl + 2}>`);
+      const lvl = Math.min(6, hm[1].length);
+      const tag = `h${Math.min(6, lvl + 2)}`;
+      out.push(`<${tag} class="md-h md-h${Math.min(4, lvl)}">${renderInline(hm[2])}</${tag}>`);
       i++;
       continue;
     }
 
     // Markdown Table
-    if (trimmed.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+    if (trimmed.includes('|') && i + 1 < lines.length && isTableSepLine(lines[i + 1])) {
       const tbl = [lines[i], lines[i + 1]];
       i += 2;
       while (i < lines.length && lines[i].trim().includes('|')) {
@@ -88,33 +151,35 @@ function renderTextBlocks(blockText) {
       continue;
     }
 
-    // Blockquote
+    // Blockquote / Callout
     if (/^>\s?/.test(trimmed)) {
       const q = [];
       while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
         q.push(lines[i].trim().replace(/^>\s?/, ''));
         i++;
       }
-      out.push(`<blockquote class="md-quote">${q.map(renderInline).join('<br />')}</blockquote>`);
+      out.push(renderBlockquote(q));
       continue;
     }
 
-    // Unordered list
+    // Unordered list (supports indentation & task checkboxes)
     if (/^[-*+•]\s+/.test(trimmed)) {
       const items = [];
       while (i < lines.length && /^[-*+•]\s+/.test(lines[i].trim())) {
-        items.push(`<li>${renderInline(lines[i].trim().replace(/^[-*+•]\s+/, ''))}</li>`);
+        const indent = (lines[i].match(/^(\s*)/)?.[1] || '').replace(/\t/g, '  ').length;
+        items.push(renderListItem(lines[i].trim().replace(/^[-*+•]\s+/, ''), indent));
         i++;
       }
       out.push(`<ul class="md-list">${items.join('')}</ul>`);
       continue;
     }
 
-    // Ordered list
+    // Ordered list (supports indentation)
     if (/^\d+[.)]\s+/.test(trimmed)) {
       const items = [];
       while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
-        items.push(`<li>${renderInline(lines[i].trim().replace(/^\d+[.)]\s+/, ''))}</li>`);
+        const indent = (lines[i].match(/^(\s*)/)?.[1] || '').replace(/\t/g, '  ').length;
+        items.push(renderListItem(lines[i].trim().replace(/^\d+[.)]\s+/, ''), indent));
         i++;
       }
       out.push(`<ol class="md-list">${items.join('')}</ol>`);
@@ -126,8 +191,8 @@ function renderTextBlocks(blockText) {
     i++;
     while (i < lines.length) {
       const nxt = lines[i].trim();
-      if (!nxt || /^(#{1,4}\s+|[-*+•]\s+|\d+[.)]\s+|>\s?|-{3,}|\*{3,})/.test(nxt)) break;
-      if (nxt.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) break;
+      if (!nxt || /^(#{1,6}\s+|[-*+•]\s+|\d+[.)]\s+|>\s?|-{3,}|\*{3,}|_{3,})/.test(nxt)) break;
+      if (nxt.includes('|') && i + 1 < lines.length && isTableSepLine(lines[i + 1])) break;
       para.push(lines[i]);
       i++;
     }

@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.7.5';
+export const APP_VERSION = '5.7.6';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.7.6',
+    date: '2026-12-28',
+    title: '定时任务 + 全量 MD 渲染 + 划词追问 + 语音双栏话题 & 自定义唤醒词',
+    items: ['合并定时任务（精确闹钟执行 + 对话创建与管理面板）；升级全量 Markdown/表格渲染、长按划词追问与统一「▸ 过程」日志；新增语音自动话题与「对话 / 语音」双栏会话、自定义语音唤醒词、取消步数上限及控机单次熔断防二次跳出。']
+  },
   {
     version: '5.7.5',
     date: '2026-12-28',

@@ -1,3 +1,4 @@
+import {registerPlugin} from '@capacitor/core';
 import {createElement,ChevronRight,Palette,Bell,BatteryCharging,ShieldCheck,Database,SlidersHorizontal,Info,
   Check,ArrowUpFromLine,ArrowDownToLine,Trash2,MessagesSquare,Clapperboard,Activity,CalendarDays,Trophy,LockKeyhole,
   RefreshCw,Sparkles,FileText,Cpu} from 'lucide';
@@ -11,9 +12,28 @@ import {APP_VERSION,showChangelogModal} from './release-notes.js';
 import {checkForOtaUpdate,readOtaConfig,saveOtaConfig} from './ota-updater.js';
 import {probeHttp} from './net-bridge.js';
 
+const PhoneAgent = registerPlugin('PhoneAgent');
 const NO_A11Y_PREF_KEY = 'pocket.voice.no_a11y_mode.v1';
+const WAKE_WORD_KEY = 'pocket.voice.wake_word.v1';
 const getNoA11yPref = () => { try { return localStorage.getItem(NO_A11Y_PREF_KEY) === '1'; } catch { return false; } };
 const setNoA11yPref = on => { try { localStorage.setItem(NO_A11Y_PREF_KEY, on ? '1' : '0'); } catch { /* ignore */ } };
+const getWakeWordCfg = () => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(WAKE_WORD_KEY) || 'null');
+    if (raw && typeof raw === 'object') return { enabled: Boolean(raw.enabled), phrase: String(raw.phrase || '').trim() || '小袋小袋' };
+  } catch { /* ignore */ }
+  return { enabled: false, phrase: '小袋小袋' };
+};
+const setWakeWordCfg = cfg => {
+  const next = { enabled: Boolean(cfg?.enabled), phrase: String(cfg?.phrase || '').trim() || '小袋小袋' };
+  try { localStorage.setItem(WAKE_WORD_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+  try {
+    if (Array.isArray(window.Capacitor?.PluginHeaders) && window.Capacitor.PluginHeaders.some(p => p.name === 'PhoneAgent')) {
+      PhoneAgent.setWakeWordConfig?.(next).catch?.(() => {});
+    }
+  } catch { /* ignore */ }
+  return next;
+};
 
 const REPO_SLUG = 'cc-pocket/pocket-tools';
 const FALLBACK_CONTRIBUTORS = [
@@ -96,6 +116,7 @@ const deviceOnly=(title,note='')=>row(title,'手机端', '',note);
 const home=(p,alerts)=>{
   const otaAuto=readOtaConfig().autoCheck;
   const noA11y=getNoA11yPref();
+  const wake=getWakeWordCfg();
   return [
     `<section class="sys-hero-card">
       <div class="sys-hero-top">
@@ -114,6 +135,8 @@ const home=(p,alerts)=>{
     section('快捷设置',
       `<div class="sys-option sys-inline-mode"><strong>外观模式</strong><div class="sys-pick" role="group" aria-label="外观模式">${Object.entries(choices.mode).map(([id,name])=>`<button type="button" aria-pressed="${p.mode===id}" data-pref-choice="mode" data-value="${id}">${name}</button>`).join('')}</div></div>`+
       toggle('noA11y','免无障碍语音模式',noA11y,'不依赖无障碍权限，直接开麦使用语音问答与全能工具')+
+      toggle('wakeWord','语音唤醒词模式',wake.enabled,`开启后仅听到「${wake.phrase}」时触发执行，过滤环境杂音`)+
+      row('自定义唤醒词',wake.phrase,'wake-phrase','支持逗号分隔多个唤醒词，唤醒后 12 秒内免重复说')+
       toggle('otaAuto','启动自动检查更新',otaAuto,'有新版本时弹窗提醒一键升级')+
       toggle('haptics','触觉反馈',p.haptics,'点击与切换时轻柔振动')),
     section('外观与系统',
@@ -284,6 +307,10 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
           } else if(key==='noA11y') {
             setNoA11yPref(enable);
             showToast(enable ? '已开启免无障碍语音模式（点底部语音球直接开麦）' : '已切换为标准无障碍控机模式');
+          } else if(key==='wakeWord') {
+            const cur = getWakeWordCfg();
+            const saved = setWakeWordCfg({ enabled: enable, phrase: cur.phrase });
+            showToast(enable ? `已开启唤醒词模式：说「${saved.phrase}」触发` : '已关闭唤醒词模式（恢复直接说话触发）');
           } else if(['ai','http'].includes(key)) {
             if(!net.setAlert(key,enable))return;
           } else if(['secure','lock'].includes(key)) {
@@ -302,6 +329,40 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
           case 'sync': await net.syncSchedules();redraw();break;
           case 'accessibility': case 'battery': case 'permissions': case 'startup': case 'security':
             await Device.open({page:action});break;
+          case 'wake-phrase': {
+            const cur = getWakeWordCfg();
+            const dlg = document.createElement('dialog');
+            dlg.className = 'tool-dialog';
+            dlg.innerHTML = `<form style="display:flex;flex-direction:column;gap:12px;padding:16px">
+              <strong style="font-size:15px">自定义语音唤醒词</strong>
+              <p style="margin:0;font-size:12.5px;opacity:.72">支持用逗号分隔多个唤醒词（如「小袋小袋,你好口袋」）。开启唤醒词模式后，说出唤醒词即可触发。</p>
+              <input id="wake-phrase-input" type="text" maxlength="40" placeholder="例如：小袋小袋" value="${escAttr(cur.phrase)}" style="padding:10px 12px;border-radius:10px;border:1px solid rgba(15,23,42,.18);font-size:14px" />
+              <div style="display:flex;flex-wrap:wrap;gap:6px">
+                ${['小袋小袋','你好口袋','口袋助手','贾维斯'].map(pr=>`<button type="button" data-wake-preset="${pr}" style="border:1px solid rgba(15,23,42,.14);background:rgba(64,90,79,.08);padding:4px 10px;border-radius:999px;font-size:12px;cursor:pointer">${pr}</button>`).join('')}
+              </div>
+              <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+                <button type="button" data-wake-cancel style="padding:7px 14px;border-radius:9px;border:1px solid rgba(15,23,42,.14);background:transparent">取消</button>
+                <button type="submit" style="padding:7px 16px;border-radius:9px;border:0;background:#2f6b56;color:#fff;font-weight:600">保存</button>
+              </div>
+            </form>`;
+            for (const preset of dlg.querySelectorAll('[data-wake-preset]')) {
+              preset.onclick = () => { dlg.querySelector('#wake-phrase-input').value = preset.dataset.wakePreset; };
+            }
+            dlg.querySelector('[data-wake-cancel]').onclick = () => dlg.close();
+            dlg.querySelector('form').onsubmit = e => {
+              e.preventDefault();
+              const val = dlg.querySelector('#wake-phrase-input').value.trim();
+              if (!val) return showToast('请输入至少一个唤醒词', true);
+              const saved = setWakeWordCfg({ enabled: true, phrase: val });
+              showToast(`唤醒词已设为「${saved.phrase}」并自动开启`);
+              dlg.close();
+              redraw();
+            };
+            dlg.onclose = () => dlg.remove();
+            document.body.appendChild(dlg);
+            dlg.showModal();
+            break;
+          }
           case 'changelog':
             showChangelogModal({ auto: false });break;
           case 'ota-check':

@@ -7,6 +7,7 @@ const PhoneAgent = registerPlugin('PhoneAgent');
 const RELAY_STORE_KEY = 'frame_relay_v1';
 const AGENT_CFG_KEY = 'pocket.voice_agent.cfg.v1';
 const NO_A11Y_PREF_KEY = 'pocket.voice.no_a11y_mode.v1';
+const WAKE_WORD_KEY = 'pocket.voice.wake_word.v1';
 const VOICE_TOOLS_NO_A11Y = CHAT_TOOL_SCHEMAS.filter(t => t?.function?.name !== 'control_phone');
 
 function getNoA11yPref() {
@@ -14,6 +15,37 @@ function getNoA11yPref() {
 }
 function setNoA11yPref(on) {
   try { localStorage.setItem(NO_A11Y_PREF_KEY, on ? '1' : '0'); } catch { /* ignore */ }
+}
+function getWakeWordCfg() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(WAKE_WORD_KEY) || 'null');
+    if (raw && typeof raw === 'object') {
+      const phrase = String(raw.phrase || '').trim() || '小袋小袋';
+      return { enabled: Boolean(raw.enabled), phrase };
+    }
+  } catch { /* ignore */ }
+  return { enabled: false, phrase: '小袋小袋' };
+}
+function matchWakeWordText(raw, phraseStr) {
+  const s = String(raw || '').trim();
+  const phrases = String(phraseStr || '').split(/[,，、;；\s]+/).map(p => p.trim()).filter(Boolean);
+  if (!s || !phrases.length) return null;
+  const lower = s.toLowerCase();
+  for (const p of phrases) {
+    const lp = p.toLowerCase();
+    const idx = lower.indexOf(lp);
+    if (idx >= 0) {
+      return s.slice(idx + p.length).replace(/^[\s，,。！!？?：:、]+/, '').trim();
+    }
+  }
+  return null;
+}
+function emitVoiceThread(goal, summary, ok = true, process = []) {
+  const g = String(goal || '').trim();
+  if (!g) return;
+  window.dispatchEvent(new CustomEvent('pocket-voice-thread', {
+    detail: { goal: g, summary: String(summary || (ok ? '已完成' : '未完成')).trim(), ok: Boolean(ok), process: Array.isArray(process) ? process : [], ts: Date.now() }
+  }));
 }
 
 function matchInAppNavigation(goal) {
@@ -497,12 +529,37 @@ function withHardTimeout(promise, ms, errMsg) {
           listening = false;
           voiceLevel = 0;
           if (inputDraft) {
+            const wakeCfg = getWakeWordCfg();
+            if (wakeCfg.enabled) {
+              const rest = matchWakeWordText(inputDraft, wakeCfg.phrase);
+              const now = Date.now();
+              if (rest !== null) {
+                window.__pocketVoiceAwakeUntil = now + 12000;
+                if (!rest) {
+                  liveCaption = `已唤醒（${wakeCfg.phrase}），请说指令…`;
+                  renderOverlay();
+                  scheduleNextListen(260);
+                  return;
+                }
+                inputDraft = rest;
+              } else if (now <= (window.__pocketVoiceAwakeUntil || 0)) {
+                window.__pocketVoiceAwakeUntil = now + 8000;
+              } else {
+                liveCaption = `等待唤醒词「${wakeCfg.phrase}」…`;
+                renderOverlay();
+                scheduleNextListen(360);
+                return;
+              }
+            }
             runAgentTask(inputDraft);
           } else {
             liveCaption = '没听清，点波形重试或点右侧键盘输入';
             renderOverlay();
           }
         }
+      }));
+      listeners.push(await PhoneAgent.addListener('voiceTaskDone', evt => {
+        emitVoiceThread(evt?.goal, evt?.summary, evt?.ok !== false, evt?.process || []);
       }));
       listeners.push(await PhoneAgent.addListener('voiceError', evt => {
         listening = false;
@@ -901,6 +958,7 @@ function withHardTimeout(promise, ms, errMsg) {
       if (inApp && typeof navigate === 'function') {
         navigate(inApp.route, inApp.sub);
         running = false;
+        emitVoiceThread(goal, `已打开「${inApp.label}」`, true);
         liveCaption = `已打开「${inApp.label}」 · 继续说下一句`;
         renderOverlay();
         showToast?.(`已打开${inApp.label}`);
@@ -922,6 +980,7 @@ function withHardTimeout(promise, ms, errMsg) {
           try {
             const r = await apiPerformAction(noA11yShortcut);
             running = false;
+            emitVoiceThread(goal, r?.ok ? `已${noA11yShortcut.label}` : `未找到：${noA11yShortcut.label}`, Boolean(r?.ok));
             liveCaption = r?.ok ? `已${noA11yShortcut.label} · 继续说下一句` : `未找到：${noA11yShortcut.label}`;
             renderOverlay();
             if (r?.ok) showToast?.(`已${noA11yShortcut.label}`);
@@ -988,6 +1047,7 @@ function withHardTimeout(promise, ms, errMsg) {
           }
         }
         running = false;
+        emitVoiceThread(goal, ans || '已处理完成', true);
         liveCaption = ans || '已处理完成 · 继续说下一句';
         renderOverlay();
         if (sessionActive && !window.__mockPhoneAgent) scheduleNextListen(1800);
@@ -1496,6 +1556,10 @@ function withHardTimeout(promise, ms, errMsg) {
     if (myAct !== activateGen || !sessionActive) return;
     await ensureNativeListeners();
     if (myAct !== activateGen || !sessionActive) return;
+    if (hasNativePhoneAgent() && !window.__mockPhoneAgent) {
+      const wc = getWakeWordCfg();
+      PhoneAgent.setWakeWordConfig?.({ enabled: wc.enabled, phrase: wc.phrase }).catch?.(() => {});
+    }
     overlay = document.createElement('div');
     overlay.id = 'skydive-overlay';
     document.body.appendChild(overlay);
