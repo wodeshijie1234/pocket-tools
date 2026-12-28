@@ -1,16 +1,28 @@
-import {createElement,ChevronRight,Clapperboard,SmilePlus,Video,Film,FileText,Flame,CalendarDays,QrCode,ShieldCheck,Trophy,Activity,Plus,Search,CheckCircle,ScanText,Clock} from 'lucide';
-import {recentTools} from './tool-usage.js';
+import {registerPlugin} from '@capacitor/core';
+import {createElement,ChevronRight,Clapperboard,SmilePlus,Video,Film,FileText,Flame,CalendarDays,QrCode,ShieldCheck,Trophy,Activity,Plus,Search,Check,CheckCircle,ScanText,Clock,MessagesSquare} from 'lucide';
 import {librarySummary} from './library.js';
 import {prefs} from './system-preferences.js';
 import {getLatestCinemaSummary} from './cinema-api.js';
+
+const ScheduledTask = registerPlugin('ScheduledTask');
 const icon=shape=>createElement(shape,{'aria-hidden':'true','stroke-width':1.7}).outerHTML;
 const esc=value=>String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const short=value=>String(value || '').replace(/\s+/g,' ').slice(0,80);
 const clock=ts=>new Date(ts).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
 const time=ts=>new Date(ts).toDateString()===new Date().toDateString() ? '今天 '+clock(ts) : new Date(ts).toLocaleDateString('zh-CN',{month:'numeric',day:'numeric'})+' '+clock(ts);
+const repeatLabel=r=>r==='daily'?'每天':r==='weekly'?'每周':'仅一次';
+const relCountdown=ts=>{
+  const diff=Math.max(0,Number(ts)-Date.now());
+  const mins=Math.round(diff/60000);
+  if(mins<1) return '即将触发';
+  if(mins<60) return `距现在 ${mins} 分钟`;
+  const hrs=Math.floor(mins/60), rm=mins%60;
+  if(hrs<24) return rm ? `距现在 ${hrs} 小时 ${rm} 分` : `距现在 ${hrs} 小时`;
+  return `距现在 ${Math.floor(hrs/24)} 天`;
+};
 const tools=[
   ['cinema',Film,'口袋影院','热剧大片、动漫短剧与豆瓣TOP250，无广弹幕秒播','rose','探索'],
   ['aihot',Flame,'GitHub AI 热榜','每日高热度 AI 开源项目排行与速读','ochre','探索'],
+  ['monitor',Activity,'服务监控','模型服务首字耗时与站点可用性实时巡检','blue','探索'],
   ['gif',Clapperboard,'动图工坊','截取视频，生成和分享动图','blue','创作'],
   ['stickerai',SmilePlus,'AI 表情包','输入 Prompt 秒出动态 GIF 表情包','ochre','创作'],
   ['douyin',Video,'全网去水印','支持抖音/小红书/快手/B站/微博等无水印下载','rose','创作'],
@@ -24,7 +36,6 @@ const tools=[
 ];
 
 export function createChengkongShell({navigate,showToast,getSummaries,getLifeSummaries,getHomeData,resumeConversation,loadAiHotPreview,openGif}) {
-  const row=(name,glyph,title,note,tone='blue',sub='')=>`<button type="button" class="chengkong-row" data-q-tool="${name}" data-q-sub="${sub}"><span class="chengkong-symbol ${tone}">${icon(glyph)}</span><span class="chengkong-row-copy"><strong>${esc(title)}</strong><small>${esc(note)}</small></span>${icon(ChevronRight)}</button>`;
   function bind(root){
     for(const button of root.querySelectorAll('[data-q-tool]')) button.onclick=()=>navigate(button.dataset.qTool,button,button.dataset.qSub);
     for(const button of root.querySelectorAll('[data-q-gif]')) button.onclick=()=>openGif(button.dataset.qGif);
@@ -33,51 +44,63 @@ export function createChengkongShell({navigate,showToast,getSummaries,getLifeSum
   let homeRevision=0;
   let aiHotLoaded=false;
   let aiHotFetching=false;
+  let activeToolsFilter='全部';
+
+  async function refreshSchedCard(){
+    const card=document.querySelector('#home-sched-card');
+    const cntEl=document.querySelector('#home-sched-count');
+    if(!card) return;
+    let list=[];
+    try {
+      const hasNative=Array.isArray(window.Capacitor?.PluginHeaders) && window.Capacitor.PluginHeaders.some(p=>p.name==='ScheduledTask');
+      if(hasNative){
+        const r=await ScheduledTask.list();
+        if(Array.isArray(r?.tasks)) list=r.tasks;
+      }
+    } catch { /* fallback empty */ }
+    if(cntEl) cntEl.textContent=list.length ? `全部 ${list.length} 个` : '新建';
+    if(!list.length){
+      card.innerHTML=`<button type="button" class="sd-next is-empty" data-q-tool="schedtask"><span class="sd-l"><small>定时任务</small><b>--:--</b></span><span class="sd-r"><strong>暂无待执行任务</strong><span>点击新建定时控机或提醒，清后台也能触发</span></span><span class="tg">新建</span></button>`;
+      bind(card);
+      return;
+    }
+    const pending=list.filter(x=>x.status!=='done').sort((a,b)=>(a.triggerAt||0)-(b.triggerAt||0));
+    const done=list.filter(x=>x.status==='done').sort((a,b)=>(b.triggerAt||0)-(a.triggerAt||0));
+    const first=pending[0] || done[0];
+    const rest=[...pending.slice(pending[0]?1:0), ...done.slice(pending[0]?0:1)].slice(0,2);
+    const firstType=first.type==='notify'?'提醒':'执行';
+    const firstSub=first.status==='done'
+      ? `${repeatLabel(first.repeat)} · ${firstType} · 已执行`
+      : `${repeatLabel(first.repeat)} · ${firstType} · ${relCountdown(first.triggerAt)}`;
+    const nextHtml=`<button type="button" class="sd-next" data-q-tool="schedtask">
+      <span class="sd-l"><small>${first.status==='done'?'最近':'下一条'}</small><b>${clock(first.triggerAt||Date.now())}</b></span>
+      <span class="sd-r"><strong>${esc(first.goal||'定时任务')}</strong><span>${esc(firstSub)}</span></span>
+      ${first.status==='done'?`<span class="tg-done">${icon(Check)}已执行</span>`:`<span class="tg">${firstType}</span>`}
+    </button>`;
+    const rowsHtml=rest.map(r=>{
+      const tp=r.type==='notify'?'提醒':'执行';
+      return `<button type="button" class="sd-row" data-q-tool="schedtask">
+        <span class="tm">${clock(r.triggerAt||Date.now())}</span>
+        <span class="sc"><strong>${esc(r.goal||'定时任务')}</strong><small>${repeatLabel(r.repeat)} · ${tp}</small></span>
+        ${r.status==='done'?`<span class="tg-done">${icon(Check)}已执行</span>`:`<span class="tg">${tp}</span>`}
+      </button>`;
+    }).join('');
+    card.innerHTML=nextHtml+rowsHtml;
+    bind(card);
+  }
+
   async function refreshHome(){
     const revision=++homeRevision,data=getHomeData(),thread=prefs().preview?data.recentConversation:null;
     const info=getLifeSummaries();
-    const daySubEl=document.querySelector('#b-day');
-    if(daySubEl) daySubEl.textContent=info.daySummary || '添加重要日子';
     const cinInfo=getLatestCinemaSummary();
-    const cinTitleEl=document.querySelector('#home-cinema-title');
-    const cinSubEl=document.querySelector('#b-cinema');
-    if(cinTitleEl) cinTitleEl.textContent=cinInfo.title;
-    if(cinSubEl) cinSubEl.textContent=cinInfo.sub;
-    const chatMini=document.querySelector('#home-chat-mini');
-    if(chatMini){
-      const lbl=document.querySelector('#home-chat-label');
-      const titleEl=document.querySelector('#home-thread-title');
-      const prevEl=document.querySelector('#home-thread-preview');
-      if(thread){
-        if(lbl) lbl.textContent='继续对话';
-        if(titleEl) titleEl.textContent=short(thread.title) || '最近对话';
-        if(prevEl) prevEl.textContent=short(thread.preview) || '点击继续对话';
-      } else {
-        if(lbl) lbl.textContent='AI 对话';
-        if(titleEl) titleEl.textContent='开始新对话';
-        if(prevEl) prevEl.textContent='直连你的中转站模型';
-      }
-      chatMini.onclick=e=>{
-        if(thread) resumeConversation(thread.stationId,thread.threadId);
-        navigate('relay',e.currentTarget,'chat');
-      };
-    }
-    const recents=prefs().history?recentTools().slice(0,2):[],target=document.querySelector('#home-recents');
-    if(target){
-      target.innerHTML=recents.map(item=>{
-        const found=tools.find(t=>t[0]===item.id);
-        if(!found) return '';
-        const [name,,title]=found;
-        return `<button type="button" data-q-tool="${name}">${title}</button>`;
-      }).join('');
-      bind(target);
-    }
+    void refreshSchedCard();
+
     if(loadAiHotPreview && !aiHotLoaded && !aiHotFetching){
       aiHotFetching=true;
       const box=document.querySelector('#home-aihot-preview');
       const paintTop=list=>{
         if(!box || !list?.length) return;
-        box.innerHTML=list.map((repo,i)=>`<button type="button" class="home-brief-row" data-q-tool="aihot"><span class="brief-rank top-${i+1}">#${i+1}</span><span class="brief-copy"><strong>${esc(repo.name)}</strong><small>${esc(repo.zhDescription || repo.description)}</small></span><span class="brief-star">★ ${formatStars(repo.stars)}</span></button>`).join('');
+        box.innerHTML=list.map((repo,i)=>`<button type="button" class="home-hrow3" data-q-tool="aihot"><span class="brief-rank top-${i+1}">#${i+1}</span><strong>${esc(repo.name)}</strong><span class="brief-star">★ ${formatStars(repo.stars)}</span></button>`).join('');
         bind(box);
       };
       loadAiHotPreview(3, paintTop).then(res=>{
@@ -92,31 +115,66 @@ export function createChengkongShell({navigate,showToast,getSummaries,getLifeSum
         paintTop(res.items);
       }).catch(()=>{ aiHotFetching=false; });
     }
+
     let gifs;
     try{gifs=await librarySummary();}catch{}
     if(revision!==homeRevision)return;
-    const records=data.activity.map(item=>({...item,route:'monitor',sub:item.kind}));
-    if(gifs?.latest)records.push({title:'动图已生成 · '+gifs.latest.filename,ts:gifs.latest.created,state:'gif',route:'gif'});
-    const list=records.sort((a,b)=>b.ts-a.ts).slice(0,3);
+
+    // Build 2 crisp side-by-side activity square cards (布局 3D)
+    const cards=[];
+    const act0=data.activity?.[0];
+    if(act0){
+      cards.push({ tone:'blue', glyph:Activity, title:act0.title, sub:time(act0.ts), route:'monitor', subRoute:act0.kind || '' });
+    }
+    if(gifs?.latest){
+      cards.push({ tone:'ochre', glyph:Clapperboard, title:'动图已生成', sub:time(gifs.latest.created), route:'gif', subRoute:'' });
+    }
+    if(cards.length<2 && thread){
+      cards.push({ tone:'teal', glyph:MessagesSquare, title:thread.title || '最近对话', sub:time(thread.updated || Date.now()), route:'relay', subRoute:'chat' });
+    }
+    if(cards.length<2){
+      cards.push({ tone:'rose', glyph:Film, title:cinInfo.title || '口袋影院', sub:cinInfo.sub || '弹幕无广秒播', route:'cinema', subRoute:'' });
+    }
+    if(cards.length<2){
+      cards.push({ tone:'violet', glyph:CalendarDays, title:'纪念与倒数日', sub:info.daySummary || '记录重要日子', route:'days', subRoute:'' });
+    }
     const activity=document.querySelector('#home-activity');
-    const recentSec=document.querySelector('#home-recent-section');
-    if(recentSec) recentSec.hidden=!list.length && !recents.length;
     if(activity){
-      activity.hidden=!list.length;
-      activity.innerHTML=list.length?list.map(item=>`<button type="button" class="activity-row" data-q-tool="${item.route}" data-q-sub="${item.sub || ''}"><span class="activity-dot ${item.state}">${icon(item.state==='gif'?CheckCircle:Activity)}</span><span><strong>${esc(item.title)}</strong><small>${time(item.ts)}</small></span>${icon(ChevronRight)}</button>`).join(''):'';
+      activity.innerHTML=cards.slice(0,2).map(c=>`
+        <button type="button" class="home-dc" data-q-tool="${c.route}" data-q-sub="${c.subRoute}">
+          <span class="dc-s ${c.tone}">${icon(c.glyph)}</span>
+          <strong>${esc(c.title)}</strong>
+          <small>${esc(c.sub)}</small>
+        </button>`).join('');
       bind(activity);
     }
   }
+
   function renderTools(root){
-    root.innerHTML=`<div class="chengkong-tools tool-pane"><p class="page-description">十个随身工具，按需取用。</p><label class="tool-search">${icon(Search)}<input id="tool-search" type="search" placeholder="搜索工具" aria-label="搜索工具" autocomplete="off" /></label><div id="tool-directory"></div><p id="tool-no-results" class="home-empty" hidden>没有找到匹配工具，试试“影院”或“表情包”。</p></div>`;
-    const search=root.querySelector('#tool-search'),directory=root.querySelector('#tool-directory');
+    const groups=['全部','探索','创作','日常记录','安全与传递'];
+    root.innerHTML=`<div class="chengkong-tools tool-pane tools-3d">
+      <label class="tool-search">${icon(Search)}<input id="tool-search" type="search" placeholder="搜索工具" aria-label="搜索工具" autocomplete="off" /></label>
+      <div class="tools-chips" id="tools-chips">${groups.map(g=>`<button type="button" class="chipx ${g===activeToolsFilter?'on':''}" data-g="${g}">${g}</button>`).join('')}</div>
+      <div class="tgrid" id="tool-directory"></div>
+      <p id="tool-no-results" class="home-empty" hidden>没有找到匹配工具，试试“影院”或“表情包”。</p>
+    </div>`;
+    const search=root.querySelector('#tool-search'),directory=root.querySelector('#tool-directory'),chips=root.querySelector('#tools-chips');
     const draw=()=>{
-      const query=search.value.trim().toLowerCase(),matches=tools.filter(t=>[t[2],t[3],t[5]].join(' ').toLowerCase().includes(query));
-      directory.innerHTML=['探索','创作','日常记录','安全与传递'].map(group=>{
-        const items=matches.filter(t=>t[5]===group);
-        return items.length ? `<section class="directory-section"><h3 class="chengkong-section">${group}</h3><div class="directory-group">${items.map(t=>row(...t.slice(0,5))).join('')}</div></section>` : '';
+      const query=search.value.trim().toLowerCase();
+      const matches=tools.filter(t=>(activeToolsFilter==='全部' || t[5]===activeToolsFilter) && [t[2],t[3],t[5]].join(' ').toLowerCase().includes(query));
+      directory.innerHTML=matches.map(([id,glyph,title,desc,tn])=>{
+        const lbl=title==='GitHub AI 热榜'?'GitHub<br>AI 热榜':esc(title);
+        return `<button type="button" class="tt" data-q-tool="${id}" title="${esc(desc)}"><span class="tsym ${tn}">${icon(glyph)}</span><strong>${lbl}</strong></button>`;
       }).join('');
-      root.querySelector('#tool-no-results').hidden=matches.length>0;bind(directory);
+      root.querySelector('#tool-no-results').hidden=matches.length>0;
+      bind(directory);
+    };
+    chips.onclick=e=>{
+      const b=e.target.closest('[data-g]');
+      if(!b) return;
+      activeToolsFilter=b.dataset.g;
+      for(const x of chips.querySelectorAll('.chipx')) x.classList.toggle('on', x===b);
+      draw();
     };
     search.oninput=draw;draw();
   }

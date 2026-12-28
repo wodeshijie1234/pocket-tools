@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.8.7';
+export const APP_VERSION = '5.8.8';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.8.8',
+    date: '2026-12-28',
+    title: '全新「3D 层次混排」首页与 4 列工具宫格布局',
+    items: ['按 3D 层次混排方案重构首页（定时任务色块大卡+细行、最近动态双列方卡、AI 开源风向标金银铜徽章行，一屏尽览）；工具页升级为搜索 + 分类胶囊 + 4 列精致圆角宫格。']
+  },
   {
     version: '5.8.7',
     date: '2026-12-28',

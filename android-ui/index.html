@@ -26,65 +26,42 @@
     <input id="file-input" type="file" multiple accept="video/*" hidden />
     <div id="maker">
     <section id="empty-state" class="home" aria-label="口袋妖怪首页">
-      <div class="home-inner">
-        <header class="home-top">
-          <div class="brand"><img src="/app-icon.svg" alt="" width="38" height="38" /><div class="brand-copy"><span class="brand-name">口袋妖怪</span><small>YOUR EVERYDAY POCKET</small></div></div>
-          <div class="home-meta"><time id="home-date"></time>
-            <button id="home-status" type="button" aria-label="打开服务状态监控"><span class="dot"></span><span>查看服务状态</span></button>
+      <div class="home-inner home-3d">
+        <header class="home-top home-top-3d">
+          <div class="brand"><img src="/app-icon.svg" alt="" width="36" height="36" /><span class="brand-name">口袋妖怪</span></div>
+          <div class="home-meta home-meta-3d"><time id="home-date"></time>
+            <button id="home-status" type="button" aria-label="打开服务状态监控"><span class="dot"></span><span>服务正常</span></button>
           </div>
         </header>
-        <section class="home-chat-hero-wrap" aria-label="AI 对话入口">
-          <button type="button" id="home-chat-mini" class="home-chat-hero">
-            <span class="home-tool-symbol chat"><i data-lucide="messages-square"></i></span>
-            <span class="home-chat-hero-copy">
-              <small id="home-chat-label">AI 对话</small>
-              <strong id="home-thread-title">开始新对话</strong>
-              <span class="home-mini-sub" id="home-thread-preview">直连你的中转站模型</span>
-            </span>
-            <span class="home-chat-hero-pill">进入对话<i data-lucide="chevron-right"></i></span>
-          </button>
+
+        <section class="home-section home-sd-sec" aria-labelledby="home-sched-title">
+          <div class="home-section-head">
+            <h2 id="home-sched-title">定时任务</h2>
+            <button type="button" class="home-sec-more" id="home-sched-more" data-tool="schedtask"><span id="home-sched-count">全部</span><i data-lucide="chevron-right"></i></button>
+          </div>
+          <div class="home-sd-card" id="home-sched-card">
+            <div class="home-brief-placeholder">正在加载定时任务…</div>
+          </div>
         </section>
-        <section class="home-monitor-stack" aria-label="服务状态">
-          <button class="monitor-tile" data-tool="monitor" data-monitor="ai" type="button">
-            <i class="home-icon" data-lucide="activity"></i>
-            <span class="monitor-info"><strong>模型服务状态监控</strong><small></small><time></time></span>
-            <span class="home-latest" data-home-latest="ai"><b>—</b><small>未检测</small></span><span class="b-bars" hidden></span>
-            <i class="home-row-chevron" data-lucide="chevron-right"></i>
-          </button>
-          <button class="monitor-tile" data-tool="monitor" data-monitor="http" type="button">
-            <i class="home-icon" data-lucide="globe"></i>
-            <span class="monitor-info"><strong>站点状态监控</strong><small></small><time></time></span>
-            <span class="home-latest" data-home-latest="http"><b>—</b><small>未检测</small></span><span class="b-bars" hidden></span>
-            <i class="home-row-chevron" data-lucide="chevron-right"></i>
-          </button>
+
+        <section class="home-section home-dd-sec" id="home-recent-section" aria-labelledby="home-recent-title">
+          <div class="home-section-head">
+            <h2 id="home-recent-title">最近动态</h2>
+            <button type="button" class="home-sec-more" id="home-activity-more" data-tool="monitor"><span>全部</span><i data-lucide="chevron-right"></i></button>
+          </div>
+          <div class="home-dd-grid" id="home-activity"></div>
         </section>
+
         <section class="home-section home-brief-section" aria-labelledby="home-aihot-title">
           <div class="home-section-head">
             <h2 id="home-aihot-title">今日 AI 开源风向标</h2>
-            <button type="button" id="home-aihot-more" data-tool="aihot">完整热榜<i data-lucide="chevron-right"></i></button>
+            <button type="button" class="home-sec-more" id="home-aihot-more" data-tool="aihot"><span>完整热榜</span><i data-lucide="chevron-right"></i></button>
           </div>
-          <div class="home-brief-card" id="home-aihot-preview">
+          <div class="home-brief-card is-compact" id="home-aihot-preview">
             <div class="home-brief-placeholder">正在加载今日 GitHub AI 热榜 TOP 3…</div>
           </div>
         </section>
-        <section class="home-mini-pair" aria-label="快捷概览">
-          <button type="button" id="home-cinema-mini" class="home-mini-card" data-tool="cinema">
-            <span class="home-mini-head"><span class="home-tool-symbol cinema"><i data-lucide="film"></i></span><small>随身放映厅</small></span>
-            <strong id="home-cinema-title">口袋影院</strong>
-            <span class="home-mini-sub" id="b-cinema">热剧大片 · 弹幕无广秒播</span>
-          </button>
-          <button type="button" id="home-days-mini" class="home-mini-card" data-tool="days">
-            <span class="home-mini-head"><span class="home-tool-symbol days"><i data-lucide="calendar-days"></i></span><small>置顶日程</small></span>
-            <strong id="home-day-title">纪念与倒数日</strong>
-            <span class="home-mini-sub" id="b-day">添加重要日子</span>
-          </button>
-        </section>
-        <section class="home-section" id="home-recent-section" hidden>
-          <div class="home-section-head"><h2>最近动态</h2><div id="home-recents"></div></div>
-          <div class="home-activity-list">
-            <div id="home-activity"></div>
-          </div>
-        </section>
+
         <div class="legacy-gif-hooks" hidden aria-hidden="true"><section class="gif-tile"><div id="gif-links"></div><button id="select-button" type="button">选择视频</button></section></div>
       </div>
     </section>
