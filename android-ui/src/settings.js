@@ -13,6 +13,7 @@ import {checkForOtaUpdate,readOtaConfig,saveOtaConfig} from './ota-updater.js';
 import {probeHttp} from './net-bridge.js';
 
 const PhoneAgent = registerPlugin('PhoneAgent');
+const ScheduledTask = registerPlugin('ScheduledTask');
 const NO_A11Y_PREF_KEY = 'pocket.voice.no_a11y_mode.v1';
 const WAKE_WORD_KEY = 'pocket.voice.wake_word.v1';
 const getNoA11yPref = () => { try { return localStorage.getItem(NO_A11Y_PREF_KEY) === '1'; } catch { return false; } };
@@ -101,7 +102,7 @@ async function loadRepoContributors(pane) {
   } catch { /* keep fallback list */ }
 }
 
-export const settingsTitles={settings:'设置',appearance:'外观与显示',notices:'通知管理',background:'后台与权限',
+export const settingsTitles={settings:'设置',auth:'授权管理',appearance:'外观与显示',notices:'通知管理',background:'后台与权限',
   privacy:'隐私与安全',storage:'存储与备份',general:'通用设置',about:'Contributions 与关于'};
 const version=APP_VERSION;
 const icon=shape=>createElement(shape,{'aria-hidden':'true','stroke-width':1.7}).outerHTML;
@@ -147,6 +148,7 @@ const home=(p,alerts)=>{
       toggle('otaAuto','启动自动检查更新',otaAuto,'有新版本时弹窗提醒一键升级')+
       toggle('haptics','触觉反馈',p.haptics,'点击与切换时轻柔振动')),
     section('外观与系统',
+      categories('auth',ShieldCheck,'teal','全部 6 项核心权限一站式检测与开启')+
       categories('appearance',Palette,'violet',`${choices.theme[p.theme]}配色 · ${choices.font[p.font]}字号`)+
       categories('general',SlidersHorizontal,'teal',`启动进${choices.start[p.start]} · 最近工具${state(p.history)}`)+
       categories('notices',Bell,'ochre',`模型${state(alerts.ai)} · 站点${state(alerts.http)}`)+
@@ -157,6 +159,45 @@ const home=(p,alerts)=>{
       categories('about',Sparkles,'violet','Contributions 贡献者 · 应用信息与使用说明'))
   ].join('');
 };
+function authPage(st) {
+  const s = st || {};
+  const loaded = Boolean(s._loaded);
+  const items = [
+    { key: 'auth-a11y', title: '无障碍服务权限', ok: Boolean(s.accessibilityEnabled), note: s.a11yPathHint || '跨应用语音控机与自动操作核心权限' },
+    { key: 'auth-mic', title: '麦克风录音权限', ok: Boolean(s.micGranted), note: '语音控机、连续对话与常驻唤醒词监听必需' },
+    { key: 'auth-overlay', title: '悬浮窗显示权限', ok: Boolean(s.overlayGranted), note: '跨应用展示执行胶囊、停止按钮与后台 Siri 彩球' },
+    { key: 'auth-alarm', title: '精确闹钟权限', ok: Boolean(s.exactAlarmGranted), note: '确保定时任务到点准时拉起执行与提醒' },
+    { key: 'auth-noti', title: '系统通知权限', ok: Boolean(s.notificationsEnabled), note: '常驻唤醒保活状态栏、定时提醒与服务异常告警' },
+    { key: 'auth-battery', title: '电池无限制（防杀后台）', ok: Boolean(s.batteryIgnored), note: '防止锁屏或切后台时被系统省电策略杀掉进程' }
+  ];
+  const readyCount = items.filter(it => it.ok).length;
+  const allReady = loaded && readyCount === items.length;
+  const pct = loaded ? Math.round((readyCount / items.length) * 100) : 0;
+  const badge = ok => !loaded
+    ? '<span class="auth-badge is-wait">检测中…</span>'
+    : (ok ? '<span class="auth-badge is-ok">✓ 已开启</span>' : '<span class="auth-badge is-off">去开启</span>');
+  return [
+    `<section class="auth-hero ${allReady ? 'is-ready' : ''}">
+      <div class="auth-hero-top">
+        <div>
+          <strong>${!loaded ? '正在检测全部权限…' : (allReady ? '全部 6 项权限已就绪' : `已开启 ${readyCount} / ${items.length} 项权限`)}</strong>
+          <small>${allReady ? '当前已解锁满血体验，所有功能均可正常使用。' : `当前机型：${escAttr(s.brandLabel || 'Android')} · 逐项点开下方「去开启」即可完成授权。`}</small>
+        </div>
+        <button type="button" class="auth-refresh-btn" data-sys="auth-refresh">${icon(RefreshCw)}<span>刷新</span></button>
+      </div>
+      <div class="auth-progress"><i style="width:${pct}%"></i></div>
+    </section>`,
+    section('核心权限清单（全部开启即可满血使用）',
+      items.map(it =>
+        `<button type="button" class="sys-item auth-row" data-sys="${it.key}">${label(it.title, it.note)}${badge(it.ok)}${icon(ChevronRight)}</button>`
+      ).join('')
+    ),
+    section('国产机型后台防杀增强（推荐）',
+      row('自启动管理', '前往开启', 'startup', '小米 / 荣耀 / OPPO / vivo 建议打开自启动，避免重启或久放后唤醒失效') +
+      row('应用信息详情页', '打开', 'permissions', '若某项系统设置被拦截，可在此页面手动逐项授权')
+    )
+  ].join('');
+}
 function appearance(p) {
   return section('主题配色',`<div class="theme-options">${Object.entries(choices.theme).map(([id,name])=>`<button data-pref-choice="theme" data-value="${id}" aria-pressed="${p.theme===id}"><span class="theme-card"><i></i><i></i><i></i></span><span>${name}${p.theme===id?icon(Check):''}</span></button>`).join('')}</div>`)+
     section('显示',choice(p,'mode','深色模式')+choice(p,'font','字体大小'))+
@@ -258,7 +299,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
     const lastScroll=keep?root.scrollTop:0;
     const p=prefs(),data=net.getHomeData(),mobile=onDevice();
     const draw=(d,status)=>({
-      settings:()=>home(p,data.alerts),appearance:()=>appearance(p),general:()=>general(p),
+      settings:()=>home(p,data.alerts),auth:()=>authPage(d),appearance:()=>appearance(p),general:()=>general(p),
       privacy:()=>privacy(p,d),notices:()=>notices(p,data.alerts,status,net.notices.native()),
       background:()=>background(net.getBentoSummaries().groups,d),about,storage
     })[name]();
@@ -271,6 +312,32 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
     const fail=e=>showToast(e?.message || '未能完成操作，请重试',true);
     if(name==='about') {
       void loadRepoContributors(pane);
+    }
+    const refreshAuth = async () => {
+      if (!active() || name !== 'auth') return;
+      if (!mobile) {
+        pane.innerHTML = authPage({ _loaded: true, brandLabel: '浏览器预览', accessibilityEnabled: false, micGranted: false, overlayGranted: false, exactAlarmGranted: false, notificationsEnabled: false, batteryIgnored: false });
+        return;
+      }
+      const [pa, alarm] = await Promise.all([
+        PhoneAgent.getStatus?.().catch?.(() => ({})) || {},
+        ScheduledTask.exactAlarmStatus?.().catch?.(() => ({ canSchedule: true })) || { canSchedule: true }
+      ]);
+      if (!active()) return;
+      const pos = root.scrollTop;
+      pane.innerHTML = authPage({
+        _loaded: true,
+        ...pa,
+        exactAlarmGranted: alarm?.canSchedule !== false
+      });
+      root.scrollTop = pos;
+    };
+    if (name === 'auth') {
+      void refreshAuth();
+      if (typeof window.__pocketAuthResumeCleanup === 'function') window.__pocketAuthResumeCleanup();
+      const onRes = () => { if (active() && name === 'auth') void refreshAuth(); };
+      window.addEventListener('frame-resume', onRes);
+      window.__pocketAuthResumeCleanup = () => window.removeEventListener('frame-resume', onRes);
     }
     if(name==='storage') {
       storageSummary(pane,data.storage).catch(fail);
@@ -336,6 +403,18 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
           case 'test': await net.notices.test();break;
           case 'permission': case 'channel': await net.notices.permission(action==='permission');redraw();break;
           case 'sync': await net.syncSchedules();redraw();break;
+          case 'auth-refresh': await refreshAuth();showToast('已刷新权限状态');break;
+          case 'auth-a11y': await PhoneAgent.openAccessibilitySettings?.().catch?.(() => Device.open({ page: 'accessibility' }));break;
+          case 'auth-mic': {
+            const mr = await PhoneAgent.requestMicPermission?.().catch?.(() => null);
+            if (mr?.granted) { showToast('麦克风权限已开启'); await refreshAuth(); }
+            else { await Device.open({ page: 'permissions' }); }
+            break;
+          }
+          case 'auth-overlay': await PhoneAgent.openOverlaySettings?.().catch?.(() => Device.open({ page: 'permissions' }));break;
+          case 'auth-alarm': await ScheduledTask.openExactAlarmSettings?.().catch?.(() => Device.open({ page: 'permissions' }));break;
+          case 'auth-noti': await net.notices.permission(true);await refreshAuth();break;
+          case 'auth-battery': await Device.open({ page: 'battery' });break;
           case 'accessibility': case 'battery': case 'permissions': case 'startup': case 'security':
             await Device.open({page:action});break;
           case 'wake-phrase': {

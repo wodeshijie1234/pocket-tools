@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.8.3';
+export const APP_VERSION = '5.8.4';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.8.4',
+    date: '2026-12-28',
+    title: '设置新增一站式「授权管理」中心',
+    items: ['在「设置 → 授权管理」集中整合无障碍、麦克风、悬浮窗、精确闹钟、通知与电池防杀全部 6 项核心权限，实时显示开启进度并支持一键直跳与返回自动刷新。']
+  },
   {
     version: '5.8.3',
     date: '2026-12-28',

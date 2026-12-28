@@ -345,6 +345,20 @@ public class PhoneAgentPlugin extends Plugin {
             ret.put("accessibilityEnabled", bound);
             ret.put("accessibilityGrantedInSettings", grantedInSettings);
             ret.put("micGranted", hasMicPermission());
+            ret.put("overlayGranted", Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(getContext()));
+            boolean batteryIgnored = true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                try {
+                    android.os.PowerManager pm = (android.os.PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+                    batteryIgnored = pm != null && pm.isIgnoringBatteryOptimizations(getContext().getPackageName());
+                } catch (Throwable ignored) { batteryIgnored = false; }
+            }
+            ret.put("batteryIgnored", batteryIgnored);
+            boolean notiEnabled = true;
+            try {
+                notiEnabled = androidx.core.app.NotificationManagerCompat.from(getContext()).areNotificationsEnabled();
+            } catch (Throwable ignored) {}
+            ret.put("notificationsEnabled", notiEnabled);
             boolean recogAvail = SpeechRecognizer.isRecognitionAvailable(getContext())
                     || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && SpeechRecognizer.isOnDeviceRecognitionAvailable(getContext()));
             ret.put("speechAvailable", recogAvail);
@@ -357,6 +371,27 @@ public class PhoneAgentPlugin extends Plugin {
             ret.put("a11yPathHint", buildA11yPathHint());
             ret.put("a11yBrandTips", buildA11yBrandTips());
             call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void openOverlaySettings(PluginCall call) {
+        mainHandler.post(() -> {
+            String pkg = getContext().getPackageName();
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + pkg));
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    android.app.Activity act = getActivity();
+                    if (act != null && !act.isFinishing()) act.startActivity(i);
+                    else getContext().startActivity(i);
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    call.resolve(ret);
+                    return;
+                }
+            } catch (Throwable ignored) {}
+            openAppDetailsSettings(call);
         });
     }
 

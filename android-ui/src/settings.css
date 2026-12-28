@@ -118,6 +118,21 @@ html[data-mode=dark] #tool-stage .monitor-settings summary{color:var(--text)}
 .sys-section details[open] svg{transform:rotate(90deg)}
 .sys-section details p{padding-bottom:16px;line-height:1.85}
 .sys-storage .storage-clear{align-self:center}
+
+/* 一站式授权管理中心 */
+.auth-hero{padding:15px 16px;border-radius:18px;border:1px solid var(--stroke);background:var(--paper);display:grid;gap:12px}
+.auth-hero.is-ready{border-color:rgba(16,185,129,.35);background:linear-gradient(135deg,rgba(16,185,129,.08),var(--paper))}
+.auth-hero-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.auth-hero-top strong{display:block;font-size:1rem;font-weight:700;color:var(--text)}
+.auth-hero-top small{display:block;margin-top:3px;font-size:0.76rem;color:var(--text-2);line-height:1.45}
+.auth-refresh-btn{display:inline-flex;align-items:center;gap:4px;padding:6px 10px;border-radius:10px;border:1px solid var(--stroke);background:var(--raise);color:var(--text);font-size:0.76rem;font-weight:600;cursor:pointer;flex:none}
+.auth-refresh-btn svg{width:13px;height:13px}
+.auth-progress{height:7px;border-radius:999px;background:var(--stroke);overflow:hidden}
+.auth-progress i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#2f6b56,#10b981);transition:width .25s ease}
+.auth-badge{flex:none;padding:4px 10px;border-radius:999px;font-size:0.74rem;font-weight:650;white-space:nowrap}
+.auth-badge.is-ok{background:rgba(16,185,129,.14);color:#047857}
+.auth-badge.is-off{background:rgba(245,158,11,.16);color:#b45309}
+.auth-badge.is-wait{background:var(--raise);color:var(--text-2)}
 .backup-dialog p{margin:10px 0}
 .backup-dialog input{width:100%;font-size:1rem;border:1px solid var(--stroke);padding:12px;border-radius:12px;margin:5px 0}
 .backup-dialog small{color:var(--danger);font-size:0.8rem}
