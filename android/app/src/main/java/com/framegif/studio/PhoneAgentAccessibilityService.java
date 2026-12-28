@@ -84,6 +84,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     private TextView overlayYesBtn;
     private TextView overlayNoBtn;
     private TextView overlayResumeBtn;
+    private TextView overlayVoiceBtn;
     private TextView overlayBackAppBtn;
     private TextView overlayHideBtn;
     private boolean pillPrefsLoaded = false;
@@ -450,9 +451,9 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         onConfirmCallback = cb;
     }
 
-    /** Callback interface for the pill's 「继续」 button on the done card (resume listening). */
+    /** Callback for done/ask pill buttons: resumeVoice=true（「语音」开麦收听回答）, false（「继续」回到待命）. */
     public interface ResumeListenCallback {
-        void onResumeListen();
+        void onResumeListen(boolean resumeVoice);
     }
     private static volatile ResumeListenCallback onResumeListenCallback = null;
 
@@ -663,6 +664,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     overlayYesBtn = null;
                     overlayNoBtn = null;
                     overlayResumeBtn = null;
+                    overlayVoiceBtn = null;
                     overlayBackAppBtn = null;
                     overlayScreenRect = new Rect();
                 }
@@ -854,9 +856,30 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     resumeBtn.setOnClickListener(v -> {
                         v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                         ResumeListenCallback cb = onResumeListenCallback;
-                        if (cb != null) cb.onResumeListen();
+                        if (cb != null) cb.onResumeListen(false);
                     });
                     pill.addView(resumeBtn, resumeLp);
+
+                    // 「语音」按钮：模型反问需要用户补充时出现（ask 模式），按住即开麦回答。
+                    TextView voiceBtn = new TextView(this);
+                    voiceBtn.setText("语音");
+                    voiceBtn.setSingleLine(true);
+                    voiceBtn.setTextColor(Color.WHITE);
+                    voiceBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+                    voiceBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+                    GradientDrawable voiceBg = new GradientDrawable();
+                    voiceBg.setColor(0xFF0EA5E9);
+                    voiceBg.setCornerRadius(dp(999));
+                    voiceBtn.setBackground(voiceBg);
+                    LinearLayout.LayoutParams voiceLp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    voiceLp.setMarginStart(dp(6));
+                    voiceBtn.setOnClickListener(v -> {
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        ResumeListenCallback cb = onResumeListenCallback;
+                        if (cb != null) cb.onResumeListen(true);
+                    });
+                    pill.addView(voiceBtn, voiceLp);
 
                     TextView backAppBtn = new TextView(this);
                     backAppBtn.setText("返回APP");
@@ -975,6 +998,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     overlayYesBtn = yesBtn;
                     overlayNoBtn = noBtn;
                     overlayResumeBtn = resumeBtn;
+                    overlayVoiceBtn = voiceBtn;
                     overlayBackAppBtn = backAppBtn;
                     overlayHideBtn = hideBtn;
                     applyPillStyle();
@@ -998,14 +1022,16 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 boolean isRunningMode = "running".equals(safeMode);
                 boolean isSpeakingMode = "speaking".equals(safeMode);
                 boolean isDoneMode = "done".equals(safeMode);
+                boolean isAskMode = "ask".equals(safeMode);
                 if (overlayYesBtn != null) overlayYesBtn.setVisibility(isConfirm ? View.VISIBLE : View.GONE);
                 if (overlayNoBtn != null) overlayNoBtn.setVisibility(isConfirm ? View.VISIBLE : View.GONE);
                 if (overlaySendBtn != null) overlaySendBtn.setVisibility(isSpeakingMode ? View.VISIBLE : View.GONE);
                 if (overlayInterruptBtn != null) overlayInterruptBtn.setVisibility(isRunningMode ? View.VISIBLE : View.GONE);
                 if (overlayStopBtn != null) overlayStopBtn.setVisibility(isConfirm ? View.GONE : View.VISIBLE);
                 if (overlayResumeBtn != null) overlayResumeBtn.setVisibility(isDoneMode ? View.VISIBLE : View.GONE);
-                if (overlayBackAppBtn != null) overlayBackAppBtn.setVisibility(isDoneMode ? View.VISIBLE : View.GONE);
-                if (overlayHideBtn != null) overlayHideBtn.setVisibility(isDoneMode ? View.GONE : View.VISIBLE);
+                if (overlayVoiceBtn != null) overlayVoiceBtn.setVisibility(isAskMode ? View.VISIBLE : View.GONE);
+                if (overlayBackAppBtn != null) overlayBackAppBtn.setVisibility((isDoneMode || isAskMode) ? View.VISIBLE : View.GONE);
+                if (overlayHideBtn != null) overlayHideBtn.setVisibility((isDoneMode || isAskMode) ? View.GONE : View.VISIBLE);
                 if (overlayDot != null) {
                     int dotColor = 0xFF38BDF8;
                     if (isSpeakingMode) dotColor = 0xFF10B981;

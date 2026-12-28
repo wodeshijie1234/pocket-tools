@@ -104,6 +104,9 @@ public class NativePhoneAgentRunner {
             // 秒搜只服务「往可见输入框打字」的短指令；长复合指令（含任务编排词）必须走 LLM 规划，
             // 否则会把整句任务误打进当前输入框导致任务凭空失败。
             "^(?:帮我|请)?(?:搜索一下|搜一下|搜索|搜)\\s*(.{1,16})$");
+    // 含任务编排词的一律不算「往输入框打字」，走 LLM 规划
+    private static final java.util.regex.Pattern TASK_ORCHESTRATION_RE = java.util.regex.Pattern.compile(
+            "交付|表格|excel|xlsx|文档|整理|汇总|md$|保存|发我|导出", java.util.regex.Pattern.CASE_INSENSITIVE);
 
     private final Context appCtx;
     private final Listener listener;
@@ -126,6 +129,8 @@ public class NativePhoneAgentRunner {
     }
     private volatile GoalResultListener goalResultListener = null;
     private volatile boolean oneShot = false;
+    // true = 任务来自聊天入口（文字触发）：全程不碰麦克风；需要用户补充时悬浮条显示「语音」按钮。
+    private volatile boolean chatSource = false;
     // quiet=true: floating pill hidden, progress mirrored into the status-bar chip.
     // Toggled live: chat one-shot starts quiet; the pill's 隐藏 button and the
     // notification's 显示操作 action switch it back and forth at any time.
@@ -177,12 +182,18 @@ public class NativePhoneAgentRunner {
     /** Run a single goal from the chat entry: no continuous mic listening, auto session teardown, fires goalResult. */
     public void runGoalOneShot(String rawGoal) {
         oneShot = true;
+        chatSource = true;
         quietMode = true;
         PhoneAgentAccessibilityService.quietOverlay = true;
         runGoalInternal(rawGoal, null);
     }
 
     private void fireGoalResult(String summary, boolean ok) {
+        fireGoalResult(summary, ok, false);
+    }
+
+    /** ok=false/true 终止；isQuestion=true 表示模型在反问（聊天来源时悬浮条显示「语音」按钮让用户回答）。 */
+    private void fireGoalResult(String summary, boolean ok, boolean isQuestion) {
         GoalResultListener l = goalResultListener;
         goalResultListener = null;
         if (l != null) {
@@ -191,7 +202,7 @@ public class NativePhoneAgentRunner {
         }
         if (oneShot) {
             oneShot = false;
-            // 终止后保留悬浮条进入 done 模式（继续/返回APP），用户有完整感知；不再自动收场。
+            // 终止后保留悬浮条（不自动收场），用户有完整感知；不自动开麦。
             quietMode = false;
             PhoneAgentAccessibilityService.quietOverlay = false;
             String s = summary == null || summary.trim().isEmpty() ? "已完成" : summary.trim();
@@ -201,28 +212,45 @@ public class NativePhoneAgentRunner {
             if (svc != null) {
                 svc.hideMiniDot();
                 // 即使处于后台圆点模式也直接恢复悬浮条，用户对终止原因有感知
-                svc.showOverlay(doneText, "「继续」恢复语音 · 「返回APP」查看详情", "done");
+                String mode = (isQuestion && chatSource) ? "ask" : "done";
+                String hint = isQuestion
+                        ? "点「语音」说出回答，任务将自动继续 · 「返回APP」可打字"
+                        : (chatSource ? "「继续」回到待命 · 「返回APP」查看详情" : "「继续」恢复语音 · 「返回APP」查看详情");
+                svc.showOverlay(doneText, hint, mode);
             }
-            notifyStatus(doneText, "done");
+            notifyStatus(doneText, (isQuestion && chatSource) ? "ask" : "done");
             return;
         }
     }
 
-    /** 「继续」按钮：从 done 卡片恢复语音聆听会话（或重新进入）。 */
-    public void continueSession() {
+    /** 悬浮条按钮：resumeVoice=true（「语音」按钮，开麦收听回答）；false（「继续」，聊天任务回到待命、不碰麦克风）。 */
+    public void continueSession(boolean resumeVoice) {
         oneShot = false;
-        quietMode = false;
-        PhoneAgentAccessibilityService.quietOverlay = false;
         PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
         if (svc != null) svc.hideMiniDot();
-        if (!sessionActive.get()) {
-            startSession();
+        if (resumeVoice) {
+            quietMode = false;
+            PhoneAgentAccessibilityService.quietOverlay = false;
+            chatSource = false; // 用户主动按「语音」，进入语音交互
+            if (!sessionActive.get()) {
+                startSession();
+                return;
+            }
+            trace("▶ 用户点「语音」，恢复语音聆听");
+            showOverlay("持续聆听中…", "请直接说出回答或指令", "listening");
+            notifyStatus("持续聆听中，请直接说话…", "listening");
+            listener.onRequestListen();
             return;
         }
-        trace("▶ 用户点击「继续」，恢复语音聆听");
-        showOverlay("持续聆听中…", "请直接说指令", "listening");
-        notifyStatus("持续聆听中，请直接说话…", "listening");
-        listener.onRequestListen();
+        // 聊天来源：回到待命，绝不开麦
+        quietMode = true;
+        PhoneAgentAccessibilityService.quietOverlay = true;
+        showOverlay("已待命 · 回「流式对话」继续对话", "", "listening");
+        notifyStatus("已待命 · 回「流式对话」继续对话", "listening");
+        if (!sessionActive.get()) {
+            sessionActive.set(true);
+            PhoneAgentAccessibilityService.setSessionActive(true);
+        }
     }
 
     public NativePhoneAgentRunner(Context ctx, Listener listener) {
@@ -288,6 +316,7 @@ public class NativePhoneAgentRunner {
 
     public void startSession() {
         quietMode = false; // voice sessions always start in foreground pill mode
+        chatSource = false; // voice interaction: mic allowed
         PhoneAgentAccessibilityService.quietOverlay = false;
         boolean alreadyActive = sessionActive.getAndSet(true);
         PhoneAgentAccessibilityService.setSessionActive(true);
@@ -774,7 +803,7 @@ public class NativePhoneAgentRunner {
                     notifyStatus(summary + " · 继续说下一句", "listening");
                     sleepQuiet("reply".equals(action) ? 800 : 300);
                     if (oneShot) {
-                        fireGoalResult(summary, true);
+                        fireGoalResult(summary, true, "reply".equals(action));
                         return;
                     }
                     if (myGen == runGen.get() && sessionActive.get()) listener.onRequestListen();
@@ -924,6 +953,12 @@ public class NativePhoneAgentRunner {
                 boolean isSearch = sm.matches();
                 String payloadTxt = isSearch ? sm.group(1) : (tm != null && tm.matches() ? tm.group(1) : null);
                 if (payloadTxt != null && !payloadTxt.trim().isEmpty()) {
+                    // 含任务编排词（交付/表格/excel/汇总/md 等）= 长任务，必须走 LLM 规划
+                    if (TASK_ORCHESTRATION_RE.matcher(payloadTxt).find()) return false;
+                    // 我们自己 App 的输入框不是搜索框：严禁把任务文本打进聊天输入框
+                    String ownPkg = appCtx.getPackageName();
+                    String curPkgSelf = svc.getCurrentPackageName();
+                    if (ownPkg.equals(curPkgSelf)) return false;
                     JSONObject screen = consumeSpecScreen(specFuture);
                     if (screen == null) screen = svc.captureScreenState(false);
                     JSONArray nodes = screen.optJSONArray("nodes");
