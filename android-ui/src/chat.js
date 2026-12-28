@@ -728,13 +728,13 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       }
 
       if (!result) result = { ok: false, aborted: run.cancelled, totalMs: Math.round(performance.now() - startedAt), error: '' };
-      reply.ttftMs=result.ttftMs || reply.ttftMs;
+      reply.ttftMs=reply.ttftMs || result.ttftMs;
       reply.buffered=!!result.buffered;
-      reply.firstOutputKind=result.firstOutputKind || '';
+      reply.firstOutputKind=reply.firstOutputKind || result.firstOutputKind || '';
       reply.totalMs=Math.max(result.totalMs || 0, Math.round(performance.now() - startedAt));
       reply.status=result.status;
       reply.model=result.model || reply.model;
-      reply.content=result.text || reply.content || (reply.toolLogs.length && result.ok ? reply.toolLogs.map(l => `${CHAT_TOOL_META[l.name]?.label || l.name}：${l.summary}`).join('\n') : '');
+      reply.content=result.text || reply.content || (reply.toolLogs.length && result.ok && !run.cancelled && !result.aborted && !reply.toolCards.length ? reply.toolLogs.map(l => `${CHAT_TOOL_META[l.name]?.label || l.name}：${l.summary}`).join('\n') : '');
       reply.reasoning=result.reasoning || reply.reasoning;
       if (result.aborted || run.cancelled) reply.stopped=true;
       else if (!result.ok) reply.error=chatFailure(result,effort,apiKey);

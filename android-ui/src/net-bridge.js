@@ -442,6 +442,11 @@ export function streamRelayChat({ url, apiKey, payload, timeoutMs = 60000, onDel
         if (cancelled) return {ok:false,aborted:true,ttftMs:0,totalMs:0,status:0};
         const res = await NetProbe.streamChat({ requestId, url, method: 'POST', headers, body, timeoutMs,
           totalTimeout:!managedTimeout,stopAtFirstOutput });
+        // Drain any in-flight Capacitor `streamChunk` events before removing the listener so the
+        // final SSE chunk (e.g. closing `tool_calls` JSON) is never lost on fast Android WebViews.
+        if (!stopAtFirstOutput && res?.ok && !cancelled) {
+          await new Promise(r => setTimeout(r, 25));
+        }
         // Native completion can reach JavaScript before the matching listener event.
         if (stopAtFirstOutput && res.firstOutputPayload && !(fullText.trim() || reasoningText.trim())) {
           try {

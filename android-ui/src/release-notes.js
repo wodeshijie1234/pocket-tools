@@ -1,16 +1,16 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.5.2';
+export const APP_VERSION = '5.5.3';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
   {
-    version: '5.5.2',
+    version: '5.5.3',
     date: '2026-12-28',
-    title: '流式对话并行工具调用边界修复与端到端实测通过',
+    title: '流式对话原生通道尾帧防丢与打断状态修复',
     items: [
-      '修复部分 OpenAI 兼容中转站在流式并行调用多个工具时省略 index 导致参数拼接错乱的边界问题',
-      '同步包含 6 大品牌实校无障碍引导、全盘流式零闪烁与富媒体防爆存储'
+      '修复安卓原生流式通道结束瞬间可能提前解绑监听导致最后一个 tool_calls 数据帧丢失的竞态隐患',
+      '修复工具执行中途点击停止时误把工具摘要塞入正文、以及多轮工具后首字耗时被覆盖的问题'
     ]
   },
   {
