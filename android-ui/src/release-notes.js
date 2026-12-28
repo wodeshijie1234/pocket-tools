@@ -1,16 +1,16 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.6.3';
+export const APP_VERSION = '5.6.4';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
   {
-    version: '5.6.3',
+    version: '5.6.4',
     date: '2026-12-28',
-    title: '流式对话新增 HTML / SVG 交互式沙盒实时渲染预览',
+    title: '关于页面升级 Contributions 实时贡献者列表',
     items: [
-      '对话中输出 ```html 或 ```svg 代码块后自动渲染为可交互的沙盒实时预览卡片（流式生成期间零闪烁，生成完成瞬间自动切换预览）',
-      '预览卡片内置「预览 / 源码」一键切换、「全屏预览」大窗交互与「复制」源码按钮，严格沙盒隔离保障数据安全'
+      '「设置 → 关于应用」将原「作者」栏升级为 Contributions 贡献者模块，实时同步 GitHub 仓库贡献者头像与 commits 提交数，点击可直达对应开发者主页',
+      '同步包含流式对话 HTML / SVG 交互式沙盒实时渲染预览与全屏交互'
     ]
   },
   {

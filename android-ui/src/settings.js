@@ -8,6 +8,66 @@ import {confirmAction} from './tool-dialogs.js';
 import {exportData,restoreData} from './settings-backup.js';
 import {APP_VERSION,showChangelogModal} from './release-notes.js';
 import {checkForOtaUpdate,readOtaConfig,saveOtaConfig} from './ota-updater.js';
+import {probeHttp} from './net-bridge.js';
+
+const REPO_SLUG = 'cc-pocket/pocket-tools';
+const FALLBACK_CONTRIBUTORS = [
+  { login: 'cc-pocket', contributions: 0, avatar_url: 'https://github.com/cc-pocket.png?size=80', html_url: 'https://github.com/cc-pocket' },
+  { login: 'wodeshijie1234', contributions: 0, avatar_url: 'https://github.com/wodeshijie1234.png?size=80', html_url: 'https://github.com/wodeshijie1234' }
+];
+let cachedContributors = null;
+let cachedContributorsAt = 0;
+
+function escAttr(v) {
+  return String(v ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function renderContributorRows(list) {
+  const items = Array.isArray(list) && list.length ? list : FALLBACK_CONTRIBUTORS;
+  return items.map(c => {
+    const login = escAttr(c.login || '');
+    const url = escAttr(c.html_url || `https://github.com/${c.login || ''}`);
+    const avatar = escAttr(c.avatar_url || `https://github.com/${c.login || ''}.png?size=80`);
+    const commits = Number(c.contributions || 0);
+    const meta = commits > 0 ? `${commits} commits` : 'Contributor';
+    return `<a class="sys-item sys-contrib-item" href="${url}" target="_blank" rel="noopener noreferrer">` +
+      `<img class="sys-contrib-avatar" src="${avatar}" alt="" loading="lazy" />` +
+      `<span class="sys-label"><strong>${login}</strong><small>${meta}</small></span>` +
+      `<span class="sys-value">GitHub</span>${icon(ChevronRight)}</a>`;
+  }).join('');
+}
+
+async function loadRepoContributors(pane) {
+  const box = pane.querySelector('#about-contributors');
+  if (!box) return;
+  const now = Date.now();
+  if (cachedContributors && now - cachedContributorsAt < 300000) {
+    box.innerHTML = renderContributorRows(cachedContributors);
+    return;
+  }
+  try {
+    const res = await probeHttp({
+      url: `https://api.github.com/repos/${REPO_SLUG}/contributors?per_page=12`,
+      method: 'GET',
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'PocketTools/' + APP_VERSION },
+      timeoutMs: 10000
+    });
+    if (!pane.isConnected) return;
+    if (res?.ok && res.body) {
+      const arr = JSON.parse(res.body);
+      if (Array.isArray(arr) && arr.length) {
+        cachedContributors = arr.map(x => ({
+          login: x.login,
+          contributions: x.contributions,
+          avatar_url: x.avatar_url,
+          html_url: x.html_url
+        }));
+        cachedContributorsAt = Date.now();
+        box.innerHTML = renderContributorRows(cachedContributors);
+      }
+    }
+  } catch { /* keep fallback list */ }
+}
 
 export const settingsTitles={settings:'设置',appearance:'外观与显示',notices:'通知管理',background:'后台运行',
   privacy:'隐私与安全',storage:'存储与数据',general:'通用设置',about:'关于应用'};
@@ -89,9 +149,10 @@ function about() {
   return `<header class="chengkong-profile"><img src="/app-icon.svg" alt=""><div><h2>口袋妖怪</h2><p>版本 ${version}</p></div></header>`+
     section('',row('当前版本','v'+version)+
       row('检查更新','在线检测新版','ota-check')+
-      row('更新日志','查看新功能','changelog')+
-      row('作者','yin'),
+      row('更新日志','查看新功能','changelog'),
       '发现新版本时将自动校验安装包完整性并安全覆盖升级，保留所有数据。')+
+    section('Contributions',`<div id="about-contributors">${renderContributorRows(cachedContributors || FALLBACK_CONTRIBUTORS)}</div>`,
+      `开源仓库：github.com/${REPO_SLUG} · 实时同步 GitHub 贡献者列表`)+
     section('使用说明',[
       ['AI 对话','进入「对话」，点右上角配置服务地址与密钥；发送前可在输入框下方切换模型与思考强度。'],
       ['服务监控','在「监控」顶部切换模型或站点监控，右上角可调整自动巡检周期。'],
@@ -146,6 +207,9 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
     const active=()=>pane.isConnected;
     const redraw=()=>{if(active())render(root,name,true);};
     const fail=e=>showToast(e?.message || '未能完成操作，请重试',true);
+    if(name==='about') {
+      void loadRepoContributors(pane);
+    }
     if(name==='storage') {
       storageSummary(pane,data.storage).catch(fail);
       const input=pane.querySelector('#backup-file');
