@@ -207,24 +207,62 @@ public class PhoneAgentPlugin extends Plugin {
                 == PackageManager.PERMISSION_GRANTED;
     }
 
+    private static String oemSignature() {
+        String m = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER;
+        String b = Build.BRAND == null ? "" : Build.BRAND;
+        return (m + " " + b).toLowerCase(Locale.ROOT);
+    }
+
+    private static String buildBrandLabel() {
+        String s = oemSignature();
+        if (s.contains("honor")) return "荣耀";
+        if (s.contains("huawei")) return "华为";
+        if (s.contains("xiaomi") || s.contains("redmi") || s.contains("poco")) return "小米/红米";
+        if (s.contains("oppo") || s.contains("oneplus") || s.contains("realme")) return "OPPO/一加/真我";
+        if (s.contains("vivo") || s.contains("iqoo")) return "vivo/iQOO";
+        if (s.contains("samsung")) return "三星";
+        if (s.contains("meizu")) return "魅族";
+        if (s.contains("nubia") || s.contains("zte")) return "努比亚/中兴";
+        return "当前机型";
+    }
+
     private static String buildA11yPathHint() {
-        String m = (Build.MANUFACTURER == null ? "" : Build.MANUFACTURER).toLowerCase(Locale.ROOT);
-        if (m.contains("xiaomi") || m.contains("redmi") || m.contains("poco")) {
-            return "无障碍 → 已下载的应用 → 口袋妖怪 · 语音控机助手 → 开启";
+        String s = oemSignature();
+        if (s.contains("honor")) {
+            return "设置 → 辅助功能 → 无障碍 → 已安装的服务 → 口袋妖怪 · 语音控机助手 → 开启";
         }
-        if (m.contains("huawei") || m.contains("honor")) {
-            return "无障碍 → 已安装的服务 → 口袋妖怪 · 语音控机助手 → 开启";
+        if (s.contains("huawei")) {
+            return "设置 → 辅助功能 → 无障碍 → 已安装的服务 → 口袋妖怪 · 语音控机助手 → 开启";
         }
-        if (m.contains("oppo") || m.contains("oneplus") || m.contains("realme")) {
-            return "无障碍 → 已下载的应用 → 口袋妖怪 · 语音控机助手 → 开启";
+        if (s.contains("xiaomi") || s.contains("redmi") || s.contains("poco")) {
+            return "设置 → 更多设置 → 无障碍 → 已下载的应用 → 口袋妖怪 · 语音控机助手 → 开启";
         }
-        if (m.contains("vivo") || m.contains("iqoo")) {
-            return "无障碍 → 已下载的服务 → 口袋妖怪 · 语音控机助手 → 开启";
+        if (s.contains("oppo") || s.contains("oneplus") || s.contains("realme")) {
+            return "设置 → 系统设置(或其他设置) → 无障碍 → 已下载的应用 → 口袋妖怪 · 语音控机助手 → 开启";
         }
-        if (m.contains("samsung")) {
-            return "无障碍 → 已安装的应用程序 → 口袋妖怪 · 语音控机助手 → 开启";
+        if (s.contains("vivo") || s.contains("iqoo")) {
+            return "设置 → 快捷与辅助 → 无障碍 → 已下载的服务 → 口袋妖怪 · 语音控机助手 → 开启";
         }
-        return "无障碍 → 已下载的应用 / 已安装的服务 → 口袋妖怪 · 语音控机助手 → 开启";
+        if (s.contains("samsung")) {
+            return "设置 → 辅助功能 → 已安装的应用程序 → 口袋妖怪 · 语音控机助手 → 开启";
+        }
+        return "设置 → 无障碍(或辅助功能) → 已下载的应用 / 已安装的服务 → 口袋妖怪 · 语音控机助手 → 开启";
+    }
+
+    private boolean startActivitySafe(Intent intent) {
+        if (intent == null) return false;
+        try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            android.app.Activity act = getActivity();
+            if (act != null && !act.isFinishing()) {
+                act.startActivity(intent);
+                return true;
+            }
+            getContext().startActivity(intent);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     @PluginMethod
@@ -232,7 +270,7 @@ public class PhoneAgentPlugin extends Plugin {
         IO.execute(() -> {
             boolean bound = PhoneAgentAccessibilityService.isRunning();
             boolean grantedInSettings = bound || PhoneAgentAccessibilityService.isEnabledInSettings(getContext());
-            // On Samsung OneUI / Huawei / OPPO / vivo, AccessibilityService can take 200~600ms to finish
+            // On Samsung OneUI / Huawei / Honor / OPPO / vivo, AccessibilityService can take 200~600ms to finish
             // binding on cold launch or resume; wait briefly before reporting it as unbound!
             if (!bound && grantedInSettings) {
                 for (int i = 0; i < 8; i++) {
@@ -254,6 +292,8 @@ public class PhoneAgentPlugin extends Plugin {
             ret.put("sdkInt", Build.VERSION.SDK_INT);
             ret.put("canTakeScreenshot", Build.VERSION.SDK_INT >= Build.VERSION_CODES.R);
             ret.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
+            ret.put("brand", Build.BRAND == null ? "" : Build.BRAND);
+            ret.put("brandLabel", buildBrandLabel());
             ret.put("a11yPathHint", buildA11yPathHint());
             call.resolve(ret);
         });
@@ -261,43 +301,66 @@ public class PhoneAgentPlugin extends Plugin {
 
     @PluginMethod
     public void openAppDetailsSettings(PluginCall call) {
-        try {
-            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-            intent.setData(Uri.parse("package:" + getContext().getPackageName()));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(intent);
-            JSObject ret = new JSObject();
-            ret.put("ok", true);
-            call.resolve(ret);
-        } catch (Throwable t) {
-            call.reject("无法打开应用详情页: " + t.getMessage());
-        }
+        mainHandler.post(() -> {
+            String pkg = getContext().getPackageName();
+            String target = "";
+            Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg));
+            if (startActivitySafe(details)) {
+                target = "app_details";
+            } else if (startActivitySafe(new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS))) {
+                target = "manage_apps";
+            } else if (startActivitySafe(new Intent(Settings.ACTION_SETTINGS))) {
+                target = "settings";
+            }
+            if (!target.isEmpty()) {
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("target", target);
+                call.resolve(ret);
+            } else {
+                call.reject("无法自动跳转，请手动打开手机「设置 → 应用管理 → 口袋妖怪」");
+            }
+        });
     }
 
     @PluginMethod
     public void openAccessibilitySettings(PluginCall call) {
-        try {
-            String component = getContext().getPackageName() + "/" + PhoneAgentAccessibilityService.class.getName();
-            Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-            Bundle args = new Bundle();
-            args.putString(":settings:fragment_args_key", component);
-            intent.putExtra(":settings:fragment_args_key", component);
-            intent.putExtra(":settings:show_fragment_args", args);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(intent);
-            final String hint = "👉 " + buildA11yPathHint();
-            mainHandler.postDelayed(() -> {
-                try {
-                    android.widget.Toast.makeText(getContext(), hint, android.widget.Toast.LENGTH_LONG).show();
-                } catch (Throwable ignored) {}
-            }, 350);
-            JSObject ret = new JSObject();
-            ret.put("ok", true);
-            ret.put("hint", buildA11yPathHint());
-            call.resolve(ret);
-        } catch (Throwable t) {
-            call.reject("无法打开无障碍设置: " + t.getMessage());
-        }
+        mainHandler.post(() -> {
+            // Show guidance Toast WHILE our Activity is still foreground so Android 11+ / HarmonyOS / MagicOS
+            // never suppress it under background-toast restrictions, and it stays visible over Settings!
+            final String pathHint = buildA11yPathHint();
+            try {
+                android.widget.Toast.makeText(getContext(), "👉 " + pathHint, android.widget.Toast.LENGTH_LONG).show();
+            } catch (Throwable ignored) {}
+            // IMPORTANT: Do NOT attach :settings:fragment_args_key / :settings:show_fragment_args extras!
+            // Honor MagicOS & Huawei HarmonyOS reject or drop Accessibility intents containing AOSP fragment extras.
+            // Launch directly from foreground Activity with clean multi-OEM fallbacks so it NEVER fails silently.
+            String target = "";
+            Intent[] candidates = new Intent[]{
+                    new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                    new Intent().setClassName("com.hihonor.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"),
+                    new Intent().setClassName("com.android.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"),
+                    new Intent().setClassName("com.huawei.settings", "com.android.settings.Settings$AccessibilitySettingsActivity")
+            };
+            for (Intent candidate : candidates) {
+                if (startActivitySafe(candidate)) {
+                    target = "accessibility";
+                    break;
+                }
+            }
+            if (target.isEmpty() && startActivitySafe(new Intent(Settings.ACTION_SETTINGS))) {
+                target = "settings";
+            }
+            if (!target.isEmpty()) {
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("target", target);
+                ret.put("hint", pathHint);
+                call.resolve(ret);
+            } else {
+                call.reject("无法自动跳转，请手动打开：" + pathHint);
+            }
+        });
     }
 
     @PluginMethod

@@ -68,24 +68,85 @@ public class PocketSettingsPlugin extends Plugin {
         });
     }
 
-    @PluginMethod public void open(PluginCall call) {
-        String action=call.getString("page","");
-        String pkg=getContext().getPackageName();
-        Intent details=new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+pkg));
-        Intent target=details;
-        if ("battery".equals(action)) target=new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
-        if ("security".equals(action)) target=new Intent(Settings.ACTION_SECURITY_SETTINGS);
-        if ("startup".equals(action) && (Build.MANUFACTURER.toLowerCase(Locale.ROOT).contains("xiaomi") ||
-            Build.BRAND.equalsIgnoreCase("redmi") || Build.BRAND.equalsIgnoreCase("poco"))) {
-            target=new Intent().setClassName("com.miui.securitycenter","com.miui.permcenter.autostart.AutoStartManagementActivity");
-        }
+    private boolean startSafe(Intent intent) {
+        if (intent == null) return false;
         try {
-            host().startActivity(target);
-            call.resolve(new JSObject().put("details",target==details));
-        } catch (RuntimeException unsupported) {
-            try { host().startActivity(details); call.resolve(new JSObject().put("details",true)); }
-            catch (RuntimeException error) { call.reject("请在手机设置中打开口袋妖怪的应用详情"); }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            Activity act = getActivity();
+            if (act != null && !act.isFinishing()) {
+                act.startActivity(intent);
+                return true;
+            }
+            getContext().startActivity(intent);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
+    }
+
+    @PluginMethod public void open(PluginCall call) {
+        Activity act = getActivity();
+        if (act == null) {
+            call.reject("请在手机设置中打开口袋妖怪的应用详情");
+            return;
+        }
+        act.runOnUiThread(() -> {
+            String action = call.getString("page", "");
+            String pkg = getContext().getPackageName();
+            String oem = ((Build.MANUFACTURER == null ? "" : Build.MANUFACTURER) + " "
+                + (Build.BRAND == null ? "" : Build.BRAND)).toLowerCase(Locale.ROOT);
+            Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg));
+            Intent settingsRoot = new Intent(Settings.ACTION_SETTINGS);
+            java.util.List<Intent> chain = new java.util.ArrayList<>();
+
+            if ("battery".equals(action)) {
+                if (oem.contains("honor")) {
+                    chain.add(new Intent().setClassName("com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"));
+                    chain.add(new Intent().setClassName("com.hihonor.systemmanager", "com.hihonor.systemmanager.power.ui.HwPowerManagerActivity"));
+                } else if (oem.contains("huawei")) {
+                    chain.add(new Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"));
+                    chain.add(new Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.power.ui.HwPowerManagerActivity"));
+                }
+                chain.add(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } else if ("security".equals(action)) {
+                chain.add(new Intent(Settings.ACTION_SECURITY_SETTINGS));
+            } else if ("accessibility".equals(action)) {
+                chain.add(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                chain.add(new Intent().setClassName("com.hihonor.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+                chain.add(new Intent().setClassName("com.android.settings", "com.android.settings.Settings$AccessibilitySettingsActivity"));
+            } else if ("startup".equals(action)) {
+                if (oem.contains("xiaomi") || oem.contains("redmi") || oem.contains("poco")) {
+                    chain.add(new Intent().setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"));
+                } else if (oem.contains("honor")) {
+                    chain.add(new Intent().setClassName("com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"));
+                    chain.add(new Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"));
+                } else if (oem.contains("huawei")) {
+                    chain.add(new Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"));
+                } else if (oem.contains("oppo") || oem.contains("oneplus") || oem.contains("realme")) {
+                    chain.add(new Intent().setClassName("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"));
+                    chain.add(new Intent().setClassName("com.oplus.safecenter", "com.oplus.safecenter.startupapp.StartupAppListActivity"));
+                } else if (oem.contains("vivo") || oem.contains("iqoo")) {
+                    chain.add(new Intent().setClassName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"));
+                    chain.add(new Intent().setClassName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"));
+                }
+            }
+
+            for (Intent target : chain) {
+                if (startSafe(target)) {
+                    call.resolve(new JSObject().put("details", false));
+                    return;
+                }
+            }
+            if (startSafe(details)) {
+                call.resolve(new JSObject().put("details", true));
+                return;
+            }
+            if (startSafe(settingsRoot)) {
+                call.resolve(new JSObject().put("details", true));
+                return;
+            }
+            call.reject("请在手机设置中打开口袋妖怪的应用详情");
+        });
     }
 
     // Only temporary shares and captures older than one hour are eligible.

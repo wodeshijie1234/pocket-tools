@@ -260,6 +260,7 @@ export function createVoiceAgentController({ showToast }) {
   let voiceLevel = 0;
   let liveCaption = '';
   let inputDraft = '';
+  let micBlocked = false;
   let pendingConfirm = null;
   let restartTimer = null;
   let listeners = [];
@@ -696,11 +697,15 @@ function withHardTimeout(promise, ms, errMsg) {
         if (!perm?.granted) {
           listening = false;
           nativeMode = false;
+          micBlocked = true;
+          status.micGranted = false;
           showKeyboard = true;
-          liveCaption = '请在弹窗授予麦克风权限，或先用键盘输入';
+          liveCaption = '未获得麦克风权限，请点上方按钮开启或直接键盘输入';
           renderOverlay();
           return;
         }
+        micBlocked = false;
+        status.micGranted = true;
         await ensureNativeListeners();
         liveCaption = '持续聆听中，请直接说话…';
         renderOverlay();
@@ -720,11 +725,15 @@ function withHardTimeout(promise, ms, errMsg) {
       const perm = await PhoneAgent.requestMicPermission();
       if (!perm?.granted) {
         listening = false;
+        micBlocked = true;
+        status.micGranted = false;
         showKeyboard = true;
-        liveCaption = '请在弹窗授予麦克风权限，或先用键盘输入';
+        liveCaption = '未获得麦克风权限，请点上方按钮开启或直接键盘输入';
         renderOverlay();
         return;
       }
+      micBlocked = false;
+      status.micGranted = true;
       await apiStartSession();
       await ensureNativeListeners();
       if (!sessionActive || running || transcribing) {
@@ -1169,8 +1178,11 @@ function withHardTimeout(promise, ms, errMsg) {
     if (!overlay) return;
     const modeClass = running ? 'is-running' : ((listening || transcribing) ? 'is-listening' : 'is-idle');
     const showPermCard = !status.accessibilityEnabled && !skipPermGuide;
+    const showMicCard = !showPermCard && micBlocked && !status.micGranted;
     const a11yFrozenBySystem = Boolean(status.accessibilityGrantedInSettings && !status.accessibilityEnabled);
     const needsRestrictedStep = !status.sdkInt || Number(status.sdkInt) >= 33;
+    const brandTag = status.brandLabel ? `${status.brandLabel}路径：` : '操作路径：';
+    const fullPath = status.a11yPathHint || '设置 → 辅助功能/无障碍 → 已下载的应用/已安装的服务 → 口袋妖怪 · 语音控机助手 → 开启';
     overlay.className = `skydive-layer ${modeClass}`;
     overlay.innerHTML = `
       <div class="skydive-edge-glow" aria-hidden="true"></div>
@@ -1181,9 +1193,10 @@ function withHardTimeout(promise, ms, errMsg) {
               ${a11yFrozenBySystem ? `
                 <strong>无障碍开关已开，但被系统省电冻结</strong>
                 <small>你的手机已开启开关，但系统后台策略暂停了无障碍服务。请先点「防后台关闭」设为不受限制，再去无障碍里「关闭再重开」一次即可恢复</small>
+                <small>${esc(brandTag)}${esc(fullPath)}</small>
               ` : `
                 <strong>开启无障碍权限（仅需 1 步，开启后永久生效）</strong>
-                <small>点下方按钮直达设置 → ${esc(status.a11yPathHint || '无障碍 → 已下载的应用 → 口袋妖怪 · 语音控机助手 → 开启')}</small>
+                <small>${esc(brandTag)}${esc(fullPath)}</small>
                 ${needsRestrictedStep ? `<small>提示：若开关置灰提示「受限设置」，先点一下置灰开关，再点下方「解除受限设置」在右上角 <b>⋮</b> 或页面底部允许即可</small>` : ''}
               `}
             </div>
@@ -1194,6 +1207,18 @@ function withHardTimeout(promise, ms, errMsg) {
               ${!a11yFrozenBySystem && needsRestrictedStep ? `<button type="button" class="sd-btn-no" id="sd-open-app-details">开关置灰？去解除受限</button>` : ''}
               <button type="button" class="sd-btn-no" id="sd-open-battery">${a11yFrozenBySystem ? '防后台关闭（强烈推荐）' : '防后台关闭'}</button>
               <button type="button" class="sd-btn-no" id="sd-skip-perm">先直接语音对话 →</button>
+            </div>
+          </div>
+        ` : ''}
+
+        ${showMicCard ? `
+          <div class="skydive-perm-guide" id="sd-mic-bar">
+            <div class="sd-perm-copy">
+              <strong>需要开启麦克风权限才能语音收音</strong>
+              <small>路径：应用详情 → 权限 → 麦克风 → 仅使用期间允许，开启后返回即可自动收音</small>
+            </div>
+            <div class="sd-perm-actions">
+              <button type="button" class="sd-perm-btn" id="sd-open-mic-details">去应用详情开启麦克风</button>
             </div>
           </div>
         ` : ''}
@@ -1303,17 +1328,30 @@ function withHardTimeout(promise, ms, errMsg) {
     overlay.querySelector('#sd-open-app-details')?.addEventListener('click', async () => {
       try {
         await apiOpenAppDetails();
-        showToast?.('请在右上角点「⋮」→「允许受限设置」，然后返回点第 2 步');
+        showToast?.('请在应用详情页点右上角「⋮」→「允许受限设置」，完成后返回');
       } catch {
-        showToast?.('请在手机端打开应用详情解除受限设置', true);
+        showToast?.('请手动打开手机「设置 → 应用管理 → 口袋妖怪」', true);
+      }
+    });
+    overlay.querySelector('#sd-open-mic-details')?.addEventListener('click', async () => {
+      try {
+        await apiOpenAppDetails();
+        showToast?.('请进入「权限 → 麦克风 → 允许」，完成后返回即可说话');
+      } catch {
+        showToast?.('请手动打开手机「设置 → 应用管理 → 口袋妖怪 → 权限 → 麦克风」', true);
       }
     });
     overlay.querySelector('#sd-open-a11y')?.addEventListener('click', async () => {
       try {
-        await apiOpenAccessibility();
-        showToast?.('请找到「口袋妖怪 · 语音控机助手」打开开关');
+        const res = await apiOpenAccessibility();
+        const hint = res?.hint || status.a11yPathHint || '辅助功能 → 无障碍 → 口袋妖怪 · 语音控机助手';
+        if (res?.target === 'settings') {
+          showToast?.(`已打开系统设置，请按：${hint}`);
+        } else {
+          showToast?.(`请按：${hint}`);
+        }
       } catch {
-        showToast?.('请在手机端开启无障碍服务', true);
+        showToast?.(`请手动打开：${status.a11yPathHint || '设置 → 辅助功能 → 无障碍 → 口袋妖怪'}`, true);
       }
     });
     overlay.querySelector('#sd-open-battery')?.addEventListener('click', async () => {
@@ -1381,6 +1419,7 @@ function withHardTimeout(promise, ms, errMsg) {
     showKeyboard = false;
     showTrace = false;
     traceLogs = [];
+    micBlocked = false;
     status = await apiGetStatus();
     if (myAct !== activateGen || !sessionActive) return;
     await ensureNativeListeners();
@@ -1403,13 +1442,18 @@ function withHardTimeout(promise, ms, errMsg) {
   async function onResume() {
     if (!overlay) return;
     const wasEnabled = status.accessibilityEnabled;
+    const wasMicGranted = status.micGranted;
     status = await apiGetStatus();
     if (!overlay || !sessionActive) return;
+    if (status.micGranted) micBlocked = false;
     renderOverlay();
-    if (!wasEnabled && status.accessibilityEnabled && sessionActive && !listening && !running) {
-      showToast?.('无障碍权限已开启，现在可以直接说话控机！');
-      await beginListening();
-      return;
+    if ((!wasEnabled && status.accessibilityEnabled) || (!wasMicGranted && status.micGranted && micBlocked === false)) {
+      if (sessionActive && !listening && !running) {
+        showToast?.(status.accessibilityEnabled ? '权限已开启，现在可以直接说话控机！' : '麦克风权限已开启，现在可以直接说话！');
+        showKeyboard = false;
+        await beginListening();
+        return;
+      }
     }
     if (nativeMode && sessionActive && !running && !showKeyboard && status.accessibilityEnabled && hasNativePhoneAgent() && !window.__mockPhoneAgent) {
       // Use force:false so returning to foreground revives a dead/muted mic WITHOUT discarding active speech or double-restarting!
