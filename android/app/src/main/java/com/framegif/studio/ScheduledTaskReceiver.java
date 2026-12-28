@@ -34,15 +34,8 @@ public class ScheduledTaskReceiver extends BroadcastReceiver {
                     ScheduledTaskStore.postNotify(app, task);
                     return;
                 }
-                // agent 类型：转发前台服务执行（服务保活 + 悬浮条展示 + 完整 Agent 内核）
-                Intent svc = new Intent(app, VoiceAgentForegroundService.class);
-                svc.setAction(VoiceAgentForegroundService.ACTION_RUN_SCHEDULED);
-                svc.putExtra(VoiceAgentForegroundService.EXTRA_SCHEDULED_GOAL, task.optString("goal", ""));
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                    app.startForegroundService(svc);
-                } else {
-                    app.startService(svc);
-                }
+                // agent 类：认领后直接执行（alarm 与轮询双触发去重由 claim 保证）
+                ScheduledTaskExecutor.run(app, task.optString("goal", ""));
             } finally {
                 result.finish();
             }

@@ -669,6 +669,34 @@ public class PhoneAgentPlugin extends Plugin {
         call.resolve(ret);
     }
 
+    /** 持久化「流式对话」站点的接口/密钥/模型：定时任务原生执行时照此调用大模型。 */
+    private void savePlannerPrefs(String url, String key, String model, boolean vision) {
+        try {
+            android.content.SharedPreferences sp = getContext().getSharedPreferences("pocket_planner", Context.MODE_PRIVATE);
+            sp.edit()
+                .putString("url", url == null ? "" : url.trim())
+                .putString("key", key == null ? "" : key.trim())
+                .putString("model", model == null ? "" : model.trim())
+                .putBoolean("vision", vision)
+                .apply();
+        } catch (Throwable ignored) {}
+    }
+
+    @PluginMethod
+    public void savePlannerConfig(PluginCall call) {
+        try {
+            savePlannerPrefs(call.getString("url", ""), call.getString("key", ""),
+                    call.getString("model", ""), call.getBoolean("vision", true));
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Throwable t) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            call.resolve(ret);
+        }
+    }
+
     @PluginMethod
     public void runNativeGoal(PluginCall call) {
         String goal = call.getString("goal", "").trim();
@@ -713,6 +741,7 @@ public class PhoneAgentPlugin extends Plugin {
             final boolean useOverride = !pUrl.trim().isEmpty() && !pKey.trim().isEmpty() && !pModel.trim().isEmpty();
             if (useOverride) {
                 nativeRunner.setPlannerOverride(pUrl, pKey, pModel, pVision);
+                savePlannerPrefs(pUrl, pKey, pModel, pVision);
             } else {
                 nativeRunner.clearPlannerOverride();
             }

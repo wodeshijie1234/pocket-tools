@@ -129,6 +129,7 @@ public class NativePhoneAgentRunner {
     }
     private volatile GoalResultListener goalResultListener = null;
     private volatile boolean oneShot = false;
+    private volatile boolean skipFgsStart = false;  // 定时任务由无障碍服务轮询执行，不要拉起 mic 型 FGS（Android 14+ 后台会崩）
     // true = 任务来自聊天入口（文字触发）：全程不碰麦克风；需要用户补充时悬浮条显示「语音」按钮。
     private volatile boolean chatSource = false;
     // quiet=true: floating pill hidden, progress mirrored into the status-bar chip.
@@ -177,6 +178,16 @@ public class NativePhoneAgentRunner {
                 showOverlay(cap, "", st);
             }
         }
+    }
+
+    /** 定时任务专用入口：一次性执行，且禁止拉起 mic 型前台服务。 */
+    public void runGoalScheduled(String rawGoal) {
+        oneShot = true;
+        chatSource = true;
+        quietMode = true;
+        skipFgsStart = true;
+        PhoneAgentAccessibilityService.quietOverlay = true;
+        runGoalInternal(rawGoal, null);
     }
 
     /** Run a single goal from the chat entry: no continuous mic listening, auto session teardown, fires goalResult. */
@@ -498,7 +509,7 @@ public class NativePhoneAgentRunner {
         if (!sessionActive.get()) {
             sessionActive.set(true);
             PhoneAgentAccessibilityService.setSessionActive(true);
-            if (!VoiceAgentForegroundService.isRunning()) {
+            if (!skipFgsStart && !VoiceAgentForegroundService.isRunning()) {
                 VoiceAgentForegroundService.start(appCtx);
             }
         }

@@ -1,6 +1,7 @@
 package com.framegif.studio;
 
 import android.content.Context;
+import android.content.Intent;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -28,13 +29,13 @@ public class ScheduledTaskPlugin extends Plugin {
         String type = call.getString("type", "agent");
         String repeat = call.getString("repeat", "once");
         String source = call.getString("source", "chat");
-        Double triggerAtD = call.getDouble("triggerAt");
-        long triggerAt = triggerAtD == null ? 0L : triggerAtD.longValue();
+        // ⚠ 不能用 getDouble：JSON 整数被解析为 Long，getDouble 只认 Double 实例会返回 null（大时间戳必踩）
+        long triggerAt = call.getData().optLong("triggerAt", 0L);
         if (triggerAt > 1_000_000_000L && triggerAt < 100_000_000_000L) triggerAt *= 1000L; // 秒级时间戳自动转毫秒
         if (triggerAt <= System.currentTimeMillis()) {
             JSObject err = new JSObject();
             err.put("ok", false);
-            err.put("error", "triggerAt 已经过去");
+            err.put("error", "triggerAt 已经过去（收到=" + triggerAt + "，系统当前=" + System.currentTimeMillis() + "，原始数据=" + call.getData().toString() + "）");
             call.resolve(err);
             return;
         }
@@ -81,6 +82,37 @@ public class ScheduledTaskPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void exactAlarmStatus(PluginCall call) {
+        boolean allowed = true;
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            android.app.AlarmManager am = (android.app.AlarmManager) getContext().getSystemService(Context.ALARM_SERVICE);
+            allowed = am != null && am.canScheduleExactAlarms();
+        }
+        JSObject ret = new JSObject();
+        ret.put("exactAllowed", allowed);
+        ret.put("needsUserGrant", android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && !allowed);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openExactAlarmSettings(PluginCall call) {
+        try {
+            Intent i = new Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
+            i.setData(android.net.Uri.parse("package:" + getContext().getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(i);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Throwable t) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("error", "无法打开精确闹钟设置");
+            call.resolve(ret);
+        }
     }
 
     private boolean exactAllowed() {

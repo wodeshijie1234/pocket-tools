@@ -17,28 +17,66 @@ function fmtTime(ts) {
 }
 
 export function createScheduledTaskController({ showToast }) {
-  const state = { tasks: [], loading: false, formOpen: false };
+  const state = { tasks: [], loading: false, formOpen: false, editing: null };
 
   async function refresh() {
     if (!hasScheduled()) { state.tasks = []; return; }
     try {
       const res = await ScheduledTask.list();
-      state.tasks = (res?.tasks || []).filter(t => t.status === 'pending')
+      // 已执行（done）的任务也保留在列表里，只有用户主动删除/让大模型删除才消失；取消态（cancelled）不显示
+      state.tasks = (res?.tasks || []).filter(t => t.status !== 'cancelled')
         .sort((a, b) => a.triggerAt - b.triggerAt);
     } catch { state.tasks = []; }
   }
 
   function html(root) {
-    const rows = state.tasks.map(t => `
+    const rows = state.tasks.map(t => {
+      const editing = state.editing === t.id;
+      const d = new Date(Number(t.triggerAt));
+      const pad = n => String(n).padStart(2,'0');
+      const dtVal = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      if (editing) {
+        return `
+      <section class="tool-card sched-row editing" data-id="${esc(t.id)}">
+        <label class="sched-field"><span>目标</span>
+          <textarea class="edit-goal" rows="2">${esc(t.goal)}</textarea>
+        </label>
+        <label class="sched-field"><span>触发时间</span>
+          <input class="edit-dt" type="datetime-local" value="${dtVal}" />
+        </label>
+        <div class="sched-inline">
+          <label class="sched-field"><span>类型</span>
+            <select class="edit-type">
+              <option value="agent" ${t.type==='agent'?'selected':''}>执行任务</option>
+              <option value="notify" ${t.type==='notify'?'selected':''}>提醒通知</option>
+            </select>
+          </label>
+          <label class="sched-field"><span>重复</span>
+            <select class="edit-repeat">
+              <option value="once" ${t.repeat==='once'?'selected':''}>单次</option>
+              <option value="daily" ${t.repeat==='daily'?'selected':''}>每天</option>
+            </select>
+          </label>
+        </div>
+        <div class="ocr-actions">
+          <button type="button" class="accent-sm" data-save="${esc(t.id)}">保存</button>
+          <button type="button" class="glass-btn" data-canceledit="${esc(t.id)}">取消</button>
+        </div>
+      </section>`;
+      }
+      return `
       <section class="tool-card sched-row" data-id="${esc(t.id)}">
         <header class="sched-row-head">
           <strong>${esc(fmtTime(t.triggerAt))}</strong>
           <span class="sched-tag ${t.type}">${t.type==='notify'?'提醒':'执行'}</span>
           ${t.repeat==='daily'?'<span class="sched-tag daily">每天</span>':''}
+          ${t.status==='done'?'<span class="sched-tag done">已执行</span>':''}
+          <button type="button" class="sched-edit" data-edit="${esc(t.id)}">编辑</button>
           <button type="button" class="sched-del" data-del="${esc(t.id)}">删除</button>
         </header>
         <p class="sched-goal">${esc(t.goal)}</p>
-      </section>`).join('');
+      </section>`;
+    }).join('');
 
     const now = new Date(Date.now() + 10 * 60 * 1000);
     const pad = n => String(n).padStart(2, '0');
@@ -96,6 +134,15 @@ export function createScheduledTaskController({ showToast }) {
     });
     root.querySelector('#sched-save')?.addEventListener('click', async () => {
       if (!hasScheduled()) return showToast('定时任务需要在本 App 内使用', true);
+      // 精确闹钟权限：未授权时到点可能延迟几分钟。首次保存引导授权一次。
+      try {
+        const st = await ScheduledTask.exactAlarmStatus();
+        if (st?.needsUserGrant && !localStorage.getItem('pocket.sched_exact_prompted')) {
+          localStorage.setItem('pocket.sched_exact_prompted', '1');
+          const go = await confirmAction('需要「闹钟和提醒」权限', '到点准时执行需要精确闹钟权限', '未授权时任务可能延迟几分钟触发。现在去授权吗？', '去授权');
+          if (go) { await ScheduledTask.openExactAlarmSettings(); showToast('授权后回到本页保存任务即可'); }
+        }
+      } catch { /* ignore */ }
       const goal = root.querySelector('#sched-goal')?.value.trim() || '';
       const dt = root.querySelector('#sched-dt')?.value || '';
       const type = root.querySelector('#sched-type')?.value || 'agent';
@@ -122,6 +169,41 @@ export function createScheduledTaskController({ showToast }) {
         await refresh();
         render(root);
         showToast('已取消该任务');
+      };
+    }
+    for (const btn of root.querySelectorAll('[data-edit]')) {
+      btn.onclick = () => {
+        state.editing = btn.dataset.edit;
+        render(root);
+      };
+    }
+    for (const btn of root.querySelectorAll('[data-canceledit]')) {
+      btn.onclick = () => {
+        state.editing = null;
+        render(root);
+      };
+    }
+    for (const btn of root.querySelectorAll('[data-save]')) {
+      btn.onclick = async () => {
+        const row = root.querySelector(`.sched-row[data-id="${CSS.escape(btn.dataset.save)}"]`);
+        if (!row) return;
+        const goal = row.querySelector('.edit-goal')?.value.trim() || '';
+        const dt = row.querySelector('.edit-dt')?.value || '';
+        const type = row.querySelector('.edit-type')?.value || 'agent';
+        const repeat = row.querySelector('.edit-repeat')?.value || 'once';
+        const triggerAt = new Date(dt).getTime();
+        if (!goal) return showToast('目标不能为空', true);
+        if (!triggerAt || triggerAt <= Date.now()) return showToast('触发时间必须晚于现在', true);
+        try { await ScheduledTask.cancel({ id: btn.dataset.save }); } catch { /* ignore */ }
+        try {
+          await ScheduledTask.schedule({ goal, type, triggerAt, repeat, source: 'manual' });
+          state.editing = null;
+          await refresh();
+          render(root);
+          showToast('已保存修改');
+        } catch (err) {
+          showToast(err?.message || '保存失败', true);
+        }
       };
     }
   }

@@ -969,7 +969,13 @@ async function runScheduleTask(args) {
     triggerAt = asNum;
     if (triggerAt > 1e9 && triggerAt < 1e11) triggerAt *= 1000; // 秒级自动转毫秒
   } else if (raw != null) {
-    const parsed = Date.parse(String(raw).replace(/^"|"$/g, ''));
+    const s = String(raw).replace(/^["'\s]+|["'\s]+$/g, '');
+    let parsed = Date.parse(s);
+    // 时区陷阱：模型把本地时间拼成 UTC（Z 结尾）会差偏移——过去 0.5~14 小时内自动修正
+    if (Number.isFinite(parsed) && parsed < Date.now() && /Z$/i.test(s)) {
+      const gap = Date.now() - parsed;
+      if (gap > 30 * 60000 && gap <= 14 * 3600000) parsed -= new Date().getTimezoneOffset() * 60000;
+    }
     if (Number.isFinite(parsed)) triggerAt = parsed;
   }
   if (!triggerAt || triggerAt < Date.now()) {
@@ -980,7 +986,7 @@ async function runScheduleTask(args) {
   try {
     const ScheduledTask = registerPlugin('ScheduledTask');
     const res = await ScheduledTask.schedule({ goal, type, triggerAt, repeat, source: 'chat' });
-    if (!res?.ok) throw new Error(res?.error || '创建失败');
+    if (!res?.ok) throw new Error(`${res?.error || '创建失败'}（收到 triggerAt 原始值=${String(args.triggerAt)} → 解析=${triggerAt}，当前=${Date.now()}）`);
     const when = new Date(res.triggerAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
     const whenDate = new Date(res.triggerAt).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
     return {

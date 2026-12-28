@@ -25,6 +25,8 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
 
     final AppGuard guard=new AppGuard(this);
+    private final android.os.Handler schedUiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable schedUiPoll = null;
     volatile Uri[] selection = new Uri[0];
     private ValueCallback<Uri[]> pickerReply;
     private final ActivityResultLauncher<Intent> videoPicker=registerForActivityResult(
@@ -201,6 +203,16 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         if (bridge != null) bridge.getWebView().evaluateJavascript(
             "window.dispatchEvent(new Event('frame-resume'))", null);
+        // 前台轮询兜底：App 打开期间每 8 秒检查到期定时任务（alarm 分发可能有窗口延迟）。
+        if (schedUiPoll == null) {
+            schedUiPoll = new Runnable() {
+                @Override public void run() {
+                    try { ScheduledTaskExecutor.pollDue(MainActivity.this); } catch (Throwable ignored) {}
+                    schedUiHandler.postDelayed(this, 8000L);
+                }
+            };
+            schedUiHandler.postDelayed(schedUiPoll, 3000L);
+        }
     }
 
     @Override

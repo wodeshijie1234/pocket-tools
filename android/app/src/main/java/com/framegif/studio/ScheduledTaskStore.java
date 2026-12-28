@@ -77,10 +77,21 @@ public final class ScheduledTaskStore {
     // ---- 调度（AlarmManager）----
 
     private static PendingIntent fireIntent(Context ctx, JSONObject task) {
+        int req = task.optString("id").hashCode();
+        if ("agent".equals(task.optString("type"))) {
+            // agent 类：到点以前台服务形式直接启动（闹钟触发的 FGS 有系统豁免，
+            // 绕开 Android 12+ 禁止「receiver 内启动 FGS」的限制）。悬浮条照常展示执行过程。
+            Intent svc = new Intent(ctx, VoiceAgentForegroundService.class);
+            svc.setAction(VoiceAgentForegroundService.ACTION_RUN_SCHEDULED);
+            svc.putExtra(VoiceAgentForegroundService.EXTRA_SCHEDULED_GOAL, task.optString("goal", ""));
+            svc.putExtra(VoiceAgentForegroundService.EXTRA_SCHEDULED_TASK_ID, task.optString("id", ""));
+            return PendingIntent.getForegroundService(ctx.getApplicationContext(), req, svc,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        }
+        // notify 类：轻量提醒，走 receiver 发通知
         Intent i = new Intent(ctx, ScheduledTaskReceiver.class);
         i.setAction(ScheduledTaskReceiver.ACTION_FIRE);
         i.putExtra(ScheduledTaskReceiver.EXTRA_TASK_ID, task.optString("id"));
-        int req = task.optString("id").hashCode();
         return PendingIntent.getBroadcast(ctx.getApplicationContext(), req, i,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
@@ -101,10 +112,10 @@ public final class ScheduledTaskStore {
                 am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
             } else {
                 // 未授权精确闹钟：降级 60s 窗口（可能延迟，任务仍会触发）
-                am.setWindow(AlarmManager.RTC_WAKEUP, triggerAt, 60000L, pi);
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
             }
         } catch (SecurityException ignored) {
-            try { am.setWindow(AlarmManager.RTC_WAKEUP, triggerAt, 60000L, pi); } catch (Throwable ignored2) {}
+            try { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi); } catch (Throwable ignored2) {}
         }
     }
 
@@ -125,6 +136,20 @@ public final class ScheduledTaskStore {
         saveAll(ctx, all);
         if ("pending".equals(task.optString("status"))) arm(ctx, task);
         return task;
+    }
+
+    /** 原子认领：pending→executing（防 alarm 与轮询双触发）。 */
+    public static synchronized boolean claim(Context ctx, String id) {
+        List<JSONObject> all = loadAll(ctx);
+        boolean changed = false;
+        for (JSONObject t : all) {
+            if (id.equals(t.optString("id")) && "pending".equals(t.optString("status"))) {
+                try { t.put("status", "executing"); } catch (Throwable ignored) {}
+                changed = true;
+            }
+        }
+        if (changed) saveAll(ctx, all);
+        return changed;
     }
 
     public static void setStatus(Context ctx, String id, String status) {
