@@ -1,16 +1,16 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.6.1';
+export const APP_VERSION = '5.6.2';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
   {
-    version: '5.6.1',
+    version: '5.6.2',
     date: '2026-12-28',
-    title: '紧急修复手机助手卡在「思考中」不动的问题',
+    title: '优化手机模式开关对比度与 Markdown 富文本排版',
     items: [
-      '修复合并后手机助手优先调用慢速思考模型且单步重试等待 40 秒导致卡在「思考中」不动的问题，恢复内置极速规划引擎优先（约 0.6 秒出招）',
-      '修复聊天调用控机工具时因变量名错误导致无法启动的 Bug，并为「📱手机」模式补齐暂停/停止按钮与每一步实时进度回显'
+      '升级「📱手机」模式开关配色：关闭为浅灰线框、开启为醒目亮蓝底，与绿色「🔧工具」开关形成清晰区分，一眼可辨',
+      '修复手机模式结果前缀破坏标题/列表/表格语法及转义换行符未解析的问题，完整支持 Markdown 富文本渲染'
     ]
   },
   {

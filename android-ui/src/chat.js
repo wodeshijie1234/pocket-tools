@@ -141,7 +141,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     }, abortHook);
     replyMsg.streaming = false;
     if (r.summary === '已停止执行') replyMsg.stopped = true;
-    replyMsg.content = `${r.ok?'✅':'⚠️'} ${r.summary}`;
+    const rawSummary = String(r.summary || (r.ok ? '已完成' : '未完成')).replace(/\\n/g, '\n').trim();
+    const hasMdBlock = /\n|^\s*(?:#{1,4}\s|[-*+•]\s|\d+[.)]\s|\||```|>)/m.test(rawSummary);
+    replyMsg.content = hasMdBlock
+      ? `${r.ok ? '✅ **执行完成**' : '⚠️ **未完成**'}\n\n${rawSummary}`
+      : `${r.ok ? '✅' : '⚠️'} ${rawSummary}`;
     save();
     if (visible(st, current(st))) {
       const root = getRoot();
