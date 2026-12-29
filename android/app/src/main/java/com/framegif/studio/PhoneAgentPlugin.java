@@ -1105,7 +1105,7 @@ public class PhoneAgentPlugin extends Plugin {
                 boolean missingInput = false;
                 int filled = 0;
                 long lastFrameMs = android.os.SystemClock.elapsedRealtime();
-                try (VoicePlaybackGuard playback = new VoicePlaybackGuard(am, mainHandler, manual)) {
+                try (VoicePlaybackGuard playback = new VoicePlaybackGuard(am, mainHandler, manual || !standby, standby)) {
                     while (captureSeq.get() == mySeq && recordingAudio.get()) {
                         // A blocking read may never return on a stalled input. Assemble
                         // complete 64 ms frames so short reads never distort the detector.

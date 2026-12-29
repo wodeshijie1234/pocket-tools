@@ -14,15 +14,17 @@ import java.util.List;
 final class VoicePlaybackGuard extends AudioManager.AudioPlaybackCallback implements AutoCloseable {
     private final AudioManager audio;
     private final VoiceCapturePolicy policy;
+    private final boolean hardGate;
     private volatile AudioFocusRequest focus;
     private final Handler handler;
     private final Runnable focusTimeout = this::releaseFocus;
     private volatile boolean lostFocus;
     private boolean registered;
 
-    VoicePlaybackGuard(AudioManager audio, Handler handler, boolean manual) {
+    VoicePlaybackGuard(AudioManager audio, Handler handler, boolean manual, boolean hardGate) {
         this.audio = audio;
         this.handler = handler;
+        this.hardGate = hardGate;
         policy = new VoiceCapturePolicy(manual);
         try {
             audio.registerAudioPlaybackCallback(this, handler);
@@ -82,9 +84,16 @@ final class VoicePlaybackGuard extends AudioManager.AudioPlaybackCallback implem
         for (AudioPlaybackConfiguration c : configs) {
             try {
                 AudioAttributes attr = c.getAudioAttributes();
-                if (attr == null || !privateRoute(attr)) return true;
+                if (attr == null) continue;
+                int usage = attr.getUsage();
+                if (usage == AudioAttributes.USAGE_ASSISTANCE_SONIFICATION
+                        || usage == AudioAttributes.USAGE_NOTIFICATION
+                        || usage == AudioAttributes.USAGE_NOTIFICATION_EVENT
+                        || usage == AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT) {
+                    continue;
+                }
+                if (!privateRoute(attr)) return true;
             } catch (RuntimeException unknownRoute) {
-                // Playback is known, the output is not. isMusicActive may miss speech/video.
                 return true;
             }
         }
@@ -92,20 +101,26 @@ final class VoicePlaybackGuard extends AudioManager.AudioPlaybackCallback implem
     }
 
     private boolean playing() {
-        if (audio == null) return true;
+        if (audio == null) return false;
+        try {
+            // 媒体音量为 0（静音）时扬声器无外放声音，绝不误判为外放阻塞麦克风
+            if (audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) return false;
+        } catch (RuntimeException ignored) {}
         try {
             if (hasPublicPlayback(audio.getActivePlaybackConfigurations())) return true;
         } catch (RuntimeException ignored) { /* some devices expose only isMusicActive */ }
         try {
             return audio.isMusicActive() && !privateRoute(
                     new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build());
-        } catch (RuntimeException unknown) { return true; }
+        } catch (RuntimeException unknown) { return false; }
     }
 
     boolean blocked(boolean speaking) {
         boolean playing = playing();
         long now = SystemClock.elapsedRealtime();
         if (focus != null && (lostFocus || policy.releasePause(now, playing, speaking))) releaseFocus();
+        // 用户主动点语音球/唤醒后收音时，只礼貌请求 AudioFocus 暂停媒体，绝不硬锁麦克风导致「无法语音」！
+        if (!hardGate) return false;
         return policy.blocked(now, playing);
     }
 

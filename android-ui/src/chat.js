@@ -29,7 +29,9 @@ const visionLikely = m => /gpt|gemini|claude|glm|vision|-vl|vl-|qwen.*vl|o1|o3|4
 // everything else goes to the streaming chat LLM (which still has the `control_phone` tool).
 function isDirectPhoneCommand(raw) {
   const s = String(raw || '').trim();
-  if (isFileDeliveryRequest(s)) return true;
+  // 引用上文刚生成的内容（如「把这个html文件发给微信的cc联系人」）必须走对话大模型携带上文源码再交付，不能 0ms 裸直连原生层！
+  const refsChatContext = /(?:把|将)?(?:这个|这份|上面|该|上一条|这段)/.test(s);
+  if (isFileDeliveryRequest(s) && !refsChatContext) return true;
   if (!s || /https?:\/\//i.test(s)) return false;
   if (/^(?:帮我|请)?(?:回到桌面|返回桌面|回桌面|锁屏|截屏|截图|静音|调大音量|调小音量|声音大点|声音小点)$/.test(s)) return true;
   if (/^(?:帮我|请)?(?:用\s*wps|wps)\s*(?:打开|点开|查看)/i.test(s)) return true;
@@ -1072,6 +1074,42 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     }
     return linkify(src);
   }
+  function extractSavedFilenames(m) {
+    const names = [];
+    const seen = new Set();
+    const push = raw => {
+      const n = String(raw || '').trim().replace(/[。！!，,；;）)】」"'\s]+$/, '');
+      if (n && !n.includes('/') && !n.includes('\\') && !n.includes('..') && !seen.has(n)) {
+        seen.add(n);
+        names.push(n);
+      }
+    };
+    for (const c of m.toolCards || []) {
+      if (c?.kind === 'file' && c.filename) push(c.filename);
+    }
+    const txt = String(m.content || '');
+    const re = /(?:下载|Download)[/\\]口袋妖怪[/\\]([^\s。！!，,；;）)】」"'`<>]+)/gi;
+    let hit;
+    while ((hit = re.exec(txt)) !== null) push(hit[1]);
+    return names;
+  }
+  function renderSavedFileCards(m) {
+    if (m.streaming) return '';
+    const files = extractSavedFilenames(m);
+    if (!files.length) return '';
+    return `<div class="chat-deliv-cards">${files.map(fname => `
+      <div class="chat-deliv-card">
+        <span class="chat-deliv-ico">${icon(FileText)}</span>
+        <div class="chat-deliv-meta">
+          <strong>${esc(fname)}</strong>
+          <small>下载/口袋妖怪 · 点击直接打开或分享</small>
+        </div>
+        <div class="chat-deliv-acts">
+          <button type="button" class="chat-deliv-open" data-open-deliv="${esc(fname)}">打开</button>
+          <button type="button" class="chat-deliv-share" data-share-deliv="${esc(fname)}">分享</button>
+        </div>
+      </div>`).join('')}</div>`;
+  }
   function bubble(m,canRetry=false) {
     const ai=m.role==='assistant';
     // Old conversations stored the browser's raw failure text.
@@ -1091,6 +1129,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       ${ai?`<div class="chat-tool-slot">${renderProcessDrawer(m)}${renderToolCards(m.toolCards)}</div>`:''}
       ${m.files?.length?`<div class="chat-attachments">${chips(m.files)}</div>`:''}
       <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content, { streaming: !!m.streaming }) : esc(m.streaming?streamingPlaceholder:'')) : renderUserText(m.content || '')}</div>
+      ${ai ? renderSavedFileCards(m) : ''}
       ${failure?`<div class="chat-failure">${esc(failure)}</div>`:''}
       ${ai?`<footer class="chat-telemetry">${esc(metrics(m))}</footer>`:sentTime(m.ts)}
       ${ai && canRetry && !m.streaming && (m.error || m.stopped) ? `<button type="button" data-retry-msg="${esc(m.id)}">${icon(RotateCcw)}重新生成</button>` : ''}
@@ -1810,7 +1849,22 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           d.text=promptTxt;
           input.value=promptTxt;
           input.oninput();
-          form.requestSubmit();
+          input.focus();
+          try { input.setSelectionRange(promptTxt.length, promptTxt.length); } catch { /* ignore */ }
+        }
+        return;
+      }
+      const delivBtn=e.target.closest('[data-open-deliv],[data-share-deliv]');
+      if (delivBtn) {
+        const isShare=Boolean(delivBtn.dataset.shareDeliv);
+        const fname=delivBtn.dataset.shareDeliv || delivBtn.dataset.openDeliv || '';
+        if (!fname) return;
+        if (!hasPhoneAgent()) { showToast('请在手机 App 内打开或分享该文件', true); return; }
+        try {
+          const r=await PhoneAgent.openDeliverable({ filename: fname, share: isShare });
+          if (!r?.ok) throw new Error(r?.error || (isShare ? '分享失败' : '打开失败'));
+        } catch (err) {
+          showToast(err?.message || (isShare ? '分享失败' : '打开失败'), true);
         }
         return;
       }

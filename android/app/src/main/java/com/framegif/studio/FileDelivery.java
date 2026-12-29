@@ -144,6 +144,7 @@ final class FileDelivery {
 
     static boolean requestsDocument(String raw) {
         return AgentRules.wantsFile(raw) || previous(raw) || impliedDocument(raw)
+                || raw.matches("(?is).*(?:把|将)(?:这个|这份|上面|该)?.{0,24}(?:文档|表格|文件|excel|word|xlsx|docx|markdown|csv|pdf|txt|md|html|svg|json).*")
                 || raw.matches("(?is).*给(?:微信|qq)(?:上的|上|里的|里|的)?(?:好友|联系人|朋友)?[^给，。！,!?？]{1,32}(?:发送|发|转发|分享)(?:一份|一个|份|个)(?:新的|新)?(?:文档|表格|文件|excel|word|xlsx|docx|markdown|csv|pdf|txt|md|html|svg|json).*");
     }
 
@@ -188,6 +189,7 @@ final class FileDelivery {
         String name="";
         if (forward.find()) name=forward.group(1).trim().replaceFirst("^(?:叫做|叫|备注为|名为)\\s*","");
         else if (reverse.find()) name=reverse.group(1).trim();
+        name = name.replaceFirst("\\s*(?:好友|联系人|朋友)$", "").trim();
         if (name.matches("「[^」]+」|“[^”]+”|\"[^\"]+\"")) name=name.substring(1,name.length()-1).trim();
         Matcher sends=SEND.matcher(s);
         boolean multiple=sends.find() && sends.find();

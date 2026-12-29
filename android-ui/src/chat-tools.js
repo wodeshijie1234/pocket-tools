@@ -18,7 +18,7 @@ function hasNativePhoneAgent() {
 // instruction again and never accepts a destination from the model.
 export function isFileDeliveryRequest(request) {
   const text=String(request || '').trim().replace(/[。！!，,\s]+$/,'');
-  const document = /(?:导出|保存|制作|生成|整理|汇总|做|写|转|输出|建|存|给我|需要|刚才|上一份|上一个)[\s\S]{0,80}(?:文档|表格|文件|excel|word|xlsx|docx|markdown|md|csv|txt|html|svg|json|pdf|pptx?)/i.test(text)
+  const document = /(?:导出|保存|制作|生成|整理|汇总|做|写|转|输出|建|存|给我|需要|刚才|上一份|上一个|把(?:这个|这份|上面|该)|将(?:这个|这份|上面|该))[\s\S]{0,80}(?:文档|表格|文件|excel|word|xlsx|docx|markdown|md|csv|txt|html|svg|json|pdf|pptx?)/i.test(text)
     || (/(写|生成|起草|制作|做|整理|拟)[^，,。！？]{0,52}(报告|总结|简报|计划书|合同|方案|清单|申请书|工作计划|周报|月报|简历|论文|策划书|财务报表)/.test(text)
       && !/(消息|发文字|纯文字|以文字|发一段话|直接发内容|不要文件)/.test(text));
   const reverse = /给(?:微信|qq)(?:上的|上|里的|里|的)?(?:好友|联系人|朋友)?[^给，。！,!?？]{1,32}(?:发送|发|转发|分享)(?:一份|一个|份|个)(?:新的|新)?(?:文档|表格|文件|excel|word|xlsx|docx|markdown|csv|pdf|txt|md|html|svg|json)/i.test(text);
@@ -1081,7 +1081,8 @@ async function runSaveFile(args) {
       ok: true,
       summary: `已保存至 ${savedPath}` + (shareAfter || openAfter
         ? (res.chooserStarted ? (shareAfter ? '，请在分享页选择收件人并确认' : '，已请求打开') : '，未能打开选择器') : ''),
-      result: { ok: true, filename: res?.filename || filename, path: savedPath, bytes: res?.bytes || content.length, openRequested: openAfter && !shareAfter, shareRequested: shareAfter, chooserStarted: res.chooserStarted === true, shared: false }
+      result: { ok: true, filename: res?.filename || filename, path: savedPath, bytes: res?.bytes || content.length, openRequested: openAfter && !shareAfter, shareRequested: shareAfter, chooserStarted: res.chooserStarted === true, shared: false },
+      card: { kind: 'file', filename: res?.filename || filename, path: savedPath, bytes: res?.bytes || content.length }
     };
   }
   try {
@@ -1137,7 +1138,7 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
       case 'schedule_task': return await runScheduleTask(args, request);
       case 'save_file': {
         const intent = String(request).replace(/\s+/g,'');
-        if (!/(导出|保存|下载到|(?:制作|生成|整理|做|给我|发我|要|写|转|输出|存).{0,80}(?:文档|表格|文件|excel|word|xlsx|docx|markdown|md|csv|txt|html|svg|json|pdf))/i.test(intent)
+        if (!/(导出|保存|下载到|(?:制作|生成|整理|做|给我|发我|要|写|转|输出|存|把(?:这个|这份|上面|该)|将(?:这个|这份|上面|该)).{0,80}(?:文档|表格|文件|excel|word|xlsx|docx|markdown|md|csv|txt|html|svg|json|pdf))/i.test(intent)
             || /(?:不要|不需要|不用|无需|别|不必|禁止).{0,8}(?:生成|文件|表格|文档|保存|导出|excel|word)/i.test(intent)) {
           return {ok:false, summary:'未要求文件，请直接在对话里汇总',result:{error:'请直接在对话里汇总，不要生成或分享文件'}};
         }

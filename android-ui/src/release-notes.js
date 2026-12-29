@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.9.9';
+export const APP_VERSION = '5.10.0';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.10.0',
+    date: '2026-12-29',
+    title: '修复静音误锁外放无法语音 + 上文文件直发微信 + 输出末尾内联文件卡片',
+    items: ['修复静音或后台残留音轨误触发「外放保护」锁死麦克风的问题；修复「把这个 HTML/文件发给微信联系人」保存与联系人解析失败；所有产出文件自动在回复末尾附带一键「打开 / 分享」卡片；欢迎页快捷卡片改为先填入输入框方便编辑。']
+  },
   {
     version: '5.9.9',
     date: '2026-12-29',
