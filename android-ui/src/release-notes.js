@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.11.1';
+export const APP_VERSION = '5.11.2';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.11.2',
+    date: '2026-12-29',
+    title: '语音全链路交互升级（防卡收音 + 放行短指令 + 一键完成按钮）+ 推理与上下文弹窗极简统一',
+    items: ['全面打通语音交互体验：修复轻度环境音下说完后一直卡在「正在收音」不结束的问题（动态峰值比例判停 + 0.95s 干脆收尾）、主动点语音球不再拦截「查天气/几点了/你好」等短指令、收音胶囊新增一键「完成」按钮可随时手动提交、识别异常时展示真实原因；将「推理与上下文」弹窗改造为与「执行方式」一致的无边框底部极简白卡与 ✓ 勾选风格。']
+  },
   {
     version: '5.11.1',
     date: '2026-12-29',

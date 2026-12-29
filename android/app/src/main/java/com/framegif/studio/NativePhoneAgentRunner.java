@@ -845,12 +845,13 @@ public class NativePhoneAgentRunner {
                             text = rest;
                         }
                     }
-                    // 手动点语音球时，只拦截 <= 4 字的无指令短搭话；完整问题 (>=5字) 一律放行，绝不静默吞掉用户正常提问！
+                    // 主动点语音球/已唤醒状态下，只要不是纯单字语气词，所有短指令/短问答（如「查天气」「几点了」「你好」）一律放行，绝不误吞！
                     String cleanCheck = text == null ? "" : text.trim().replaceAll("[，。！？,.!?\\s]+", "");
-                    if (!standby && !awaitingReply && cleanCheck.length() <= 4
-                            && !looksLikeDirectedCommand(text, false)) {
-                        showOverlay("正在聆听…", "已屏蔽短闲聊，请说完整指令", "listening");
-                        notifyStatus("正在聆听，请说指令…", "listening");
+                    if (cleanCheck.isEmpty()) {
+                        if (!standby) {
+                            showOverlay("正在聆听…", "没听清，请再说一次", "listening");
+                            notifyStatus("没听清，请再说一次…", "listening");
+                        }
                         return;
                     }
                     if (ScheduledTaskExecutor.isRunning()) {
@@ -869,9 +870,11 @@ public class NativePhoneAgentRunner {
                 }
             } catch (Exception error) {
                 if (!staleWorker() && !standby) {
-                    trace("语音识别失败，正在恢复收音");
-                    showOverlay("未能识别，请再说一次", "正在恢复收音", "listening");
-                    notifyStatus("未能识别，请再说一次", "listening");
+                    String errMsg = error.getMessage() == null ? "网络异常" : error.getMessage().trim();
+                    if (errMsg.length() > 36) errMsg = errMsg.substring(0, 36) + "…";
+                    trace("语音识别失败(" + errMsg + ")，正在恢复收音");
+                    showOverlay("未能识别，请再说一次", errMsg, "listening");
+                    notifyStatus("语音识别失败：" + errMsg, "listening");
                 }
                 sleepQuiet(600);
             } finally {

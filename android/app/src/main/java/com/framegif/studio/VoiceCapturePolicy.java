@@ -6,8 +6,8 @@ final class VoiceCapturePolicy {
     static final long MAX_UTTERANCE_MS = 30000;
     static final long FOCUS_LIMIT_MS = 40000;
     static final long END_PAUSE_MS = 768;
-    /** 主动点语音球/唤醒后收音：放宽句中换气停顿至 1.25 秒，避免长指令被截断成半句。 */
-    static final long ACTIVE_END_PAUSE_MS = 1250;
+    /** 主动点语音球/唤醒后收音：0.95 秒句末停顿，兼顾流畅换气与说完即识的干脆响应。 */
+    static final long ACTIVE_END_PAUSE_MS = 950;
     private long blockedUntil;
     private long focusStart = -1;
     private boolean mayPause;

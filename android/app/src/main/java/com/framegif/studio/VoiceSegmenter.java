@@ -175,7 +175,7 @@ final class VoiceSegmenter {
             return Event.TOO_LONG;
         }
         double hold = activeCommand
-                ? Math.max(15, Math.max(floor * 1.15, Math.min(peak * .14, gate.maxOnset * .45)))
+                ? Math.max(20, Math.max(floor * 1.35, Math.min(peak * .24, gate.maxOnset * .50)))
                 : Math.max(Math.max(gate.minOnset*.75, floor*gate.holdRatio), Math.min(peak*.18, gate.maxOnset*.65));
         if (speechLike && rms >= hold) {
             addVoiced(ms);

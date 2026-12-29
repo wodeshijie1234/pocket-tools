@@ -344,16 +344,19 @@ dialog.html-fullscreen-modal::backdrop{background:rgba(15,23,42,.5)}
 .chat-starter-card small {font-size:0.72rem;line-height:1.4;color:var(--text-2);width:100%;white-space:normal;word-break:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 #tool-content .chat-params-pill {display:inline-flex;align-items:center;gap:3px;height:34px;min-height:34px;padding:0 10px;border-radius:11px;border:1px solid var(--stroke);background:var(--raise,#f1f3ec);color:var(--text-2);font-size:0.74rem;font-weight:600;white-space:nowrap;flex:none;cursor:pointer}
 #tool-content .chat-params-pill svg {width:13px;height:13px;opacity:.75}
-.chat-params-dialog {width:min(90vw,360px);border-radius:20px;padding:16px;border:1px solid var(--stroke);background:var(--bg);color:var(--text)}
-.chat-params-dialog::backdrop {background:rgba(15,23,42,.42)}
-.chat-params-dialog header {display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
-.chat-params-dialog header h2 {margin:0;font-size:0.96rem;font-weight:700}
-.chat-params-sec {margin-bottom:14px}
-.chat-params-sec:last-child {margin-bottom:2px}
-.chat-params-lbl {font-size:0.76rem;font-weight:650;color:var(--text-2);margin-bottom:8px}
-.chat-params-chips {display:flex;flex-wrap:wrap;gap:7px}
-#tool-content .chat-params-chips button {min-height:34px;padding:0 12px;border-radius:10px;border:1px solid var(--stroke);background:var(--paper,#fff);color:var(--text-2);font-size:0.8rem;font-weight:600;cursor:pointer}
-#tool-content .chat-params-chips button[aria-pressed="true"] {background:var(--accent,#405a4f);border-color:var(--accent,#405a4f);color:#fff}
+.chat-params-dialog {width:min(340px,calc(100vw - 24px));border-radius:22px;padding:16px 14px 14px;border:1px solid var(--stroke);background:var(--paper,#fff);color:var(--text);margin:auto auto calc(86px + var(--bottom));box-shadow:0 20px 60px rgba(15,23,42,.18);overflow:hidden}
+.chat-params-dialog::backdrop {background:rgba(15,23,42,.36);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
+.chat-params-dialog header {display:flex;align-items:center;justify-content:space-between;padding:0 4px;margin-bottom:10px}
+.chat-params-dialog header h2 {margin:0;font-size:1rem;font-weight:700;color:var(--text)}
+#tool-content .chat-params-dialog header button {width:34px;height:34px;min-height:34px;background:none;border:0;box-shadow:none;color:var(--text-2);outline:0}
+.chat-params-sec {padding:8px 4px 4px}
+.chat-params-sec + .chat-params-sec {border-top:1px solid var(--stroke);margin-top:6px;padding-top:12px}
+.chat-params-lbl {font-size:0.75rem;font-weight:600;color:var(--text-2);margin-bottom:6px}
+.chat-params-chips {display:flex;flex-wrap:wrap;gap:2px 6px}
+#tool-content .chat-params-chips button {display:inline-flex;align-items:center;gap:4px;min-height:36px;padding:0 10px;border-radius:10px;border:0;background:none;box-shadow:none;color:var(--text);font-size:0.88rem;font-weight:500;cursor:pointer}
+#tool-content .chat-params-chips button[aria-pressed="true"] {color:var(--accent,#2563eb);font-weight:700;background:none;border:0}
+#tool-content .chat-params-chips button[aria-pressed="true"]::after {content:"✓";font-size:0.8rem}
+#tool-content .chat-params-chips button:active {opacity:.65}
 
 /* 推理内容 / 执行过程：展开后标题吸顶，滚动到任意进度都能单击标题收起 */
 details.chat-reasoning[open] > summary,

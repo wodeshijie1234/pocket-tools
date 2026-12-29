@@ -1456,6 +1456,7 @@ function withHardTimeout(promise, ms, errMsg) {
             <i></i><i></i><i></i><i></i><i></i>
           </button>
           <span class="sd-caption" id="sd-caption">${esc(liveCaption || '正在聆听…')}</span>
+          ${speakingNow && !running ? `<button type="button" class="sd-btn-ok" id="sd-finish-speak" style="padding:5px 11px;font-size:12px;flex:none">完成</button>` : ''}
           <button type="button" class="sd-icon-btn ${showTrace ? 'active' : ''}" id="sd-trace-btn" aria-label="实时耗时日志" title="实时耗时日志">📋</button>
           <button type="button" class="sd-icon-btn ${showKeyboard ? 'active' : ''}" id="sd-kbd-btn" aria-label="键盘输入" title="键盘输入">⌨</button>
           <button type="button" class="sd-icon-btn close" id="sd-close-btn" aria-label="关闭">×</button>
@@ -1471,6 +1472,9 @@ function withHardTimeout(promise, ms, errMsg) {
     `;
 
     overlay.querySelector('#sd-close-btn')?.addEventListener('click', () => stopAndClose());
+    overlay.querySelector('#sd-finish-speak')?.addEventListener('click', () => {
+      if (hasNativePhoneAgent()) PhoneAgent.stopAudioCapture({ discard: false }).catch(() => {});
+    });
     overlay.querySelector('#sd-trace-btn')?.addEventListener('click', () => {
       showTrace = !showTrace;
       renderOverlay();
