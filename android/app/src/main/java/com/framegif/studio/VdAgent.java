@@ -1,5 +1,7 @@
 package com.framegif.studio;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.ServiceConnection;
@@ -220,8 +222,60 @@ public class VdAgent {
             String sys = buildSystemPrompt();
             boolean done = false;
             int verifyFails = 0;
+            int lastTapNx = -999, lastTapNy = -999, sameTapRepeats = 0;
             byte[] jpeg = frame == null ? null : frame.jpeg;
             int[] sig = frame == null ? null : frame.sig;
+
+            // 已知 App 快捷通道：计算器算式直接按键注入（KEYCODE 数字/运算符 + 回车=等号），
+            // 不走"视觉模型逐键点击"，零误点、秒出结果；读数对不上自动落回下面的视觉循环。
+            if (isCalcApp(appPkg)) {
+                String expr = extractArithmetic(goal);
+                String expect = expr == null ? null : evalExpression(expr);
+                String keys = expect == null ? null : calcKeycodes(expr);
+                if (keys != null) {
+                    String shownExpr = expr.replace("*", "×").replace("/", "÷");
+                    long ts = SystemClock.elapsedRealtime();
+                    svc.exec("input -d " + displayId + " keyevent 28"); // KEYCODE_CLEAR 先清空
+                    String ko = svc.exec("input -d " + displayId + " keyevent " + keys + " 66"); // 66=ENTER 即等号
+                    long execMs = SystemClock.elapsedRealtime() - ts;
+                    res.execMsTotal += execMs;
+                    boolean koOk = ko.startsWith("exit=0");
+                    Log.i(TAG, "CALC expr=[" + expr + "] keys=[" + keys + " 66] expect=" + expect
+                            + " exec=" + execMs + "ms ok=" + koOk);
+                    trace("计算器快捷输入「" + shownExpr + "」｜按键注入" + execMs + "ms");
+                    if (koOk) {
+                        Frame fr = waitChangeAndStable(svc, sig, jpeg, TAP_WAIT_MS, STABLE_WAIT_MS);
+                        res.waitMsTotal += fr.waitMs;
+                        res.waitCount++;
+                        jpeg = fr.jpeg;
+                        sig = fr.sig;
+                        if (jpeg != null && jpeg.length > 0) {
+                            long tv0 = SystemClock.elapsedRealtime();
+                            JSONObject vr = askVision(buildVerifySystemPrompt(), buildVerifyUserPrompt(), jpeg);
+                            long vms = SystemClock.elapsedRealtime() - tv0;
+                            res.verifyMsTotal += vms;
+                            res.verifyCount++;
+                            String readVal = vr.optString("value", "").trim();
+                            boolean visible = vr.optBoolean("visible", true);
+                            boolean pass = visible && valuesEqual(expect, readVal);
+                            Log.i(TAG, "VERIFY step=0(calc) claimed=[" + expect + "] read=[" + readVal
+                                    + "] visible=" + visible + " pass=" + pass + " " + vms + "ms");
+                            if (pass) {
+                                res.ok = true;
+                                res.result = expect;
+                                res.summary = "计算器显示 " + shownExpr + "=" + expect;
+                                res.steps = 0;
+                                done = true;
+                            } else {
+                                trace("🔍 快捷输入与屏幕读数对不上（读到「" + readVal + "」，应为 " + expect + "），改回逐键看图操作");
+                                svc.exec("input -d " + displayId + " keyevent 28");
+                                history.add("（已试过直接按键输入 " + expr + "，但屏幕读数对不上，请用点击方式重新操作）");
+                            }
+                        }
+                    }
+                }
+            }
+
             for (int step = 1; step <= MAX_STEPS && !done; step++) {
                 if (cancelled()) throw new Exception("已取消");
                 progress("后台执行中 · 第" + step + "步", "running");
@@ -274,6 +328,20 @@ public class VdAgent {
                             + (thought.isEmpty() ? "" : "｜" + thought));
                     history.add(step + ". 点(" + Math.round(nx) + "," + Math.round(ny) + ")"
                             + (thought.isEmpty() ? "" : " " + thought));
+                    int inx = (int) Math.round(nx), iny = (int) Math.round(ny);
+                    if (Math.abs(inx - lastTapNx) <= 25 && Math.abs(iny - lastTapNy) <= 25) sameTapRepeats++;
+                    else { sameTapRepeats = 1; lastTapNx = inx; lastTapNy = iny; }
+                    if (sameTapRepeats >= 3) {
+                        history.add(step + ". ⚠️ 同一位置已连点 " + sameTapRepeats + " 次，可能点错或没效果：立刻换策略（清空重来/换按键/换位置），不要再点这里");
+                    }
+                    if (sameTapRepeats >= 5) {
+                        Log.i(TAG, "LOOP_GUARD step=" + step + " 同一位置连续点击 " + sameTapRepeats + " 次无进展，提前结束回落前台");
+                        res.ok = false;
+                        res.summary = "同一位置连续点击无进展，切回前台重试";
+                        res.steps = step;
+                        done = true;
+                        continue;
+                    }
                     Frame next = waitChangeAndStable(svc, sig, jpeg, TAP_WAIT_MS, STABLE_WAIT_MS);
                     res.waitMsTotal += next.waitMs;
                     res.waitCount++;
@@ -289,14 +357,40 @@ public class VdAgent {
                     boolean hasNonAscii = false;
                     for (int ci = 0; ci < text.length(); ci++) if (text.charAt(ci) > 127) { hasNonAscii = true; break; }
                     if (hasNonAscii) {
-                        // 虚拟屏的 input 注入不支持中文（input text 对非 ASCII 直接失败），
-                        // 别在这里干耗步数——立刻交给前台无障碍重试（前台可直接把中文写进输入框）。
-                        Log.i(TAG, "TYPE_ABORT step=" + step + " text=[" + text + "] 含中文/非ASCII，虚拟屏不支持，提前回落前台");
-                        trace("第" + step + "步 输入「" + text + "」：后台虚拟屏不支持中文输入，切回前台重试");
-                        res.ok = false;
-                        res.summary = "虚拟屏不支持中文输入，切回前台重试";
-                        res.steps = step;
-                        done = true;
+                        // 虚拟屏的 input 注入不支持中文（input text 对非 ASCII 直接失败）。
+                        // 走剪贴板：本 App 写剪贴板（需在前台有焦点）+ 往虚拟屏发 KEYCODE_PASTE(279) 粘贴。
+                        boolean clipOk = setClipboardText(text);
+                        if (clipOk) {
+                            long tp0 = SystemClock.elapsedRealtime();
+                            String outPaste = svc.exec("input -d " + displayId + " keyevent 279");
+                            long execMs = SystemClock.elapsedRealtime() - tp0;
+                            res.execMsTotal += execMs;
+                            res.typeCount++;
+                            boolean ok = outPaste.startsWith("exit=0");
+                            Log.i(TAG, "TYPE_PASTE step=" + step + " text=[" + text + "] exec=" + execMs + "ms ok=" + ok);
+                            trace("第" + step + "步 粘贴「" + text + "」｜注入" + execMs + "ms" + (thought.isEmpty() ? "" : "｜" + thought));
+                            history.add(step + ". 粘贴输入「" + text + "」" + (ok ? "" : "（失败）") + (thought.isEmpty() ? "" : " " + thought));
+                            Frame next = waitChangeAndStable(svc, sig, jpeg, TAP_WAIT_MS, STABLE_WAIT_MS);
+                            res.waitMsTotal += next.waitMs;
+                            res.waitCount++;
+                            jpeg = next.jpeg;
+                            sig = next.sig;
+                            if (!next.changed) {
+                                Log.i(TAG, "TYPE_PASTE_FAIL step=" + step + " 粘贴后画面无变化，提前回落前台");
+                                trace("第" + step + "步 粘贴未生效（输入框未聚焦或环境限制），切回前台重试");
+                                res.ok = false;
+                                res.summary = "虚拟屏粘贴中文未生效，切回前台重试";
+                                res.steps = step;
+                                done = true;
+                            }
+                        } else {
+                            Log.i(TAG, "TYPE_ABORT step=" + step + " text=[" + text + "] 写剪贴板失败(本App不在前台)，提前回落前台");
+                            trace("第" + step + "步 输入「" + text + "」：后台写剪贴板失败（App不在前台），切回前台重试");
+                            res.ok = false;
+                            res.summary = "虚拟屏无法粘贴中文，切回前台重试";
+                            res.steps = step;
+                            done = true;
+                        }
                         continue;
                     }
                     long te0 = SystemClock.elapsedRealtime();
@@ -604,6 +698,165 @@ public class VdAgent {
 
     // ------------------------------------------------------------- input helpers
 
+    /** 已知计算器类 App（包名含 calculator/calc）。 */
+    private static boolean isCalcApp(String pkg) {
+        if (pkg == null) return false;
+        String p = pkg.toLowerCase();
+        return p.contains("calculator") || p.contains("calc");
+    }
+
+    /** 从"打开计算器算 144÷12"这类目标里抠出纯算式（只接受 数字 + - * / . ( )），拿不到返回 null。 */
+    private static String extractArithmetic(String goal) {
+        if (goal == null) return null;
+        String g = stripBackendMarker(goal);
+        int idx = -1;
+        for (int i = g.length() - 1; i >= 0; i--) {
+            char c = g.charAt(i);
+            if (c == '算' || c == '=' || c == '：' || c == ':') { idx = i; break; }
+        }
+        String tail = idx >= 0 ? g.substring(idx + 1) : g;
+        int i = 0;
+        while (i < tail.length() && !(tail.charAt(i) >= '0' && tail.charAt(i) <= '9') && tail.charAt(i) != '(' && tail.charAt(i) != '（') i++;
+        tail = tail.substring(i);
+        StringBuilder sb = new StringBuilder();
+        for (int k = 0; k < tail.length(); k++) {
+            char c = tail.charAt(k);
+            if (c == ' ') continue;
+            if (c == '×' || c == 'x' || c == 'X' || c == '✕' || c == '*') { sb.append('*'); continue; }
+            if (c == '÷' || c == '/') { sb.append('/'); continue; }
+            if (c == '（' || c == '(') { sb.append('('); continue; }
+            if (c == '）' || c == ')') { sb.append(')'); continue; }
+            if (c == '－' || c == '—' || c == '-') { sb.append('-'); continue; }
+            if (c == '＋' || c == '+') { sb.append('+'); continue; }
+            if (c == '。' || c == '.') { sb.append('.'); continue; }
+            if (c >= '0' && c <= '9') { sb.append(c); continue; }
+            break;
+        }
+        String expr = sb.toString().trim();
+        if (expr.length() < 3 || expr.length() > 40) return null;
+        boolean hasDigit = false, hasOp = false;
+        for (int k = 0; k < expr.length(); k++) {
+            char c = expr.charAt(k);
+            if (c >= '0' && c <= '9') hasDigit = true;
+            if (c == '+' || c == '-' || c == '*' || c == '/') hasOp = true;
+        }
+        return (hasDigit && hasOp) ? expr : null;
+    }
+
+    /** 算式 -> 回车/等号前的 keycode 序列（数字 7..16，+ 81，- 69，* 17，/ 76，. 56）；含括号返回 null（计算器不认键码）。 */
+    private static String calcKeycodes(String expr) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < expr.length(); i++) {
+            char c = expr.charAt(i);
+            int kc;
+            if (c >= '0' && c <= '9') kc = 7 + (c - '0');
+            else if (c == '+') kc = 81;
+            else if (c == '-') kc = 69;
+            else if (c == '*') kc = 17;
+            else if (c == '/') kc = 76;
+            else if (c == '.') kc = 56;
+            else return null; // 实测三星计算器不认 KEYCODE_LEFT/RIGHT_BRACKET 与 NUMPAD 括号，带括号的算式不走快捷通道
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(kc);
+        }
+        return sb.length() == 0 ? null : sb.toString();
+    }
+
+    /** 本地算出算式的期望结果（四则运算+括号，整数/最多 10 位小数；除零等非法算式返回 null）。 */
+    private static String evalExpression(String expr) {
+        try {
+            double v = new ExprParser(expr).parseAll();
+            if (Double.isNaN(v) || Double.isInfinite(v) || Math.abs(v) >= 1e15) return null;
+            if (Math.abs(v - Math.rint(v)) < 1e-9) return String.valueOf((long) Math.rint(v));
+            String t = String.format(java.util.Locale.US, "%.10f", v);
+            t = t.replaceAll("0+$", "");
+            if (t.endsWith(".")) t = t.substring(0, t.length() - 1);
+            return t;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static final class ExprParser {
+        final String s;
+        int pos;
+        ExprParser(String s) { this.s = s; }
+        double parseAll() {
+            double v = parseSum();
+            if (pos != s.length()) throw new RuntimeException("bad expr");
+            return v;
+        }
+        double parseSum() {
+            double v = parseProduct();
+            while (pos < s.length()) {
+                char c = s.charAt(pos);
+                if (c == '+') { pos++; v += parseProduct(); }
+                else if (c == '-') { pos++; v -= parseProduct(); }
+                else break;
+            }
+            return v;
+        }
+        double parseProduct() {
+            double v = parseUnary();
+            while (pos < s.length()) {
+                char c = s.charAt(pos);
+                if (c == '*') { pos++; v *= parseUnary(); }
+                else if (c == '/') {
+                    pos++;
+                    double d = parseUnary();
+                    if (d == 0) throw new RuntimeException("div0");
+                    v /= d;
+                } else break;
+            }
+            return v;
+        }
+        double parseUnary() {
+            if (pos < s.length() && s.charAt(pos) == '-') { pos++; return -parseUnary(); }
+            if (pos < s.length() && s.charAt(pos) == '+') { pos++; return parseUnary(); }
+            return parsePrimary();
+        }
+        double parsePrimary() {
+            if (pos < s.length() && s.charAt(pos) == '(') {
+                pos++;
+                double v = parseSum();
+                if (pos >= s.length() || s.charAt(pos) != ')') throw new RuntimeException("paren");
+                pos++;
+                return v;
+            }
+            int st = pos;
+            while (pos < s.length() && ((s.charAt(pos) >= '0' && s.charAt(pos) <= '9') || s.charAt(pos) == '.')) pos++;
+            if (pos == st) throw new RuntimeException("num");
+            return Double.parseDouble(s.substring(st, pos));
+        }
+    }
+
+    /** 比较期望值（本地算出）与屏幕读数（视觉读回）：数值相等，或小数近似相等。 */
+    private static boolean valuesEqual(String expect, String readValue) {
+        if (readValue == null || readValue.trim().isEmpty()) return false;
+        String r = lastNumber(readValue);
+        if (r.isEmpty()) return false;
+        if (numbersMatch(expect, readValue)) return true;
+        try {
+            double a = Double.parseDouble(expect), b = Double.parseDouble(r);
+            return Math.abs(a - b) <= 1e-6 * Math.max(1.0, Math.abs(a));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 写系统剪贴板（供虚拟屏输入框粘贴中文用）。App 不在前台没有输入焦点时会被系统拒绝，返回 false。 */
+    private boolean setClipboardText(String text) {
+        try {
+            ClipboardManager cm = (ClipboardManager) appCtx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return false;
+            cm.setPrimaryClip(ClipData.newPlainText("vd_input", text));
+            return true;
+        } catch (Throwable t) {
+            Log.i(TAG, "CLIPBOARD_FAIL " + t);
+            return false;
+        }
+    }
+
     private static String shellQuote(String s) {
         return "'" + (s == null ? "" : s.replace("'", "'\\''")) + "'";
     }
@@ -634,7 +887,7 @@ public class VdAgent {
                 + "坐标使用 0~1000 归一化网格：左上角(0,0)，右下角(1000,1000)，x 按屏宽 1080 换算，y 按屏高 2340 换算。\n"
                 + "每次只输出一行 JSON，不要输出其他内容：\n"
                 + "点击：{\"action\":\"tap\",\"x\":数字,\"y\":数字,\"thought\":\"10字内\"}\n"
-                + "输入文字：{\"action\":\"type\",\"text\":\"要输入的内容\",\"thought\":\"10字内\"}（先点中输入框；仅支持英文、数字与常见符号）\n"
+                + "输入文字：{\"action\":\"type\",\"text\":\"要输入的内容\",\"thought\":\"10字内\"}（先点中输入框；英文数字直接输，中文会自动粘贴）\n"
                 + "按键：{\"action\":\"key\",\"key\":\"KEYCODE_ENTER\",\"thought\":\"10字内\"}；返回：{\"action\":\"back\",\"thought\":\"10字内\"}\n"
                 + "等待：{\"action\":\"wait\",\"thought\":\"10字内\"}\n"
                 + "完成：{\"action\":\"finish\",\"result\":\"读到的结果\",\"summary\":\"一句话说明（含结果）\",\"thought\":\"10字内\"}\n"
@@ -642,9 +895,10 @@ public class VdAgent {
                 + "规则：\n"
                 + "1. 每轮只做一个动作，下一轮会给你最新截图。\n"
                 + "2. 看图找按钮中心，坐标必须落在按钮中央；点完画面会立刻刷新，不要重复点同一个按钮。\n"
-                + "3. 计算器类任务：先点数字，再点运算符，再点等号；逐位核对输入的每个数字，多按/漏按先用退格键修正。\n"
-                + "4. 只有截图里已经显示结果后，才输出 finish 并把结果填到 result（finish 会再校验一次屏幕读数，对不上会被驳回）。\n"
-                + "5. 不要点清空(C)、不要假设没显示的内容；目标里的“（后台）”表示在虚拟屏执行，忽略它。\n";
+                + "3. 计算器类任务：先点数字，再点运算符，再点等号；逐位核对输入的每个数字。按错/多按/漏按时：点 C 或 AC 清空，再把整条算式从头重新输入一遍；不要猜退格键的位置（退格图标一般在显示区右侧，没把握就别点）。\n"
+                + "4. 同一个位置不要连续点两次以上——点了之后画面没有朝目标前进，就换键或换思路（清空重来/返回/点别处）。\n"
+                + "5. 只有截图里已经显示结果后，才输出 finish 并把结果填到 result（finish 会再校验一次屏幕读数，对不上会被驳回）。\n"
+                + "6. 不要假设没显示的内容；目标里的“（后台）”表示在虚拟屏执行，忽略它。\n";
     }
 
     private static String buildVerifySystemPrompt() {
