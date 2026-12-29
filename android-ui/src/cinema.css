@@ -420,7 +420,7 @@ body.cinema-fullscreen .cin-stage-wrap {padding-top:0!important;position:static!
 .cin-fs-ep-grid button.active {background:#405a4f;border-color:#6ca088;color:#fff;font-weight:750}
 
 /* Below-Player Light Chengkong Detail Console */
-.cin-theater-body {padding:14px 15px 28px;display:flex;flex-direction:column;gap:14px;max-width:760px;width:100%;margin:0 auto}
+.cin-theater-body {padding:14px 15px 28px;display:flex;flex-direction:column;gap:14px;max-width:none;width:100%;margin:0}
 .cin-detail-card {
   background:var(--paper);border:1px solid var(--stroke);border-radius:20px;
   padding:16px;display:flex;flex-direction:column;gap:13px;box-shadow:var(--card-shadow);
@@ -497,7 +497,7 @@ body.cinema-fullscreen .cin-stage-wrap {padding-top:0!important;position:static!
 
 /* Adaptive layout across small phones, tall phones, foldables, and tablets */
 @media (min-width: 600px) {
-  #tool-stage[data-name=cinema] > #tool-content {max-width:860px}
+  #tool-stage[data-name=cinema] > #tool-content {max-width:none;width:100%}
   .cin-grid {grid-template-columns:repeat(4,minmax(0,1fr));gap:14px 12px}
   .cin-ep-grid {grid-template-columns:repeat(6,minmax(0,1fr))}
   .cin-hero {aspect-ratio:21/9;max-height:320px}

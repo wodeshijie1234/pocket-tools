@@ -29,7 +29,7 @@
   -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);box-shadow:var(--specular),inset 0 0 0 1px var(--stroke-2);
 }
 
-#tasks .library-inner {max-width:620px}
+#tasks .library-inner {max-width:none;width:100%}
 #queue-summary {font-size:0.8rem;color:var(--iris);margin-top:4px;font-weight:550}
 #queue-summary:empty {display:none}
 #job-list {display:grid;gap:11px}

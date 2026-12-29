@@ -207,21 +207,24 @@ function buildHtmlSrcdoc(code, isSvg, frameId) {
   const resizeScript = `<script>(function(){var id=${JSON.stringify(frameId)};function send(){try{var h=Math.max(document.documentElement?document.documentElement.scrollHeight:0,document.body?document.body.scrollHeight:0);if(h>0)parent.postMessage({type:'pocket-html-height',id:id,height:h},'*');}catch(e){}}window.addEventListener('load',function(){send();setTimeout(send,180);setTimeout(send,600);});if(window.ResizeObserver){try{new ResizeObserver(send).observe(document.documentElement);}catch(e){}}setTimeout(send,80);})();<\/script>`;
   const trimmed = String(code || '').trim();
   if (isSvg) {
-    return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:12px;background:#fff;display:flex;align-items:center;justify-content:center;min-height:180px;box-sizing:border-box}svg{max-width:100%;height:auto}</style></head><body>${trimmed}${resizeScript}</body></html>`;
+    return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:0;width:100%;min-height:180px;display:flex;align-items:center;justify-content:center;background:transparent;overflow:hidden;box-sizing:border-box}svg{width:100%;max-width:100%;height:auto;display:block}</style></head><body>${trimmed}${resizeScript}</body></html>`;
   }
   const hasDocShell = /<!doctype\s+html|<html[\s>]/i.test(trimmed);
   if (hasDocShell) {
     let doc = trimmed;
+    const fitStyle = `<style>html,body{margin:0!important;max-width:100%!important;overflow-x:hidden!important}*,*::before,*::after{box-sizing:border-box}</style>`;
     if (!/<meta[^>]+name=["']viewport["']/i.test(doc)) {
       if (/<head[\s>]/i.test(doc)) {
-        doc = doc.replace(/<head([^>]*)>/i, '<head$1><meta name="viewport" content="width=device-width,initial-scale=1">');
+        doc = doc.replace(/<head([^>]*)>/i, `<head$1><meta name="viewport" content="width=device-width,initial-scale=1">${fitStyle}`);
       } else {
-        doc = `<meta name="viewport" content="width=device-width,initial-scale=1">` + doc;
+        doc = `<meta name="viewport" content="width=device-width,initial-scale=1">${fitStyle}` + doc;
       }
+    } else if (/<\/head>/i.test(doc)) {
+      doc = doc.replace(/<\/head>/i, `${fitStyle}</head>`);
     }
     return /<\/body>/i.test(doc) ? doc.replace(/<\/body>/i, `${resizeScript}</body>`) : `${doc}${resizeScript}`;
   }
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:12px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#111827;background:#fff;box-sizing:border-box;overflow-x:auto}*,*::before,*::after{box-sizing:border-box}</style></head><body>${trimmed}${resizeScript}</body></html>`;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:0;width:100%;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#0f172a;background:#fff;box-sizing:border-box;overflow-x:hidden}*,*::before,*::after{box-sizing:border-box}</style></head><body>${trimmed}${resizeScript}</body></html>`;
 }
 
 function renderHtmlCard(code, isSvg) {

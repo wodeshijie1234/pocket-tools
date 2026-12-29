@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.11.0';
+export const APP_VERSION = '5.11.1';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.11.1',
+    date: '2026-12-29',
+    title: '彻底修复语音「正在收音听不到」+ 微信控机顶部胶囊遮挡 + 全量蓝青/深冷色统一 + 折叠屏全宽无白边',
+    items: ['根治语音主动收音时「一直正在收音却听不到说话」：修复中文高频清擦音/亮元音（ZCR 0.10~0.28）被误判为稳态底噪并拉高门槛、以及低增益麦克风句末被静默丢弃的问题，主动收音改为真正灵敏响应，待命唤醒继续保持极强防干扰；修复折叠屏微信顶栏搜索按钮被顶部胶囊遮挡导致死循环 95 步（优先无障碍节点直点 + 85ms 隐藏穿透 + 5 步无变化自动止损）；全量统一蓝青/深冷蓝黑配色，修复对话气泡白字看不清、文字飘出与整屏晃动，全面适配折叠屏全宽与 HTML/SVG 预览无白边。']
+  },
   {
     version: '5.11.0',
     date: '2026-12-29',

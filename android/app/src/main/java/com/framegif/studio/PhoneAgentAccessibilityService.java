@@ -1370,8 +1370,11 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     }
 
     private boolean isPointNearOverlay(float x, float y) {
+        if (overlayView == null || !overlayView.isAttachedToWindow()) return false;
         Rect r = overlayScreenRect;
-        return r != null && !r.isEmpty() && r.contains(Math.round(x), Math.round(y));
+        if (r != null && !r.isEmpty() && r.contains(Math.round(x), Math.round(y))) return true;
+        // 兜底：顶部胶囊区域（含折叠屏分栏顶栏搜索/加号图标）一律视为需要穿透
+        return y <= getStatusBarHeight() + dp(135);
     }
 
     private boolean setOverlayTemporarilyHidden(final boolean hide) {
@@ -1380,7 +1383,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         mainHandler.post(() -> {
             try {
                 if (overlayView != null && overlayView.isAttachedToWindow() && wm != null && overlayLp != null) {
-                    overlayView.setVisibility(hide ? View.INVISIBLE : View.VISIBLE);
+                    overlayView.setVisibility(hide ? View.GONE : View.VISIBLE);
                     if (hide) {
                         overlayLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
                     } else {
@@ -1393,11 +1396,59 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 latch.countDown();
             }
         });
-        try { latch.await(150, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+        try { latch.await(180, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
         if (hide) {
-            try { Thread.sleep(24); } catch (InterruptedException ignored) {}
+            // 等待 SurfaceFlinger & InputDispatcher 彻底移除悬浮窗触摸区域（折叠屏/高刷屏需 ~80ms）
+            try { Thread.sleep(85); } catch (InterruptedException ignored) {}
         }
         return true;
+    }
+
+    /** 尝试通过无障碍节点直接 ACTION_CLICK 命中 (x, y) 处的紧凑按钮（绕过顶部胶囊/状态栏遮挡）。 */
+    private boolean tryDirectNodeClickAt(float x, float y) {
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) return false;
+            int ix = Math.round(x), iy = Math.round(y);
+            int sw = getResources().getDisplayMetrics().widthPixels;
+            int maxW = Math.max(dp(180), sw / 3);
+            int maxH = dp(96);
+            AccessibilityNodeInfo best = findSmallestClickableAt(root, ix, iy, maxW, maxH);
+            if (best == null) return false;
+            return best.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private AccessibilityNodeInfo findSmallestClickableAt(AccessibilityNodeInfo node, int x, int y, int maxW, int maxH) {
+        if (node == null || !node.isVisibleToUser()) return null;
+        Rect b = new Rect();
+        node.getBoundsInScreen(b);
+        if (!b.contains(x, y)) return null;
+        AccessibilityNodeInfo best = null;
+        long bestArea = Long.MAX_VALUE;
+        if (node.isClickable() && node.isEnabled() && b.width() > 0 && b.height() > 0
+                && b.width() <= maxW && b.height() <= maxH) {
+            best = node;
+            bestArea = (long) b.width() * b.height();
+        }
+        int count = node.getChildCount();
+        for (int i = 0; i < count; i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child == null) continue;
+            AccessibilityNodeInfo sub = findSmallestClickableAt(child, x, y, maxW, maxH);
+            if (sub != null) {
+                Rect sb = new Rect();
+                sub.getBoundsInScreen(sb);
+                long area = (long) sb.width() * sb.height();
+                if (area < bestArea) {
+                    best = sub;
+                    bestArea = area;
+                }
+            }
+        }
+        return best;
     }
 
     public void hideOverlay() {
@@ -1865,15 +1916,25 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     boolean tap(float x, float y, long durationMs, BooleanSupplier active) {
         if (!active.getAsBoolean()) return false;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false;
-        // Auto-passthrough if target sits underneath our own top floating pill (e.g. WeChat/Douyin search bars!)
-        boolean hidPill = isPointNearOverlay(x, y) && setOverlayTemporarilyHidden(true);
+        boolean nearOverlay = isPointNearOverlay(x, y);
+        // 顶部栏控件（如微信折叠屏分栏的搜索/加号）优先走无障碍节点直点，完全无视胶囊遮挡
+        if (nearOverlay && durationMs <= 200L && tryDirectNodeClickAt(x, y)) {
+            showTapRipple(x, y);
+            return true;
+        }
+        // 兜底：彻底隐藏胶囊并等待输入通道释放后再派发坐标手势
+        boolean hidPill = nearOverlay && setOverlayTemporarilyHidden(true);
         try {
             showTapRipple(x, y);
             Path path = new Path();
             path.moveTo(x, y);
             GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(
                     path, 0, Math.max(40, Math.min(2000, durationMs)));
-            return dispatchSync(new GestureDescription.Builder().addStroke(stroke).build(), active);
+            boolean ok = dispatchSync(new GestureDescription.Builder().addStroke(stroke).build(), active);
+            if (hidPill) {
+                try { Thread.sleep(50); } catch (InterruptedException ignored) {}
+            }
+            return ok;
         } finally {
             if (hidPill) setOverlayTemporarilyHidden(false);
         }

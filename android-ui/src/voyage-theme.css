@@ -17,7 +17,7 @@
   background:var(--apricot-soft);color:var(--accent);box-shadow:var(--edge)
 }
 #preview-stage,.viewer-image,.crop-stage,.quality-image {background:#e6e8df;box-shadow:var(--card-shadow)}
-#result-badge,#preview-stage #batch-note,.runtime {color:#fff;background:#203027c9;box-shadow:none}
+#result-badge,#preview-stage #batch-note,.runtime {color:#fff;background:rgba(15,23,42,.85);box-shadow:none}
 #play-button,#result-strip svg {color:#fff}
 #play-button {box-shadow:var(--edge)}
 #progress-track,.job-track,.studio-tools > i {background:#ebded3}
@@ -32,8 +32,8 @@
 #crop-button svg {color:var(--blue)}
 #quality-button svg {color:var(--violet)}
 #clip-duration {background:var(--blue-soft);color:var(--blue)}
-.action-dock {background:linear-gradient(180deg,#f7f7f2e0,var(--bg))}
-.action-dock::before {background:linear-gradient(transparent,#f7f7f2e0)}
+.action-dock {background:linear-gradient(180deg,rgba(245,246,248,.88),var(--bg))}
+.action-dock::before {background:linear-gradient(transparent,rgba(245,246,248,.88))}
 .accent-button,#make-button,#share-button,#viewer-share,#confirm-remove {box-shadow:0 4px 12px -6px #29362e70}
 .has-result #make-button,#viewer-favorite {background:var(--paper);box-shadow:var(--edge)}
 #batch-remove {color:var(--danger)!important}
@@ -44,5 +44,5 @@ dialog::backdrop {background:#18291f52}
 #remove-dialog,#share-dialog,.editor-dialog {background:var(--paper);box-shadow:var(--float)}
 .share-method,.share-method.preferred {background:var(--raise);box-shadow:var(--edge)}
 .share-method.recommended {background:var(--sage);box-shadow:var(--selected)}
-.toast {background:#2e4438ed;color:#fff;box-shadow:var(--float)}
-.toast.error {background:#913b33f5}
+.toast {background:rgba(15,23,42,.94);color:#fff;box-shadow:var(--float)}
+.toast.error {background:#dc2626f5}

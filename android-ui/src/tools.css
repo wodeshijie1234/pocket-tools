@@ -22,10 +22,10 @@ body.in-tool {overflow:hidden}
 #tool-stage[data-name=docstudio] {--accent:var(--teal);--soft:var(--teal-soft);--raise:#edf6f3}
 #tool-stage[data-name=aihot] {--accent:var(--ochre);--soft:var(--ochre-soft);--raise:#f7f3e9}
 #tool-stage[data-name=score] {--accent:var(--ochre);--soft:var(--ochre-soft);--raise:#f7f3e9}
-.tool-heading,#tool-content {width:100%;max-width:620px;margin:0 auto}
+.tool-heading,#tool-content {width:100%;max-width:none;margin:0}
 .tool-heading {padding:calc(12px + var(--top)) 16px 14px;display:grid;align-items:center;grid-template-columns:38px 1fr 38px}
 #tool-title {text-align:center;font-weight:650;font-size:1.13333rem;letter-spacing:.7px}
-#tool-content {flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 clamp(12px,4vw,20px) calc(22px + var(--bottom));scrollbar-width:none;scroll-padding:10px}
+#tool-content {flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:none;padding:0 clamp(12px,4vw,20px) calc(22px + var(--bottom));scrollbar-width:none;scroll-padding:10px}
 #tool-content :where(div,span,form,label,section,article,button,header,strong) {min-width:0}
 #tool-content button {white-space:normal;line-height:1.35;max-width:100%;overflow-wrap:anywhere}
 #tool-content button:disabled {opacity:.43}
@@ -591,7 +591,7 @@ body.in-tool {overflow:hidden}
 .sched-tag.daily {background:#dcfce7;color:#166534}
 .sched-tag.paused {background:#fef3c7;color:#b45309}
 .sched-tag.failed {background:rgba(220,38,38,.12);color:#dc2626}
-.sched-tag.done {background:var(--raise,#ebece5);color:var(--text-3,#64748b)}
+.sched-tag.done {background:var(--raise,#f0f2f6);color:var(--text-3,#94a3b8)}
 .sched-run-log {margin-top:8px;padding:7px 10px;border-radius:10px;font-size:0.74rem;line-height:1.5;background:rgba(16,185,129,.08);color:#166534;border:1px solid rgba(16,185,129,.18)}
 .sched-run-log.is-err {background:rgba(220,38,38,.07);color:#b91c1c;border-color:rgba(220,38,38,.2)}
 .sched-run-summary {word-break:break-word}
@@ -600,8 +600,8 @@ body.in-tool {overflow:hidden}
 .sched-log-details pre {margin:5px 0 0;padding:7px 8px;border-radius:8px;background:rgba(15,23,42,.06);color:var(--text,#1e293b);font:0.7rem/1.45 var(--mono,monospace);white-space:pre-wrap;word-break:break-word;max-height:180px;overflow:auto}
 .sched-row-actions {display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--stroke)}
 .station-actions {display:flex;align-items:center;gap:6px;flex:none}
-.station-probe-btn {color:var(--accent,#2f6b56)!important;background:var(--accent-soft,rgba(47,107,86,.1))!important;border-color:rgba(47,107,86,.22)!important}
-#tool-content .sched-run {min-height:28px;padding:0 10px;font-size:0.74rem;font-weight:600;color:var(--accent,#2f6b56);background:var(--accent-soft,rgba(47,107,86,.1));border:1px solid rgba(47,107,86,.22);border-radius:8px}
+.station-probe-btn {color:var(--accent,#2563eb)!important;background:var(--blue-soft,rgba(37,99,235,.09))!important;border-color:rgba(37,99,235,.22)!important}
+#tool-content .sched-run {min-height:28px;padding:0 10px;font-size:0.74rem;font-weight:600;color:var(--teal,#0f766e);background:var(--teal-soft,rgba(15,118,110,.10));border:1px solid transparent;border-radius:8px}
 #tool-content .sched-pause {min-height:28px;padding:0 10px;font-size:0.74rem;font-weight:600;color:#b45309;background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.25);border-radius:8px}
 #tool-content .sched-pause.is-resume {color:#166534;background:rgba(22,163,74,.1);border-color:rgba(22,163,74,.25)}
 #tool-content .sched-edit {margin-left:auto;min-height:28px;padding:0 10px;font-size:0.74rem;color:var(--text-2);background:var(--raise,#f1f3ec);border:1px solid var(--stroke);border-radius:8px}

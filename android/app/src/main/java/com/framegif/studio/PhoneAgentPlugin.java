@@ -1151,9 +1151,9 @@ public class PhoneAgentPlugin extends Plugin {
 
             audioThread = new Thread(() -> {
                 final short[] frame = new short[1024];
-                // 主动点语音球/唤醒后收音使用 1.25s 句末停顿 + 平衡门槛，避免吞话/截断；待命唤醒与插话维持极强防干扰。
+                // 主动点语音球/唤醒后收音始终使用灵敏门槛 + 1.25s 句末停顿，确保低增益麦克风也能秒收音不吞话；待命唤醒与插话维持极强防干扰。
                 VoiceSegmenter audio = new VoiceSegmenter(bargeInMode, !filteredMode);
-                final int effectiveGateLevel = filteredMode ? antiInterferenceLevel : Math.min(antiInterferenceLevel, 1);
+                final int effectiveGateLevel = filteredMode ? antiInterferenceLevel : 0;
                 // Extra hardware processing can mute an already quiet mic. The playback
                 // guard still runs in all modes, independently of these optional effects.
                 boolean extraFiltering = filteredMode && usedSource == MediaRecorder.AudioSource.VOICE_RECOGNITION;

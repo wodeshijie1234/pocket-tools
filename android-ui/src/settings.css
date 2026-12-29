@@ -15,17 +15,19 @@ html[data-font=larger]{font-size:18px}
 }
 :root[data-mode=dark] {
   color-scheme:dark;
-  --bg:#151c1a;--paper:#202a27;--surface:var(--paper);--text:#edf4ef;--text-2:#b3c2bc;--text-3:#a1b3ac;
-  --raise:#2c3834;--raise-2:#35453e;--stroke:#33413d;--stroke-2:#44534d;--sage:#2b4137;
-  --accent:#abd6bc;--accent-lo:#c4e8d0;--accent-hi:#324e41;--on-accent:#12201b;--champagne:#ecc383;
-  --blue:#b2ceec;--blue-soft:#26394a;--site:#aad9b4;--site-soft:#263c31;--apricot:#f0c68a;--apricot-soft:#463928;
-  --violet:#cbb9ec;--violet-soft:#382f48;--teal:#98d5be;--teal-soft:#243e38;--rose:#ecb6ad;--rose-soft:#48312f;
-  --ochre:#e4c088;--ochre-soft:#423724;--danger:#ffa496;--iris:#cbb9ec;--emerald:#84d8af;--sand:#52452b;
+  --bg:#0c0f14;--paper:#141922;--surface:var(--paper);--surface-solid:var(--paper);
+  --text:#f1f5f9;--text-2:#94a3b8;--text-3:#64748b;
+  --raise:#1c222e;--raise-2:#252d3c;--stroke:rgba(255,255,255,.08);--stroke-2:rgba(255,255,255,.15);
+  --sage:rgba(96,165,250,.14);--accent:#60a5fa;--accent-lo:#3b82f6;--accent-hi:#1d4ed8;--on-accent:#ffffff;
+  --champagne:#fbbf24;--blue:#60a5fa;--blue-soft:rgba(96,165,250,.14);--site:#2dd4bf;--site-soft:rgba(45,212,191,.12);
+  --apricot:#fbbf24;--apricot-soft:rgba(245,158,11,.15);--violet:#a78bfa;--violet-soft:rgba(139,92,246,.16);
+  --teal:#2dd4bf;--teal-soft:rgba(45,212,191,.12);--rose:#f472b6;--rose-soft:rgba(236,72,153,.15);
+  --ochre:#fbbf24;--ochre-soft:rgba(245,158,11,.16);--danger:#f87171;--iris:#818cf8;--emerald:#34d399;--sand:#423622;
 }
 :root[data-mode=dark][data-theme=lake]{--bg:#121b24;--paper:#1d2a37;--stroke:#314355;--sage:#273f54;--accent:#a7d3f5;--accent-lo:#c1e3fa;--raise:#283b4b}
 :root[data-mode=dark][data-theme=honey]{--bg:#201c17;--paper:#2d2721;--stroke:#443b30;--sage:#4c3b28;--accent:#f2ca8b;--accent-lo:#f8d9a8;--raise:#443a30}
 html[data-mode=dark] #tool-stage {color-scheme:dark}
-html[data-mode=dark] #app{--healthy:#95d4aa;--delayed:#efc281;--critical:#ff9e91}
+html[data-mode=dark] #app{--healthy:#34d399;--delayed:#fbbf24;--critical:#f87171}
 html[data-mode=dark] #tool-stage[data-name],html[data-mode=dark] #app :is(#editor-reveal,#tasks,#library,.tabs,dialog){--raise:var(--sage);--accent-lo:var(--accent)}
 html[data-theme] #tool-stage:is([data-name=relay],[data-name=monitor]){--accent:inherit;--accent-lo:inherit}
 html[data-mode=dark] #monitor-scope-nav {background:var(--raise)}
@@ -52,7 +54,7 @@ html[data-mode=dark] .action-dock,html[data-mode=dark] .action-dock:before{backg
 html[data-mode=dark] .tool-dialog .dialog-icon{background:var(--rose-soft)}
 html[data-mode=dark] :is(input,textarea)::placeholder {color:var(--text-3)}
 html[data-mode=dark] .service-card .ubar.empty {background:var(--stroke-2)}
-html[data-mode=dark] #tool-content .relay-pane .chat-bubble.is-user {background:var(--sage)}
+html[data-mode=dark] #tool-content .relay-pane .chat-bubble.is-user {background:#2563eb;color:#fff}
 html[data-mode=dark] #tool-stage .monitor-settings summary{color:var(--text)}
 .sys-pane{gap:16px;padding:4px 0 18px}
 .sys-hero-card{display:grid;gap:14px;padding:16px;border-radius:20px;background:var(--paper);box-shadow:var(--card-shadow);border:1px solid var(--stroke)}
@@ -106,7 +108,7 @@ html[data-mode=dark] #tool-stage .monitor-settings summary{color:var(--text)}
 .theme-options button>span:last-child{display:flex;align-items:center;gap:4px}
 .theme-options button svg{width:14px;height:14px}
 .theme-card{display:flex;width:100%;height:62px;overflow:hidden;border-radius:7px}
-.theme-card i{flex:1;background:#416358}.theme-card i:nth-child(2){background:#bbd2c0}.theme-card i:last-child{background:#eee3c8}
+.theme-card i{flex:1;background:#2563eb}.theme-card i:nth-child(2){background:#0f766e}.theme-card i:last-child{background:#f5f6f8}
 [data-value=lake] .theme-card i{background:#456c8e}[data-value=lake] .theme-card i:nth-child(2){background:#97bdd5}[data-value=lake] .theme-card i:last-child{background:#e0ebf2}
 [data-value=honey] .theme-card i{background:#915832}[data-value=honey] .theme-card i:nth-child(2){background:#e4b775}[data-value=honey] .theme-card i:last-child{background:#fae9cb}
 .sys-sample,.sys-result{padding:19px;border-radius:18px;background:var(--sage);color:var(--accent)}
@@ -128,7 +130,7 @@ html[data-mode=dark] #tool-stage .monitor-settings summary{color:var(--text)}
 .auth-refresh-btn{display:inline-flex;align-items:center;gap:4px;padding:6px 10px;border-radius:10px;border:1px solid var(--stroke);background:var(--raise);color:var(--text);font-size:0.76rem;font-weight:600;cursor:pointer;flex:none}
 .auth-refresh-btn svg{width:13px;height:13px}
 .auth-progress{height:7px;border-radius:999px;background:var(--stroke);overflow:hidden}
-.auth-progress i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#2f6b56,#10b981);transition:width .25s ease}
+.auth-progress i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#2563eb,#10b981);transition:width .25s ease}
 .auth-badge{flex:none;padding:4px 10px;border-radius:999px;font-size:0.74rem;font-weight:650;white-space:nowrap}
 .auth-badge.is-ok{background:rgba(16,185,129,.14);color:#047857}
 .auth-badge.is-off{background:rgba(245,158,11,.16);color:#b45309}

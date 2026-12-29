@@ -11,6 +11,7 @@ final class VoiceSegmenter {
     private final ByteArrayOutputStream pcm = new ByteArrayOutputStream(65536);
     private final ArrayDeque<byte[]> preRoll = new ArrayDeque<>();
     private final boolean bargeIn;
+    private final boolean activeCommand;
     private final long endPauseMs;
     private AgentRules.VoiceGate gate;
     private boolean blocked, speaking, overrun, hasSignal, ready;
@@ -25,6 +26,7 @@ final class VoiceSegmenter {
     VoiceSegmenter(boolean bargeIn) { this(bargeIn, false); }
     VoiceSegmenter(boolean bargeIn, boolean activeCommand) {
         this.bargeIn = bargeIn;
+        this.activeCommand = activeCommand;
         this.endPauseMs = activeCommand ? VoiceCapturePolicy.ACTIVE_END_PAUSE_MS : VoiceCapturePolicy.END_PAUSE_MS;
     }
     boolean speaking() { return speaking; }
@@ -99,11 +101,12 @@ final class VoiceSegmenter {
             if ((frame[i]>=mean)!=(frame[i-1]>=mean)) crossings++;
         }
         double zcr = (double)crossings/Math.max(1,n-1);
-        boolean voiceBand = zcr >= .009 && zcr <= .42;
+        boolean voiceBand = activeCommand ? (zcr >= .005 && zcr <= .48) : (zcr >= .009 && zcr <= .42);
         // At mic startup the room itself can be louder than the default floor.
         // Learn steady broadband noise from consecutive similar frames, without
         // waiting for a silent calibration period or sacrificing an opening vowel.
-        boolean broadband = zcr >= .1;
+        // 主动收音模式下中文清擦音/亮元音 ZCR 常在 0.10~0.26，仅把 >=0.30 的纯高频嘶嘶底噪判为 steadyNoise，绝不误杀正常人声！
+        boolean broadband = zcr >= (activeCommand ? .30 : .10);
         boolean steadyNoise = broadband && lastBroadband && lastLevel > 0
                 && Math.abs(rms - lastLevel) <= .22 * lastLevel;
         lastBroadband = broadband;
@@ -126,7 +129,9 @@ final class VoiceSegmenter {
         if (!speaking) {
             preRoll.addLast(raw);
             if (preRoll.size() > 8) preRoll.removeFirst();
-            double threshold = Math.max(gate.minOnset + (bargeIn ? 80 : 0), Math.min(gate.maxOnset, floor*gate.onsetRatio));
+            double threshold = activeCommand
+                    ? Math.max(18, Math.min(gate.maxOnset * .65, floor * 1.40))
+                    : Math.max(gate.minOnset + (bargeIn ? 80 : 0), Math.min(gate.maxOnset, floor*gate.onsetRatio));
             // Count voiced time across short syllable gaps. Do not lose the opening
             // frames from the peak, mean or duration checks at the end of the phrase.
             if (voiced > 0) onsetSpanMs += ms;
@@ -134,14 +139,16 @@ final class VoiceSegmenter {
             // Once a syllable has crossed the opening threshold, count its quieter
             // vowels against the hold threshold, not as another independent onset.
             double required = voiced == 0 ? threshold
-                    : Math.max(Math.min(max*.08, gate.maxOnset*.5),
-                            Math.max(gate.minOnset*.75, Math.min(threshold, floor*gate.holdRatio)));
+                    : (activeCommand
+                        ? Math.max(14, Math.min(threshold, floor * 1.15))
+                        : Math.max(Math.min(max*.08, gate.maxOnset*.5),
+                                Math.max(gate.minOnset*.75, Math.min(threshold, floor*gate.holdRatio))));
             if (rms >= required && speechLike) {
                 if (voiced == 0) onsetSpanMs = ms;
                 onsetGapMs = 0;
                 addVoiced(ms);
-                int requiredMs = gate.frames*FRAME_MS;
-                if (max >= threshold*2.5 && !bargeIn) requiredMs = gate.minMs;
+                int requiredMs = activeCommand ? 96 : gate.frames*FRAME_MS;
+                if (max >= threshold*2.5 && !bargeIn) requiredMs = Math.min(requiredMs, gate.minMs);
                 if (speechMs >= requiredMs) {
                     speaking = true;
                     for (byte[] chunk : preRoll) pcm.write(chunk,0,chunk.length);
@@ -167,7 +174,9 @@ final class VoiceSegmenter {
             reset();
             return Event.TOO_LONG;
         }
-        double hold = Math.max(Math.max(gate.minOnset*.75, floor*gate.holdRatio), Math.min(peak*.18, gate.maxOnset*.65));
+        double hold = activeCommand
+                ? Math.max(15, Math.max(floor * 1.15, Math.min(peak * .14, gate.maxOnset * .45)))
+                : Math.max(Math.max(gate.minOnset*.75, floor*gate.holdRatio), Math.min(peak*.18, gate.maxOnset*.65));
         if (speechLike && rms >= hold) {
             addVoiced(ms);
             silenceMs = 0;
@@ -182,8 +191,13 @@ final class VoiceSegmenter {
 
     byte[] finish(boolean manualEnd, boolean media) {
         if (blocked || media || overrun || !speaking || pcm.size()<4096 || voiced==0
-                || !VoiceCapturePolicy.complete(duration(),silenceMs,manualEnd,endPauseMs)
-                || !gate.accepts(speechMs,floor,max,sum/voiced)) return null;
+                || !VoiceCapturePolicy.complete(duration(),silenceMs,manualEnd,endPauseMs)) return null;
+        if (activeCommand) {
+            // 主动指令收音已进入 speaking，避免低增益麦克风在句末被严格的 peakRatio/averageRatio 静默丢弃
+            if (!manualEnd && (speechMs < 96 || max < Math.max(20, floor * 1.30))) return null;
+            return pcm.toByteArray();
+        }
+        if (!gate.accepts(speechMs,floor,max,sum/voiced)) return null;
         return pcm.toByteArray();
     }
 }

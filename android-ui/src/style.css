@@ -1,13 +1,13 @@
 /* Warm paper, dark ink, and paired foreground / surface colors for each tool. */
 :root {
   color-scheme:light;
-  --bg:#f7f7f2; --surface:#fffffff5; --surface-solid:#fff; --raise:#f2f4ed; --raise-2:#e7eddf;
-  --stroke:#33483012; --stroke-2:#33483020; --specular:inset 0 1px 0 #ffffffbd;
-  --text:#29362e; --text-2:#58675c; --text-3:#68746b;
-  --accent:#42644f; --accent-hi:#f1f5ed; --accent-lo:#36573f; --champagne:#304f3d; --iris:#546d5d;
-  --accent-grad:linear-gradient(115deg,#54745d,#3e604c);
-  --on-accent:#fff; --danger:#af463a; --emerald:#347454;
-  --sage:#e9eee1; --paper:#fff; --sand:#f2eee3; --edge:inset 0 0 0 1px var(--stroke-2);
+  --bg:#f5f6f8; --surface:#ffffff; --surface-solid:#fff; --raise:#f0f2f6; --raise-2:#e8ecf2;
+  --stroke:rgba(15,23,42,.08); --stroke-2:rgba(15,23,42,.14); --specular:inset 0 1px 0 #ffffffbd;
+  --text:#0f172a; --text-2:#475569; --text-3:#94a3b8;
+  --accent:#2563eb; --accent-hi:#eff6ff; --accent-lo:#1d4ed8; --champagne:#b45309; --iris:#6366f1;
+  --accent-grad:linear-gradient(135deg,#2563eb,#0f766e);
+  --on-accent:#fff; --danger:#ef4444; --emerald:#10b981;
+  --sage:rgba(37,99,235,.09); --paper:#fff; --sand:#fef3c7; --edge:inset 0 0 0 1px var(--stroke);
   --site:#28695c; --site-soft:#e0f1eb;
   --blue:#35638a; --blue-soft:#e1edf9;
   --apricot:#9c502d; --apricot-soft:#fbe7d6;
@@ -28,6 +28,7 @@
 * {box-sizing:border-box}
 body,h1,h2,p,ul {margin:0}
 ul {padding:0;list-style:none}
+html,body {width:100%;max-width:100%;overflow-x:hidden;overscroll-behavior:none}
 body {min-width:300px;background:var(--bg)}
 [hidden] {display:none!important}
 button,input,select {font:inherit;color:inherit;border:0;background:none;padding:0;margin:0;min-width:0}
@@ -38,7 +39,7 @@ button:active:enabled {transform:scale(.96)}
 :disabled {cursor:default}
 :focus-visible {outline:2px solid var(--accent);outline-offset:2px}
 svg {width:19px;height:19px;flex:none}
-#app {min-height:100vh;min-height:100dvh}
+#app {min-height:100vh;min-height:100dvh;width:100%;max-width:100%;overflow-x:hidden}
 
 /* Shared controls */
 .glass-icon {

@@ -138,7 +138,7 @@ dialog[open] {animation:appear .24s var(--ease)}
 .viewer-head strong {font-weight:650;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.96667rem}
 .viewer-image {display:grid;min-height:0;position:relative;margin:8px 14px;border-radius:22px;background:#04050999;box-shadow:inset 0 0 0 1px #ffffff12}
 #viewer-gif {position:absolute;inset:0;width:100%;height:100%;object-fit:contain;padding:8px}
-.viewer-footer {text-align:center;max-width:520px;width:100%;margin:auto;padding:16px 18px calc(20px + var(--bottom))}
+.viewer-footer {text-align:center;max-width:none;width:100%;margin:auto;padding:16px 18px calc(20px + var(--bottom))}
 #viewer-details {font:550 0.76667rem var(--mono);color:var(--champagne);display:inline-block;padding:6px 14px;border-radius:999px;background:#ffffff0d;box-shadow:inset 0 0 0 1px var(--stroke-2)}
 #viewer-time {font-size:0.76667rem;color:var(--text-3);margin:8px 0 16px}
 .viewer-buttons,.dialog-actions {display:flex;gap:10px}

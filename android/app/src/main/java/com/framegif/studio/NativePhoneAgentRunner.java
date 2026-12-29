@@ -1127,6 +1127,8 @@ public class NativePhoneAgentRunner {
         boolean userConfirmedSensitive = false;
         String lastActionSig = "";
         int repeatCount = 0;
+        String lastScreenFp = "";
+        int sameScreenStreak = 0;
         int totalScrolls = 0;
         int recentScrolls = 0;
         int recentScrollWindow = 0;
@@ -1203,7 +1205,7 @@ public class NativePhoneAgentRunner {
             notifyStatus("第 " + turn + " 步 · 思考中…", "running");
 
             long capT0 = System.currentTimeMillis();
-            boolean needVision = repeatCount >= 1 || recentScrolls >= 3;
+            boolean needVision = repeatCount >= 1 || sameScreenStreak >= 2 || recentScrolls >= 3;
             JSONObject screen = null;
             screen = (searchOnly || scheduleOnly) ? new JSONObject() : svc.captureScreenState(needVision);
             if (myGen != runGen.get() || !sessionActive.get()) return;
@@ -1215,10 +1217,24 @@ public class NativePhoneAgentRunner {
                 nodes = screen.optJSONArray("nodes");
                 if (nodes == null) nodes = new JSONArray();
             }
+            if (!searchOnly && !scheduleOnly) {
+                String curScreenFp = screen.optString("packageName", "") + "|" + computeNodesFingerprint(nodes);
+                if (!curScreenFp.equals(lastScreenFp)) {
+                    lastScreenFp = curScreenFp;
+                    sameScreenStreak = 0;
+                } else if (turn > 1) {
+                    sameScreenStreak++;
+                    if (sameScreenStreak >= 5 && !isContinuousScrollTask(request)) {
+                        trace("🛡 页面连续 " + sameScreenStreak + " 步未变化，自动终止");
+                        failTask(goal, "连续多步页面无变化，已自动停止，避免无限重试");
+                        return;
+                    }
+                }
+            }
             long capMs = System.currentTimeMillis() - capT0;
 
-            String stuckHint = repeatCount >= 1
-                    ? "上一动作重复执行且画面未变化，请仔细查看带红色[id]标号的截图，换其他按钮、滑动或直接 finish/reply！"
+            String stuckHint = (repeatCount >= 1 || sameScreenStreak >= 2)
+                    ? "页面已连续 " + Math.max(repeatCount, sameScreenStreak) + " 步未变化！上次点击可能无效或被顶部遮挡，严禁继续点同一位置！请仔细看截图换用其他入口（如微信点底部「通讯录」或直接滑动列表找人）或直接 finish/reply！"
                     : (recentScrolls >= 3
                         ? "已连续滑动多次（共滑" + totalScrolls + "次）！严禁继续盲目上下滑动！若已看到符合条件的目标，请立刻点击进入并直接输出 finish(summary写清推荐结果)；严禁在列表里无止境乱滑！"
                         : "");
@@ -1330,7 +1346,7 @@ public class NativePhoneAgentRunner {
                             || "swipe_left".equals(action) || "swipe_right".equals(action)
                             || "back".equals(action) || "wait".equals(action);
                     String sig = curPkg + "|" + action + "|" + nodeId + "|"
-                            + Math.round(x) + "|" + Math.round(y) + "|" + act.optString("text", "")
+                            + Math.round(x / 36f) + "|" + Math.round(y / 36f) + "|" + act.optString("text", "")
                             + (isNavRepeatable ? "|" + computeNodesFingerprint(nodes) : "");
                     if (sig.equals(lastActionSig) && !"finish".equals(action) && !"reply".equals(action)) {
                         repeatCount++;
