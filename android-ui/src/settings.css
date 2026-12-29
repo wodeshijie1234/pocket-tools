@@ -6,11 +6,13 @@ html[data-font=larger]{font-size:18px}
 :root[data-theme=lake] {
   --bg:#f1f5f8;--paper:#fcfdff;--sage:#e0edf5;--stroke:#dce5ed;--stroke-2:#cbd9e5;
   --text:#203340;--text-2:#526678;--text-3:#607781;--accent:#335f7a;--accent-lo:#294e68;
+  --accent-grad:linear-gradient(135deg,#2c5570,#4b82a0);--hero-grad:linear-gradient(135deg,#2c5570 0%,#4b82a0 100%);--hero-shadow:0 12px 28px rgba(51,95,122,.24);
   --raise:#e7eff6;--raise-2:#d8e4ed;--blue:#335f7a;--blue-soft:#dceaf7;--site-soft:#deeee9;--apricot-soft:#f0e9d7;
 }
 :root[data-theme=honey] {
   --bg:#f9f5ed;--paper:#fffdf8;--sage:#f7ead2;--stroke:#ebe1d0;--stroke-2:#ddceb8;
   --text:#3e3429;--text-2:#746251;--text-3:#816b54;--accent:#875923;--accent-lo:#6e461c;
+  --accent-grad:linear-gradient(135deg,#875923,#ba813e);--hero-grad:linear-gradient(135deg,#875923 0%,#ba813e 100%);--hero-shadow:0 12px 28px rgba(135,89,35,.24);
   --raise:#f5eadb;--raise-2:#eddfc8;--blue-soft:#e8eaf1;--site-soft:#e8eee0;--apricot-soft:#f6e3bd;
 }
 :root[data-mode=dark] {
@@ -24,8 +26,8 @@ html[data-font=larger]{font-size:18px}
   --teal:#2dd4bf;--teal-soft:rgba(45,212,191,.12);--rose:#f472b6;--rose-soft:rgba(236,72,153,.15);
   --ochre:#fbbf24;--ochre-soft:rgba(245,158,11,.16);--danger:#f87171;--iris:#818cf8;--emerald:#34d399;--sand:#423622;
 }
-:root[data-mode=dark][data-theme=lake]{--bg:#121b24;--paper:#1d2a37;--stroke:#314355;--sage:#273f54;--accent:#a7d3f5;--accent-lo:#c1e3fa;--raise:#283b4b}
-:root[data-mode=dark][data-theme=honey]{--bg:#201c17;--paper:#2d2721;--stroke:#443b30;--sage:#4c3b28;--accent:#f2ca8b;--accent-lo:#f8d9a8;--raise:#443a30}
+:root[data-mode=dark][data-theme=lake]{--bg:#121b24;--paper:#1d2a37;--stroke:#314355;--sage:#273f54;--accent:#a7d3f5;--accent-lo:#c1e3fa;--on-accent:#10202e;--hero-grad:linear-gradient(135deg,#1e3b52 0%,#2f5e7a 100%);--hero-shadow:0 12px 28px rgba(10,24,38,.45);--raise:#283b4b}
+:root[data-mode=dark][data-theme=honey]{--bg:#201c17;--paper:#2d2721;--stroke:#443b30;--sage:#4c3b28;--accent:#f2ca8b;--accent-lo:#f8d9a8;--on-accent:#24180b;--hero-grad:linear-gradient(135deg,#5e3d17 0%,#8a5d29 100%);--hero-shadow:0 12px 28px rgba(24,14,4,.45);--raise:#443a30}
 html[data-mode=dark] #tool-stage {color-scheme:dark}
 html[data-mode=dark] #app{--healthy:#34d399;--delayed:#fbbf24;--critical:#f87171}
 html[data-mode=dark] #tool-stage[data-name],html[data-mode=dark] #app :is(#editor-reveal,#tasks,#library,.tabs,dialog){--raise:var(--sage);--accent-lo:var(--accent)}
@@ -55,6 +57,8 @@ html[data-mode=dark] .tool-dialog .dialog-icon{background:var(--rose-soft)}
 html[data-mode=dark] :is(input,textarea)::placeholder {color:var(--text-3)}
 html[data-mode=dark] .service-card .ubar.empty {background:var(--stroke-2)}
 html[data-mode=dark] #tool-content .relay-pane .chat-bubble.is-user {background:#2563eb;color:#fff}
+html[data-mode=dark][data-theme=lake] #tool-content .relay-pane .chat-bubble.is-user {background:#2c5570;color:#fff}
+html[data-mode=dark][data-theme=honey] #tool-content .relay-pane .chat-bubble.is-user {background:#7c5020;color:#fff}
 html[data-mode=dark] #tool-stage .monitor-settings summary{color:var(--text)}
 .sys-pane{gap:16px;padding:4px 0 18px}
 .sys-hero-card{display:grid;gap:14px;padding:16px;border-radius:20px;background:var(--paper);box-shadow:var(--card-shadow);border:1px solid var(--stroke)}
@@ -147,7 +151,7 @@ html[data-mode=dark] #tool-stage .monitor-settings summary{color:var(--text)}
 .auth-refresh-btn{display:inline-flex;align-items:center;gap:4px;padding:6px 10px;border-radius:10px;border:1px solid var(--stroke);background:var(--raise);color:var(--text);font-size:0.76rem;font-weight:600;cursor:pointer;flex:none}
 .auth-refresh-btn svg{width:13px;height:13px}
 .auth-progress{height:7px;border-radius:999px;background:var(--stroke);overflow:hidden}
-.auth-progress i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#2563eb,#10b981);transition:width .25s ease}
+.auth-progress i{display:block;height:100%;border-radius:999px;background:var(--hero-grad);transition:width .25s ease}
 .auth-badge{flex:none;padding:4px 10px;border-radius:999px;font-size:0.74rem;font-weight:650;white-space:nowrap}
 .auth-badge.is-ok{background:rgba(16,185,129,.14);color:#047857}
 .auth-badge.is-off{background:rgba(245,158,11,.16);color:#b45309}

@@ -1097,8 +1097,10 @@ public class PhoneAgentPlugin extends Plugin {
                     call.resolve(ret);
                     return;
                 }
+                String execMode = call.getString("execMode", "all");
+                if (execMode == null || execMode.trim().isEmpty()) execMode = "all";
                 PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
-                if (svc == null) {
+                if (svc == null && !"bg".equals(execMode)) {
                     JSObject ret = new JSObject();
                     ret.put("ok", false);
                     ret.put("reason", "no_a11y");
@@ -1135,7 +1137,7 @@ public class PhoneAgentPlugin extends Plugin {
                     notifyListeners("goalResult", evt);
                 });
                 stopAudioCaptureInternal(true);
-                nativeRunner.runGoalOneShot(goal, call.getString("request", goal), call.getObject("document"));
+                nativeRunner.runGoalOneShot(goal, call.getString("request", goal), call.getObject("document"), execMode);
             } else {
                 stopAudioCaptureInternal(true);
                 nativeRunner.runKeyboardGoal(goal);
@@ -1704,7 +1706,7 @@ public class PhoneAgentPlugin extends Plugin {
         if (nativeRunner != null) {
             nativeRunner.setWakeWordConfig(enabled, phrase);
             if (enabled && hasMicPermission()) {
-                if (!nativeRunner.isSessionActive()) {
+                if (!nativeRunner.isRunningTask()) {
                     nativeRunner.startWakeStandby();
                 }
             } else if (!enabled && nativeRunner.isWakeStandbyMode()) {

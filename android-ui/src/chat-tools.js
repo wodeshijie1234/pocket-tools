@@ -185,11 +185,12 @@ export const CHAT_TOOL_SCHEMAS = [
     type: 'function',
     function: {
       name: 'control_phone',
-      description: '在安卓手机上执行真实操控指令（打开任意 App、发微信消息、刷抖音、调音量、截屏、返回桌面等）。仅当用户明确要求操控手机时调用。禁止为了查询信息而擅自打开浏览器，应改用 web_search。',
+      description: '在安卓手机上执行真实操控指令（打开任意 App、发微信消息、刷抖音、调音量、截屏、返回桌面等）。仅当用户明确要求操控手机时调用。禁止为了查询信息而擅自打开浏览器，应改用 web_search。在「全工具」模式下可通过 mode 自主选择后台或前台执行。',
       parameters: {
         type: 'object',
         properties: {
-          goal: { type: 'string', description: '完整清晰的中文控机目标，例如：打开微信给Catch发测试消息 / 调小音量 / 打开抖音' }
+          goal: { type: 'string', description: '完整清晰的中文控机目标，例如：打开微信给Catch发测试消息 / 调小音量 / 打开抖音' },
+          mode: { type: 'string', enum: ['auto', 'bg', 'fg'], description: '可选执行方式（仅「全工具」模式下生效）：bg=后台虚拟屏静默执行（适合计算器、查设置等无需中文聊天输入或防录屏限制的任务）；fg=前台无障碍执行（适合发微信/QQ/短信、复杂中文输入或需用户在场交互的任务）；auto=系统自动判断' }
         },
         required: ['goal']
       }
@@ -289,7 +290,7 @@ export const CHAT_TOOL_SCHEMAS = [
 export const FALLBACK_TOOL_PROMPT = [
   '【可用工具协议】当需要实时信息、网页读取、去水印解析、影院搜片、AI生图、查监控、管理倒计时、生成二维码、牌局计分、打开内置工具、保存文件到手机或操控手机时，可输出工具调用块（可输出多个）：',
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
-  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal)、schedule_task(goal,time,delayMinutes,type,repeat)。',
+  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、schedule_task(goal,time,delayMinutes,type,repeat)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。'
 ].join('\n');
 
@@ -1034,7 +1035,7 @@ export function browserSubstitution(target, request) {
     !/(打开|使用|用|启动|进入|通过|去|在|调用|切到).{0,10}(浏览器|chrome|夸克|firefox|火狐|edge)/i.test(request);
 }
 
-async function runControlPhone(goal, abortHook, request, document) {
+async function runControlPhone(goal, abortHook, request, document, agentMode = '') {
   let g = String(goal || '').trim();
   if (!document && request && browserSubstitution(g, request)) {
     const route = await lookupTool(request, true);
@@ -1050,7 +1051,7 @@ async function runControlPhone(goal, abortHook, request, document) {
   }
   // 增强通道：聊天线程注册的执行体（一次性后台执行 + 等待真实结果 + 复用当前站点模型）。
   if (typeof window.__phoneGoalRunner === 'function') {
-    const r = await window.__phoneGoalRunner(g, abortHook, request, document).catch(() => null);
+    const r = await window.__phoneGoalRunner(g, abortHook, request, document, agentMode).catch(() => null);
     const ok = Boolean(r?.ok);
     return {
       ok,
@@ -1354,7 +1355,7 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
       case 'generate_image': return await runGenerateImage(args.prompt || args.description || args.text || args.content, args.size || args.resolution, abortHook);
       case 'check_service_monitor': return runCheckServiceMonitor();
       case 'manage_countdown': return runManageCountdown(args);
-      case 'control_phone': return await runControlPhone(args.goal || args.command || args.instruction || args.action || args.text, abortHook, request);
+      case 'control_phone': return await runControlPhone(args.goal || args.command || args.instruction || args.action || args.text, abortHook, request, null, args.mode || '');
       case 'schedule_task': return await runScheduleTask(args, request);
       case 'generate_qrcode': return runGenerateQrcode(args);
       case 'manage_scoreboard': return runManageScoreboard(args);

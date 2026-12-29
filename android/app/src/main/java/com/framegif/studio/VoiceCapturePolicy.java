@@ -103,6 +103,21 @@ final class VoiceCapturePolicy {
                 bestLen = cleanP.length();
                 bestEnd = idx + cleanP.length();
             }
+            // 通用自定义唤醒词容错：长度 >= 3 时允许 1 个同音错字（如「贾维斯」识别成「加维斯」、「你好口袋」识别成「你好口带」）
+            if (bestEnd < 0 && cleanP.length() >= 3 && normHomo.length() >= cleanP.length()) {
+                int maxStart = Math.min(4, normHomo.length() - cleanP.length());
+                for (int st = 0; st <= maxStart; st++) {
+                    int same = 0;
+                    for (int j = 0; j < cleanP.length(); j++) {
+                        if (normHomo.charAt(st + j) == cleanP.charAt(j)) same++;
+                    }
+                    if (same >= cleanP.length() - 1) {
+                        bestLen = cleanP.length();
+                        bestEnd = st + cleanP.length();
+                        break;
+                    }
+                }
+            }
             // 叠词唤醒词（如「小袋小袋」）：若 VAD 截掉首音节只识别到单次「小袋」，且整句就是「小袋」或紧跟其他内容（非「小袋子」）时放行
             if (bestEnd < 0 && cleanP.length() >= 4 && cleanP.length() % 2 == 0) {
                 String half = cleanP.substring(0, cleanP.length() / 2);

@@ -1554,8 +1554,8 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 collectNodes(root, nodes, screenW, screenH, 0);
                 try { root.recycle(); } catch (Throwable ignored) {}
             }
-            // Always guarantee any currently focused EditText (e.g. WeChat MMEditText deep in ChatFooter) is included!
-            ensureFocusedEditableInNodes(nodes, screenW, screenH);
+            // Always guarantee any currently focused EditText (e.g. WeChat MMEditText / FTSMainUI) is included!
+            ensureFocusedEditableInNodes(nodes, screenW, screenH, pkg);
             out.put("packageName", pkg);
             out.put("nodes", nodes);
             if (withScreenshot && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1660,7 +1660,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 || ps.contains("iflytek") || ps.contains("qqpinyin") || "com.android.systemui".equals(ps);
     }
 
-    private void ensureFocusedEditableInNodes(JSONArray nodes, int sw, int sh) {
+    private void ensureFocusedEditableInNodes(JSONArray nodes, int sw, int sh, String pkg) {
         for (int i = 0; i < nodes.length(); i++) {
             JSONObject n = nodes.optJSONObject(i);
             if (n != null && n.optInt("e", 0) == 1) return;
@@ -1681,11 +1681,33 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     item.put("t", txt.length() > 48 ? txt.substring(0, 48) : txt);
                     item.put("e", 1);
                     nodes.put(item);
+                    return;
                 }
             }
         } catch (Throwable ignored) {
         } finally {
             if (f != null) try { f.recycle(); } catch (Throwable ignored) {}
+        }
+        // 微信 FTSMainUI 搜索框 / MMEditText 聊天框常隐藏无障碍 EditText 节点，
+        // 但 Android 13+ Accessibility InputMethod 已实时连上焦点输入框：向模型暴露虚拟焦点节点，避免反复盲点顶部搜索栏！
+        if (Build.VERSION.SDK_INT >= 33 && pkg != null && !pkg.isEmpty() && !getPackageName().equals(pkg)) {
+            ImeSnapshot ime = inspectLiveIme(pkg);
+            if (ime != null && ime.connected && !ime.password) {
+                try {
+                    JSONObject item = new JSONObject();
+                    item.put("id", nodes.length() + 1);
+                    item.put("x", sw / 2);
+                    item.put("y", ime.isSearch ? Math.round(sh * 0.08f) : Math.round(sh * 0.58f));
+                    String label = !ime.draft.isEmpty()
+                            ? ime.draft
+                            : (ime.isSearch ? "当前搜索输入框(已聚焦)" : "当前输入框(已聚焦)");
+                    item.put("t", label.length() > 48 ? label.substring(0, 48) : label);
+                    if (ime.isSearch) item.put("searchField", true);
+                    item.put("e", 1);
+                    item.put("imeActive", 1);
+                    nodes.put(item);
+                } catch (Throwable ignored) {}
+            }
         }
     }
 
@@ -2376,6 +2398,89 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         return null;
     }
 
+    static final class ImeSnapshot {
+        final boolean connected;
+        final boolean password;
+        final boolean isSearch;
+        final int imeAction;
+        final String draft;
+        ImeSnapshot(boolean connected, boolean password, boolean isSearch, int imeAction, String draft) {
+            this.connected = connected;
+            this.password = password;
+            this.isSearch = isSearch;
+            this.imeAction = imeAction;
+            this.draft = draft == null ? "" : draft;
+        }
+    }
+
+    static boolean isPasswordInputType(int inputType) {
+        int cls = inputType & android.text.InputType.TYPE_MASK_CLASS;
+        int var = inputType & android.text.InputType.TYPE_MASK_VARIATION;
+        if (cls == android.text.InputType.TYPE_CLASS_TEXT) {
+            return var == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    || var == android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    || var == android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD;
+        }
+        if (cls == android.text.InputType.TYPE_CLASS_NUMBER) {
+            return var == android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+        }
+        return false;
+    }
+
+    private ImeSnapshot readLiveImeOnMain(String expectedPkg) {
+        if (Build.VERSION.SDK_INT < 33 || expectedPkg == null || expectedPkg.isEmpty()) return null;
+        try {
+            InputMethod ime = getInputMethod();
+            if (ime == null) return null;
+            InputMethod.AccessibilityInputConnection ic = ime.getCurrentInputConnection();
+            android.view.inputmethod.EditorInfo ei = ime.getCurrentInputEditorInfo();
+            if (ic == null || ei == null || !expectedPkg.equals(ei.packageName)) return null;
+            boolean pwd = isPasswordInputType(ei.inputType);
+            int imeAct = ei.imeOptions & android.view.inputmethod.EditorInfo.IME_MASK_ACTION;
+            String hint = (ei.hintText != null ? ei.hintText.toString() : "")
+                    + " " + (ei.label != null ? ei.label.toString() : "");
+            boolean isSearch = imeAct == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                    || imeAct == android.view.inputmethod.EditorInfo.IME_ACTION_GO
+                    || AgentRules.searchField(hint);
+            String draft = "";
+            try {
+                android.view.inputmethod.SurroundingText st = ic.getSurroundingText(64, 64, 0);
+                if (st != null && st.getText() != null) {
+                    draft = st.getText().toString().trim();
+                }
+            } catch (Throwable ignored) {}
+            return new ImeSnapshot(true, pwd, isSearch, imeAct, draft);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private ImeSnapshot inspectLiveIme(String expectedPkg) {
+        if (Build.VERSION.SDK_INT < 33 || expectedPkg == null || expectedPkg.isEmpty()) return null;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return readLiveImeOnMain(expectedPkg);
+        }
+        final AtomicReference<ImeSnapshot> ref = new AtomicReference<>();
+        final CountDownLatch done = new CountDownLatch(1);
+        Runnable task = () -> {
+            try {
+                ref.set(readLiveImeOnMain(expectedPkg));
+            } finally {
+                done.countDown();
+            }
+        };
+        mainHandler.post(task);
+        try {
+            if (done.await(900, TimeUnit.MILLISECONDS)) return ref.get();
+        } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        mainHandler.removeCallbacks(task);
+        return null;
+    }
+
+    boolean isPeerVisibleInHeader(JSONObject state, String peer) {
+        return state != null && showsPeer(state, peer);
+    }
+
     /**
      * Tier-0 (Android 13+ / API 33+): System-level AccessibilityInputConnection.commitText()!
      * Writes directly into ANY focused input box (even WeChat FTSMainUI / MMEditText that exposes 0 Accessibility nodes!)
@@ -2463,6 +2568,8 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo target = null;
         try {
             JSONObject initial = captureScreenState(false);
+            JSONArray initialNodes = initial.optJSONArray("nodes");
+            String initialLabels = screenLabels(initialNodes);
             String pkg = initial.optString("packageName", "");
             if ((!expectedPackage.isEmpty() && !expectedPackage.equals(pkg)) || !showsPeer(initial, peer)) {
                 lastTypeDebug = "recipientChanged";
@@ -2474,6 +2581,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
             }
             // Check if an editable field is ALREADY focused (avoid redundant tap that pops up WeChat's paste toolbar!)
             AccessibilityNodeInfo focused = findEditableAcrossWindows(tapX, tapY, true);
+            ImeSnapshot imeSnap = (focused == null && Build.VERSION.SDK_INT >= 33) ? inspectLiveIme(pkg) : null;
             boolean needTap = (tapX > 0 && tapY > 0);
             if (focused != null) {
                 if (!needTap) {
@@ -2489,6 +2597,10 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                         try { focused.recycle(); } catch (Throwable ignored) {}
                     }
                 }
+            } else if (imeSnap != null && imeSnap.connected && !imeSnap.password
+                    && (tapX <= 0 || tapY <= 0 || imeSnap.isSearch == searching)) {
+                // 微信搜索框 / 隐藏输入框已通过系统 InputMethod 聚焦，免去盲点坐标导致失焦
+                needTap = false;
             }
 
             if (needTap) {
@@ -2498,15 +2610,22 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
             if (target == null) {
                 target = findEditableAcrossWindows(tapX, tapY, false);
             }
+            if (target == null && Build.VERSION.SDK_INT >= 33) {
+                imeSnap = inspectLiveIme(pkg);
+            }
             // In WeChat/QQ chat voice-input mode ("按住 说话"), no EditText exists until tapping "切换到键盘"!
-            if (target == null && !searching && active.getAsBoolean() && trySwitchChatVoiceToKeyboard(active)) {
+            if (target == null && (imeSnap == null || !imeSnap.connected) && !searching && active.getAsBoolean()
+                    && trySwitchChatVoiceToKeyboard(active)) {
                 try { Thread.sleep(360); } catch (InterruptedException ignored) {}
                 target = findEditableAcrossWindows(0, 0, false);
+                if (target == null && Build.VERSION.SDK_INT >= 33) imeSnap = inspectLiveIme(pkg);
             }
             // Some OEMs/WeChat builds hide EditText focus until the bottom chat input bar is explicitly tapped.
-            if (target == null && !searching && tapX <= 0 && tapY <= 0 && active.getAsBoolean() && tryTapBottomChatInput(active)) {
+            if (target == null && (imeSnap == null || !imeSnap.connected) && !searching && tapX <= 0 && tapY <= 0
+                    && active.getAsBoolean() && tryTapBottomChatInput(active)) {
                 try { Thread.sleep(320); } catch (InterruptedException ignored) {}
                 target = findEditableAcrossWindows(0, 0, false);
+                if (target == null && Build.VERSION.SDK_INT >= 33) imeSnap = inspectLiveIme(pkg);
             }
             JSONObject inputPage = captureScreenState(false);
             if (!active.getAsBoolean() || !pkg.equals(inputPage.optString("packageName"))
@@ -2539,12 +2658,15 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                         lastTypeDebug = "draftConflict";
                         return false;
                     }
-                    return !submit || submitAndVerify(text, pkg, target, 0, false, active, peer);
+                    return !submit || submitAndVerify(text, pkg, target, 0, false, active, peer, initialNodes);
                 }
             }
             if (target == null && (submit || searching)) {
-                // We cannot identify an existing draft or verify the destination in an opaque field.
-                lastTypeDebug = "targetUnconfirmed";
+                // 微信 FTSMainUI 搜索框 / MMEditText 聊天框隐藏无障碍节点时，通过系统 InputMethod 实时核验包名、非密码、草稿后再输入与校验提交！
+                if (imeSnap != null && imeSnap.connected) {
+                    return typeViaOpaqueIme(text, pkg, submit, searching, active, peer, imeSnap, initialNodes, initialLabels);
+                }
+                lastTypeDebug = "targetUnconfirmed(noIme)";
                 return false;
             }
             boolean useIme = target == null || (target.isFocused() && fieldValue(target).isEmpty());
@@ -2555,7 +2677,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     try { Thread.sleep(150); } catch (InterruptedException ignored) {}
                     target = findEditableAcrossWindows(tapX, tapY, true);
                 }
-                if (submit) return submitAndVerify(text, pkg, target, action, searching, active, peer);
+                if (submit) return submitAndVerify(text, pkg, target, action, searching, active, peer, initialNodes);
                 try { Thread.sleep(150); } catch (InterruptedException ignored) {}
                 boolean landed = target != null && didTextLand(target, text);
                 if (!landed) {
@@ -2681,7 +2803,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 }
             }
 
-            if (ok && submit) return submitAndVerify(text, pkg, target, 0, searching, active, peer);
+            if (ok && submit) return submitAndVerify(text, pkg, target, 0, searching, active, peer, initialNodes);
             return ok && didTextLand(target, text);
         } catch (Throwable t) {
             lastTypeDebug = "err:" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
@@ -2719,8 +2841,259 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         return hits;
     }
 
+    private JSONObject findVisibleSubmitButton(JSONArray nodes, int sh, boolean search) {
+        JSONObject best = null;
+        int bestScore = Integer.MIN_VALUE;
+        for (int i = 0; nodes != null && i < nodes.length(); i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null || n.has("disabled") || n.optInt("c") != 1) continue;
+            int x = n.optInt("x"), y = n.optInt("y");
+            if (x <= 0 || y <= 0) continue;
+            String t = n.optString("t");
+            if (!(search ? AgentRules.searchLabel(t) : AgentRules.sendLabel(t))) continue;
+            if (!search && sh > 0 && y < Math.round(sh * 0.35f)) continue;
+            int score = search ? (x - y) : (y * 2 + x);
+            if (score > bestScore) {
+                bestScore = score;
+                best = n;
+            }
+        }
+        return best;
+    }
+
+    static boolean hasLiveSearchResults(JSONArray beforeNodes, JSONArray afterNodes, String query) {
+        if (afterNodes == null || afterNodes.length() == 0) return false;
+        java.util.HashSet<String> prev = new java.util.HashSet<>();
+        for (int i = 0; beforeNodes != null && i < beforeNodes.length(); i++) {
+            JSONObject n = beforeNodes.optJSONObject(i);
+            if (n == null || n.has("e")) continue;
+            String t = n.optString("t", "").trim();
+            if (!t.isEmpty()) prev.add(t);
+        }
+        String qLow = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        int meaningfulNew = 0;
+        boolean matchedQuery = false;
+        for (int i = 0; i < afterNodes.length(); i++) {
+            JSONObject n = afterNodes.optJSONObject(i);
+            if (n == null || n.has("e")) continue;
+            String t = n.optString("t", "").trim();
+            if (t.isEmpty() || prev.contains(t)) continue;
+            String norm = t.replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
+            if (norm.matches("清除|清空|删除|取消|图标|搜索|查找|clear|delete|cancel|search")) continue;
+            meaningfulNew++;
+            if (!qLow.isEmpty() && norm.contains(qLow)) matchedQuery = true;
+        }
+        return meaningfulNew >= 2 || (meaningfulNew >= 1 && matchedQuery);
+    }
+
+    /**
+     * 安全处理隐藏无障碍 EditText 节点的输入框（微信 FTSMainUI 搜索框 / 微信 MMEditText 聊天框等）：
+     * 通过 Android 13+ AccessibilityService.InputMethod 校验包名、非密码、草稿冲突与联系人标题，
+     * 落字后再核验实时搜索结果或发送按钮/草稿清空。
+     */
+    private boolean typeViaOpaqueIme(String text, String pkg, boolean submit, boolean searching,
+                                     BooleanSupplier active, String peer, ImeSnapshot snap,
+                                     JSONArray initialNodes, String initialLabels) throws InterruptedException {
+        if (Build.VERSION.SDK_INT < 33 || snap == null || !snap.connected) {
+            lastTypeDebug = "targetUnconfirmed(noIme)";
+            return false;
+        }
+        if (snap.password) {
+            lastTypeDebug = "invalidTarget";
+            return false;
+        }
+        searching |= snap.isSearch;
+        boolean alreadyMatches = !snap.draft.isEmpty() && matchesLandedText(text, snap.draft);
+        if (!searching && !snap.draft.isEmpty() && !alreadyMatches) {
+            lastTypeDebug = "draftConflict";
+            return false;
+        }
+        final boolean replaceExisting = searching && !snap.draft.isEmpty() && !alreadyMatches;
+        int imeAction = snap.imeAction;
+        if (!alreadyMatches) {
+            final int[] actBox = { -1 };
+            final CountDownLatch done = new CountDownLatch(1);
+            Runnable commit = () -> {
+                try {
+                    InputMethod ime = getInputMethod();
+                    if (ime == null) return;
+                    InputMethod.AccessibilityInputConnection ic = ime.getCurrentInputConnection();
+                    android.view.inputmethod.EditorInfo ei = ime.getCurrentInputEditorInfo();
+                    if (!active.getAsBoolean() || ic == null || ei == null
+                            || !pkg.equals(ei.packageName) || isPasswordInputType(ei.inputType)) return;
+                    actBox[0] = ei.imeOptions & android.view.inputmethod.EditorInfo.IME_MASK_ACTION;
+                    if (replaceExisting) {
+                        ic.performContextMenuAction(android.R.id.selectAll);
+                    }
+                    ic.commitText(text, 1, null);
+                } catch (Throwable ignored) {
+                    actBox[0] = -2;
+                } finally {
+                    done.countDown();
+                }
+            };
+            mainHandler.post(commit);
+            try {
+                if (!done.await(1200, TimeUnit.MILLISECONDS)) {
+                    mainHandler.removeCallbacks(commit);
+                    lastTypeDebug = "imeTimeout";
+                    return false;
+                }
+            } catch (InterruptedException e) {
+                mainHandler.removeCallbacks(commit);
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            if (actBox[0] < 0) {
+                lastTypeDebug = "imeUnconfirmed";
+                return false;
+            }
+            imeAction = actBox[0];
+            Thread.sleep(220);
+        }
+
+        if (!active.getAsBoolean()) return false;
+        ImeSnapshot afterCommit = inspectLiveIme(pkg);
+        boolean landed = afterCommit != null && matchesLandedText(text, afterCommit.draft);
+        JSONObject before = captureScreenState(false);
+        if (!pkg.equals(before.optString("packageName"))) {
+            lastTypeDebug = "packageChanged";
+            return false;
+        }
+        if (!searching && !showsPeer(before, peer)) {
+            lastTypeDebug = "recipientChanged";
+            return false;
+        }
+        JSONArray oldNodes = before.optJSONArray("nodes");
+        String afterCommitLabels = screenLabels(oldNodes);
+        if (!submit) {
+            if (landed || (searching && !initialLabels.equals(afterCommitLabels))) {
+                lastTypeDebug = "imeInputVerified";
+                return true;
+            }
+            lastTypeDebug = "inputUnconfirmed(ime)";
+            return false;
+        }
+
+        // 微信 FTSMainUI 等即时搜索页：输入关键词后结果立刻刷出，不必硬按回车跳进搜一搜
+        if (searching && hasLiveSearchResults(initialNodes, oldNodes, text)) {
+            lastTypeDebug = "searchLiveResults(ime)";
+            return true;
+        }
+
+        if (!searching && !landed) {
+            lastTypeDebug = "inputUnconfirmed(ime)";
+            return false;
+        }
+
+        int[] sz = getRealScreenSize();
+        int sh = sz[1];
+        long windowMark = lastWindowStateMs;
+        int prior = occurrenceCount(oldNodes, text);
+        JSONObject btn = findVisibleSubmitButton(oldNodes, sh, searching);
+        boolean sendKey = !searching && imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEND;
+        boolean searchKey = searching && (imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                || imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_GO
+                || imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                || imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
+
+        if (btn != null) {
+            if (!active.getAsBoolean()) return false;
+            if (!tap(btn.optInt("x"), btn.optInt("y"), 50L,
+                    () -> active.getAsBoolean() && windowMark == lastWindowStateMs)) {
+                lastTypeDebug = "submitUnconfirmed(ime)";
+                return false;
+            }
+        } else if (sendKey || searchKey) {
+            final int finalImeAction = imeAction;
+            final boolean isSearchMode = searching;
+            CountDownLatch done = new CountDownLatch(1);
+            AtomicBoolean requested = new AtomicBoolean();
+            Runnable submitKey = () -> {
+                try {
+                    InputMethod ime = getInputMethod();
+                    if (ime == null || !active.getAsBoolean()) return;
+                    android.view.inputmethod.EditorInfo info = ime.getCurrentInputEditorInfo();
+                    InputMethod.AccessibilityInputConnection ic = ime.getCurrentInputConnection();
+                    if (ic == null || info == null || !pkg.equals(info.packageName)
+                            || windowMark != lastWindowStateMs) return;
+                    if (!isSearchMode) {
+                        android.view.inputmethod.SurroundingText st = ic.getSurroundingText(64, 64, 0);
+                        String cur = (st != null && st.getText() != null) ? st.getText().toString().trim() : "";
+                        if (!matchesLandedText(text, cur)) return;
+                    }
+                    ic.performEditorAction(finalImeAction);
+                    requested.set(true);
+                } catch (Throwable ignored) {
+                } finally {
+                    done.countDown();
+                }
+            };
+            mainHandler.post(submitKey);
+            try {
+                if (!done.await(750, TimeUnit.MILLISECONDS) || !requested.get()) {
+                    lastTypeDebug = "noSubmitControl(ime)";
+                    return false;
+                }
+            } finally {
+                mainHandler.removeCallbacks(submitKey);
+            }
+        } else if (searching && landed) {
+            // 搜索词已落入搜索框且无独立搜索键（如即时联想搜索），稍等片刻让候选刷新
+            Thread.sleep(350);
+            JSONObject after = captureScreenState(false);
+            if (pkg.equals(after.optString("packageName"))
+                    && !initialLabels.equals(screenLabels(after.optJSONArray("nodes")))) {
+                lastTypeDebug = "searchLiveResults(ime)";
+                return true;
+            }
+            lastTypeDebug = "searchTextLanded(ime)";
+            return true;
+        } else {
+            lastTypeDebug = "noSubmitControl(ime)";
+            return false;
+        }
+
+        lastTypeDebug = "submitUnconfirmed(ime)";
+        int lastCnt = prior;
+        String lastDraft = text;
+        for (int i = 0; i < 14 && active.getAsBoolean(); i++) {
+            Thread.sleep(150);
+            JSONObject after = captureScreenState(false);
+            if (!pkg.equals(after.optString("packageName"))) return false;
+            JSONArray nodes = after.optJSONArray("nodes");
+            if (searching) {
+                String curLabels = screenLabels(nodes);
+                if (nodes != null && nodes.length() > 0
+                        && (!afterCommitLabels.equals(curLabels) || !initialLabels.equals(curLabels))) {
+                    lastTypeDebug = "searchResultsChanged(ime)";
+                    return true;
+                }
+                continue;
+            }
+            if (!showsPeer(after, peer)) continue;
+            ImeSnapshot curIme = inspectLiveIme(pkg);
+            String curDraft = curIme != null ? curIme.draft : "";
+            int curCnt = occurrenceCount(nodes, text);
+            lastCnt = curCnt;
+            lastDraft = curDraft;
+            boolean countIncreased = curDraft.isEmpty() && curCnt > prior;
+            boolean fullScreenRepeat = curDraft.isEmpty() && prior >= 1 && curCnt >= prior
+                    && (!afterCommitLabels.equals(screenLabels(nodes))
+                        || findVisibleSubmitButton(nodes, sh, false) == null
+                        || i >= 4);
+            if (countIncreased || fullScreenRepeat) {
+                lastTypeDebug = "outgoingMessageVisible(ime)";
+                return true;
+            }
+        }
+        lastTypeDebug = "submitUnconfirmed(ime,cnt=" + lastCnt + "/" + prior + ",draftLen=" + lastDraft.length() + ")";
+        return false;
+    }
+
     private boolean submitAndVerify(String text, String pkg, AccessibilityNodeInfo input, int imeAction,
-                                    boolean searching, BooleanSupplier active, String peer) throws InterruptedException {
+                                    boolean searching, BooleanSupplier active, String peer,
+                                    JSONArray initialNodes) throws InterruptedException {
         lastTypeDebug = "inputUnconfirmed";
         if (input == null || !input.isEnabled() || input.isPassword() || !pkg.equals(String.valueOf(input.getPackageName()))) return false;
         searching |= imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH;
@@ -2754,6 +3127,11 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 || !best.optString("t").equals(button.optString("t"))
                 || best.optInt("x") != button.optInt("x") || best.optInt("y") != button.optInt("y"))) return false;
         before = fresh;
+        // 即时搜索页（如微信 FTSMainUI）：文字刚输入就已经刷新出结果列表，直接确认成功，不再重复触发回车/搜一搜
+        if (searching && hasLiveSearchResults(initialNodes, before.optJSONArray("nodes"), text)) {
+            lastTypeDebug = "searchLiveResults";
+            return true;
+        }
         lastTypeDebug = "noSubmitControl";
         JSONArray old = before.optJSONArray("nodes");
         int prior = occurrenceCount(old, text);
@@ -2812,9 +3190,12 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
             if (!searching && !peerOk) continue;
             boolean verified;
             if (searching) {
-                verified = nodes != null && nodes.length() > 0 && !oldLabels.equals(screenLabels(nodes))
-                        && (lastWindowStateMs > windowMark || !refreshed || !input.isFocused()
-                            || nodes.length() != (old == null ? 0 : old.length()));
+                boolean liveNow = hasLiveSearchResults(initialNodes, nodes, text);
+                verified = nodes != null && nodes.length() > 0
+                        && ((!oldLabels.equals(screenLabels(nodes))
+                             && (lastWindowStateMs > windowMark || !refreshed || !input.isFocused()
+                                 || nodes.length() != (old == null ? 0 : old.length())))
+                            || liveNow);
             } else if (winSame && refreshed) {
                 // 正常发送：草稿清空且消息数增加；
                 // 满屏重复内容（如连续发多条「测试」）：新消息顶掉顶部旧消息导致可见条数不变（如 4/4），

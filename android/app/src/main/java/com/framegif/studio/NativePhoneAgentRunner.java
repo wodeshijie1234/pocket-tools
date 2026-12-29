@@ -207,6 +207,8 @@ public class NativePhoneAgentRunner {
     private volatile boolean lastTurnOk = true;
     // 语音入口（runGoal）恒走前台无障碍操作：语音控机不启用虚拟屏后台，也不接受"后台执行"触发词。
     private volatile boolean voiceForegroundOnly = false;
+    // 聊天入口执行模式：all=智能体自动选择前后台(失败可回落), fg=仅前台, bg=仅后台(不回落前台), auto_bg=智能体选后台(失败可回落前台)
+    private volatile String oneShotExecMode = "all";
     private volatile String ovUrl = "";
     private volatile String ovKey = "";
     private volatile String ovModel = "";
@@ -420,10 +422,15 @@ public class NativePhoneAgentRunner {
 
     /** Run a single goal from the chat entry: no continuous mic listening, shows floating pill (user can tap 收起 to collapse to mini-dot). */
     public synchronized void runGoalOneShot(String rawGoal, String request, JSONObject document) {
+        runGoalOneShot(rawGoal, request, document, "all");
+    }
+
+    public synchronized void runGoalOneShot(String rawGoal, String request, JSONObject document, String execMode) {
         wakeStandbyMode = wakeAwake = awaitingReply = false;
         oneShot = true;
         chatSource = true;
         voiceForegroundOnly = false;
+        oneShotExecMode = (execMode == null || execMode.trim().isEmpty()) ? "all" : execMode.trim().toLowerCase(Locale.ROOT);
         quietMode = false;
         PhoneAgentAccessibilityService.quietOverlay = false;
         preTaskPkg = "";
@@ -870,7 +877,7 @@ public class NativePhoneAgentRunner {
         runWorker(myGen, () -> {
             long start = android.os.SystemClock.elapsedRealtime();
             try {
-                String text = standby ? transcribeWavWithModel(wavBytes, STT_FALLBACK_MODEL, 9000)
+                String text = standby ? transcribeWavWithModel(wavBytes, STT_FALLBACK_MODEL, 12000)
                         : transcribeWavSmart(wavBytes);
                 synchronized (this) {
                     if (staleWorker() || !transcribing.get() || standby != isWaitingForWakeWord()) return;
@@ -884,7 +891,16 @@ public class NativePhoneAgentRunner {
                     }
                     if (wakeWordEnabled && wakeStandbyMode) {
                         String rest = matchWakeWord(text);
-                        if (rest == null && !wakeAwake) return;
+                        if (rest == null && !wakeAwake) {
+                            String rawClean = text == null ? "" : text.trim();
+                            if (!rawClean.isEmpty()) {
+                                TaskDiagnosticLogStore.record(appCtx, "stt", "待命未命中唤醒词", false,
+                                        "听到「" + rawClean + "」（当前唤醒词：" + wakeWordPhrase + "）",
+                                        System.currentTimeMillis() - Math.max(0L, recMs), Math.max(0L, recMs), "",
+                                        java.util.Arrays.asList("待命录音 " + recMs + "ms", "识别原文：" + rawClean, "配置唤醒词：" + wakeWordPhrase));
+                            }
+                            return;
+                        }
                         if (rest != null) {
                             wakeAwake = true;
                             setQuietMode(false);
@@ -1003,8 +1019,17 @@ public class NativePhoneAgentRunner {
         listener.onStopListen();
         runWorker(myGen, () -> {
             try {
-                if (!voiceForegroundOnly && VdAgent.looksLikeBackendGoal(goal)) {
-                    runVirtualDisplayGoal(goal, myGen);
+                final String mode = voiceForegroundOnly ? "fg" : (oneShot ? oneShotExecMode : "all");
+                if ("bg".equals(mode)) {
+                    // 用户明确选「后台执行」：仅在后台虚拟屏执行，失败绝不切回前台占屏！
+                    runVirtualDisplayGoal(goal, myGen, false);
+                    return;
+                }
+                if (!"fg".equals(mode) && ("auto_bg".equals(mode)
+                        || VdAgent.looksLikeBackendGoal(goal)
+                        || VdAgent.shouldAutoRunBackground(appCtx, goal))) {
+                    // 「全工具」模式下由智能体/策略自动选择后台虚拟屏执行，若黑屏或受限自动回落前台兜底
+                    runVirtualDisplayGoal(goal, myGen, true);
                     return;
                 }
                 if (FileDelivery.managesSchedule(request)) {
@@ -1130,21 +1155,26 @@ public class NativePhoneAgentRunner {
     }
 
     /**
-     * 虚拟屏后台执行（后台优先）：Shizuku 虚拟屏 + 视觉模型 + 坐标注入，主屏全程无感。
-     * 失败/超步数/读数校验不过/Shizuku 不可用时自动回落前台无障碍路径重试（用户只看到最终结果）。
+     * 虚拟屏后台执行：Shizuku 虚拟屏 + 视觉模型 + 坐标注入，主屏全程无感。
+     * @param allowForegroundFallback true=全工具自动模式（后台受限时自动切回前台兜底）；false=用户明确选「后台执行」（绝不切前台）。
      */
-    private void runVirtualDisplayGoal(String goal, int myGen) {
+    private void runVirtualDisplayGoal(String goal, int myGen, boolean allowForegroundFallback) {
         final String fgGoal = VdAgent.stripBackendMarker(goal);
         if (fgGoal.isEmpty()) {
             failTask(goal, "没识别到要在后台执行的目标");
             return;
         }
         if (!VdAgent.backendEnabled(appCtx)) {
+            if (!allowForegroundFallback) {
+                trace("⛔ 后台虚拟屏执行已在设置中关闭（当前为「后台执行」模式，未切换前台）");
+                failTask(goal, "后台虚拟屏执行已在设置中关闭，请先开启「后台虚拟屏执行」或切换为「全工具 / 前台执行」。");
+                return;
+            }
             trace("后台虚拟屏执行已在设置中关闭，改用前台执行");
             executeGoalLoop(fgGoal, myGen, fgGoal);
             return;
         }
-        trace("🖥 后台虚拟屏执行启动");
+        trace(allowForegroundFallback ? "🖥 智能体选择后台虚拟屏执行" : "🖥 后台虚拟屏执行启动（仅后台）");
         notifyStatus("后台执行中…", "running");
         String failReason = "";
         try {
@@ -1172,7 +1202,14 @@ public class NativePhoneAgentRunner {
             failReason = t.getMessage() == null ? t.toString() : t.getMessage();
         }
         if (staleWorker() || myGen != runGen.get() || !sessionActive.get()) return;
-        // 后台未完成 -> 自动回落前台重试（虚拟屏已释放，主屏未被改动，重试安全）
+        if (!allowForegroundFallback) {
+            // 用户明确选择「后台执行」：不抢占主屏，直接返回真实后台失败原因
+            android.util.Log.i(VdAgent.TAG, "BG_ONLY_STOP reason=[" + failReason + "] goal=[" + fgGoal + "]");
+            trace("⛔ 后台执行未完成（" + failReason + "），当前为「后台执行」模式，不切回前台");
+            failTask(goal, "后台虚拟屏未能完成（" + failReason + "），当前为「后台执行」模式，未切换前台。");
+            return;
+        }
+        // 全工具自动模式：后台未完成 -> 自动回落前台重试（虚拟屏已释放，主屏未被改动，重试安全）
         android.util.Log.i(VdAgent.TAG, "FALLBACK reason=[" + failReason + "] goal=[" + fgGoal + "]");
         trace("↩ 后台未完成（" + failReason + "），自动切回前台重试");
         notifyStatus("后台未完成，切换前台重试…", "running");
@@ -1749,6 +1786,15 @@ public class NativePhoneAgentRunner {
                     String payload = act.optString("text", "").trim();
                     boolean search = act.optBoolean("search", false)
                             || (hitLabel + " " + thought).matches("(?is).*(搜索|搜一下|查找|search).*");
+                    if (typing && !search && AgentRules.messageRequested(request)
+                            && ("com.tencent.mm".equals(curPkg) || "com.tencent.mobileqq".equals(curPkg))) {
+                        String reqPeer = AgentRules.messagePeer(request);
+                        // 未进入目标联系人聊天页却输入联系人名称（如在微信搜索页输入「cc」），自动按搜索联系人处理
+                        if (!reqPeer.isEmpty() && payload.equalsIgnoreCase(reqPeer)
+                                && !svc.isPeerVisibleInHeader(screen, reqPeer)) {
+                            search = true;
+                        }
+                    }
                     if (submit && !search && !appCtx.getPackageName().equals(curPkg) && !AgentRules.messageRequested(request)) {
                         failTask(goal,"没有明确的发送指令，未提交文字。");
                         return;
@@ -1780,7 +1826,7 @@ public class NativePhoneAgentRunner {
                         return;
                     }
                     String signature = curPkg + "\n" + payload;
-                    if (submit && !submitted.add(signature)) {
+                    if (submit && !search && !submitted.add(signature)) {
                         failTask(goal, "已提交过相同内容，已停止重复发送");
                         return;
                     }
@@ -2004,7 +2050,7 @@ public class NativePhoneAgentRunner {
         }
 
         if (gn.matches("^(回到桌面|返回桌面|回桌面|去桌面|主屏幕)$")) { action = "home"; label = "回到桌面"; }
-        else if (gn.matches("^(返回|返回上一页|退回|后退|返回一下)$")) { action = "back"; label = "返回上一页"; }
+        else if (gn.matches("^(返回|返回上一[页级集步]|上一[页级]|退回去?|后退|返回一下)$")) { action = "back"; label = "返回上一页"; }
         else if (gn.matches("^(打开最近任务|最近任务|切换应用)$")) { action = "recents"; label = "打开最近任务"; }
         else if (gn.matches("^(下拉通知栏|打开通知栏|看通知)$")) { action = "notifications"; label = "打开通知栏"; }
         else if (gn.matches("^(锁屏|熄屏|关屏)$")) { action = "lock_screen"; label = "锁屏"; }

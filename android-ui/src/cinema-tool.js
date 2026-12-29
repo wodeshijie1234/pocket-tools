@@ -170,7 +170,9 @@ export function createCinemaController({ showToast, onBentoUpdate }) {
     if (hudTimer) { clearTimeout(hudTimer); hudTimer = null; }
     if (sleepTimerId) { clearTimeout(sleepTimerId); sleepTimerId = null; }
     const vid = mountRoot?.querySelector('#cin-video');
-    if (saveProgress && theater?.detail && vid && Number.isFinite(vid.currentTime) && vid.currentTime > 2) {
+    const pendingResume = Number(theater?.pendingResumeSec || 0);
+    if (saveProgress && theater?.detail && vid && Number.isFinite(vid.currentTime) && vid.currentTime > 2
+        && !(pendingResume > 2 && vid.currentTime < 3)) {
       saveWatchProgress({
         vod_id: theater.detail.vod_id,
         name: theater.detail.name,
@@ -203,7 +205,17 @@ export function createCinemaController({ showToast, onBentoUpdate }) {
     document.body.classList.remove('cinema-fullscreen', 'cinema-theater-open');
   }
 
+  const onPageBackground = () => {
+    const vid = mountRoot?.querySelector('#cin-video');
+    if (vid && theater?.detail) persistCurrentProgress(vid, true);
+  };
+  const onVisibilityChange = () => {
+    if (document.hidden) onPageBackground();
+  };
+
   function unmountCinema() {
+    window.removeEventListener('frame-background', onPageBackground);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
     clearTimers();
     destroyPlayer(true);
     theater = null;
@@ -381,7 +393,8 @@ export function createCinemaController({ showToast, onBentoUpdate }) {
       resolvingStream: true,
       streamError: '',
       resolution: '',
-      resumeAtSec: saved?.currentTime > 10 ? Number(saved.currentTime) : 0,
+      resumeAtSec: saved?.currentTime > 2 ? Number(saved.currentTime) : 0,
+      pendingResumeSec: saved?.currentTime > 2 ? Number(saved.currentTime) : 0,
       speed: Number(prefs.speed || 1),
       danmakuOn: Boolean(prefs.danmaku),
       skipIntroSec: Number(prefs.skipIntroSec || 0),
@@ -462,6 +475,7 @@ export function createCinemaController({ showToast, onBentoUpdate }) {
       });
 
       const targetSeek = seekToSec > 0 ? seekToSec : (theater.skipIntroSec > 0 ? theater.skipIntroSec : 0);
+      theater.pendingResumeSec = seekToSec > 2 ? seekToSec : 0;
       attachStreamToVideo(resolved.playUrl, targetSeek, resolved.backups || [], mySeq);
     } catch (e) {
       if (!theater || theater.vodId !== myVodId || playbackSeq !== mySeq) return;
@@ -476,6 +490,8 @@ export function createCinemaController({ showToast, onBentoUpdate }) {
     if (!vid || !theater || seq !== playbackSeq) return;
     // Clear stale direct-playback handlers before attaching a new stream/HLS!
     vid.onloadedmetadata = null;
+    vid.oncanplay = null;
+    vid.onseeked = null;
     vid.onerror = null;
     if (hlsInstance) {
       try { hlsInstance.destroy(); } catch { /* ignore */ }
@@ -495,7 +511,7 @@ export function createCinemaController({ showToast, onBentoUpdate }) {
     const myVodId = theater.vodId;
     const myEp = theater.epIndex;
     const mySeq = seq;
-    let appliedInitialSeek = false;
+    let appliedInitialSeek = initialSeekSec <= 0;
     let retriedOnce = false;
     const remainingBackups = [...backupQueue];
 
@@ -508,7 +524,9 @@ export function createCinemaController({ showToast, onBentoUpdate }) {
         renderTheaterBody();
         return;
       }
-      const keepSec = Number.isFinite(vid.currentTime) && vid.currentTime > 3 ? vid.currentTime : initialSeekSec;
+      const keepSec = (appliedInitialSeek && Number.isFinite(vid.currentTime) && vid.currentTime > 3)
+        ? vid.currentTime
+        : initialSeekSec;
       theater.lineKey = next.lineKey;
       theater.lineLabel = next.lineLabel;
       theater.playUrl = next.playUrl;
@@ -518,14 +536,38 @@ export function createCinemaController({ showToast, onBentoUpdate }) {
       attachStreamToVideo(next.playUrl, keepSec, remainingBackups, mySeq);
     };
 
+    const tryApplyResumeSeek = () => {
+      if (playbackSeq !== mySeq || !theater) return;
+      if (appliedInitialSeek || initialSeekSec <= 0) return;
+      const dur = vid.duration;
+      if (!Number.isFinite(dur) || dur <= 0) return;
+      if (initialSeekSec >= dur - 8) {
+        // 上次几乎已播完，从头播放
+        appliedInitialSeek = true;
+        theater.pendingResumeSec = 0;
+        return;
+      }
+      appliedInitialSeek = true;
+      theater.pendingResumeSec = 0;
+      if (Math.abs((vid.currentTime || 0) - initialSeekSec) > 3) {
+        try { vid.currentTime = initialSeekSec; } catch { /* ignore */ }
+      }
+      showToast?.(`已从上次进度 ${fmtSec(initialSeekSec)} 续播`);
+    };
+
     const applyInitialSeekAndPlay = () => {
       if (playbackSeq !== mySeq) return;
-      if (!appliedInitialSeek && initialSeekSec > 0 && Number.isFinite(vid.duration) && initialSeekSec < vid.duration - 10) {
-        appliedInitialSeek = true;
-        vid.currentTime = initialSeekSec;
-      }
+      tryApplyResumeSeek();
       vid.playbackRate = theater?.speed || 1;
       vid.play().catch(() => {});
+    };
+
+    // 无论走 HLS 还是直链播放，都在 metadata/canplay 时兜底触发续播定位，解决 HLS MANIFEST_PARSED 时 duration 仍为 NaN 导致重头播放的问题！
+    vid.onloadedmetadata = () => tryApplyResumeSeek();
+    vid.oncanplay = () => tryApplyResumeSeek();
+    vid.onseeked = () => {
+      if (playbackSeq !== mySeq || !theater) return;
+      if (appliedInitialSeek) persistCurrentProgress(vid, true);
     };
 
     const isM3u8 = /\.m3u8(\?|$)/i.test(url);
@@ -535,6 +577,7 @@ export function createCinemaController({ showToast, onBentoUpdate }) {
         if (Hls && Hls.isSupported()) {
           const hls = new Hls({
             enableWorker: true,
+            startPosition: initialSeekSec > 2 ? initialSeekSec : -1,
             maxBufferLength: 28,
             maxMaxBufferLength: 60,
             fragLoadingTimeOut: 14000,
@@ -545,6 +588,7 @@ export function createCinemaController({ showToast, onBentoUpdate }) {
           hls.loadSource(url);
           hls.attachMedia(vid);
           hls.on(Hls.Events.MANIFEST_PARSED, () => applyInitialSeekAndPlay());
+          hls.on(Hls.Events.LEVEL_LOADED, () => tryApplyResumeSeek());
           hls.on(Hls.Events.ERROR, (_, data) => {
             if (!data?.fatal) return;
             if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !retriedOnce) {
@@ -630,8 +674,10 @@ export function createCinemaController({ showToast, onBentoUpdate }) {
 
   function persistCurrentProgress(vid, force = false) {
     if (!theater?.detail || !vid) return;
+    // 续播定位尚未完成时，严禁用 00:02 覆盖掉历史保存的真实进度！
+    if (Number(theater.pendingResumeSec || 0) > 2 && (!Number.isFinite(vid.currentTime) || vid.currentTime < 3)) return;
     const now = Date.now();
-    if (!force && now - lastProgressSaveMs < 5000) return;
+    if (!force && now - lastProgressSaveMs < 2000) return;
     if (!Number.isFinite(vid.currentTime) || vid.currentTime < 2) return;
     lastProgressSaveMs = now;
     saveWatchProgress({
@@ -975,6 +1021,7 @@ export function createCinemaController({ showToast, onBentoUpdate }) {
                 <span class="cin-rich-poster">
                   ${h.pic ? `<img src="${esc(h.pic)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()" />` : ''}
                   <span class="cin-poster-ph">${esc(h.name.slice(0, 4))}</span>
+                  ${(pct > 0 || h.currentTime > 2) ? `<span class="cin-cont-prog" style="z-index:2"><i style="width:${pct > 0 ? pct : 4}%"></i></span>` : ''}
                 </span>
                 <span class="cin-rich-body">
                   <span class="cin-rich-head"><strong>${esc(h.name)}</strong></span>
@@ -1808,6 +1855,10 @@ export function createCinemaController({ showToast, onBentoUpdate }) {
     mountRoot = root;
     viewStack = 'browse';
     showSourceModal = false;
+    window.removeEventListener('frame-background', onPageBackground);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('frame-background', onPageBackground);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     syncBodyClasses();
     render();
     if (activeMode === 'home' && !homeData) {

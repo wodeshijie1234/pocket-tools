@@ -13,6 +13,7 @@ final class VoiceSegmenter {
     private final boolean bargeIn;
     private final boolean activeCommand;
     private final long endPauseMs;
+    private final long maxUtteranceMs;
     private AgentRules.VoiceGate gate;
     private boolean blocked, speaking, overrun, hasSignal, ready;
     private static final int FRAME_MS = 64;
@@ -27,7 +28,9 @@ final class VoiceSegmenter {
     VoiceSegmenter(boolean bargeIn, boolean activeCommand) {
         this.bargeIn = bargeIn;
         this.activeCommand = activeCommand;
-        this.endPauseMs = activeCommand ? VoiceCapturePolicy.ACTIVE_END_PAUSE_MS : VoiceCapturePolicy.END_PAUSE_MS;
+        this.endPauseMs = activeCommand ? VoiceCapturePolicy.ACTIVE_END_PAUSE_MS : 640L;
+        // 待命唤醒词最长只录 7 秒，杜绝背景噪声把待命锁死 29 秒导致上传超时！
+        this.maxUtteranceMs = (!activeCommand && !bargeIn) ? 7000L : VoiceCapturePolicy.MAX_UTTERANCE_MS;
     }
     boolean speaking() { return speaking; }
     double level() { return rms; }
@@ -176,14 +179,16 @@ final class VoiceSegmenter {
             return becameReady ? Event.READY : Event.NONE;
         }
         pcm.write(raw,0,raw.length);
-        if (duration() >= VoiceCapturePolicy.MAX_UTTERANCE_MS) {
+        if (duration() >= maxUtteranceMs) {
+            // 待命模式下超过 7 秒直接截断返回已录片段去识别，不永久丢弃也不拖到 30 秒超时
+            if (!activeCommand && !bargeIn) return Event.END;
             overrun = true;
             reset();
             return Event.TOO_LONG;
         }
         double hold = activeCommand
                 ? Math.max(20, Math.max(floor * 1.35, Math.min(peak * .24, gate.maxOnset * .50)))
-                : Math.max(Math.max(gate.minOnset*.75, floor*gate.holdRatio), Math.min(peak*.18, gate.maxOnset*.65));
+                : Math.max(Math.max(gate.minOnset*.80, floor*gate.holdRatio), Math.min(peak*.26, gate.maxOnset*.65));
         if (speechLike && rms >= hold) {
             addVoiced(ms);
             silenceMs = 0;
@@ -197,8 +202,9 @@ final class VoiceSegmenter {
     }
 
     byte[] finish(boolean manualEnd, boolean media) {
+        boolean reachedStandbyCap = !activeCommand && !bargeIn && duration() >= maxUtteranceMs;
         if (blocked || media || overrun || !speaking || pcm.size()<4096 || voiced==0
-                || !VoiceCapturePolicy.complete(duration(),silenceMs,manualEnd,endPauseMs)) return null;
+                || (!reachedStandbyCap && !VoiceCapturePolicy.complete(duration(),silenceMs,manualEnd,endPauseMs))) return null;
         if (activeCommand) {
             // 主动指令收音已进入 speaking，避免低增益麦克风在句末被严格的 peakRatio/averageRatio 静默丢弃
             if (!manualEnd && (speechMs < 96 || max < Math.max(20, floor * 1.30))) return null;

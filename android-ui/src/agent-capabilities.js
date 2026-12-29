@@ -25,7 +25,7 @@ export const AGENT_CAPABILITY_GROUPS = [
     items: [
       { name: '定时提醒与闹钟通知', status: 'ready', desc: '支持相对延后（N 分钟后）与固定时刻（每天/明天/指定日期），清后台仍准时提醒', example: '「5分钟后提醒我喝水」「每天9点提醒开会」' },
       { name: '定时自动执行手机操作', status: 'ready', desc: '到点自动拉起控机引擎完成打开 App、发消息、整理信息等任务，并记录执行日志', example: '「明天8点打开微信给群里发早安」' },
-      { name: 'Shizuku 后台虚拟屏执行', status: 'ready', desc: '安装包内置 Shizuku 13.6.0 支持设置页一键安装；授权后在后台虚拟屏静默控机，不占用主屏，失败自动切回前台重试', example: '左下角切换「后台执行」模式' }
+      { name: 'Shizuku 后台虚拟屏执行', status: 'ready', desc: '安装包内置 Shizuku 13.6.0 支持设置页一键安装；选择「后台执行」仅在后台虚拟屏静默执行不切回前台，选择「全工具」由智能体自动选择前后台并在受限时自动切回前台', example: '左下角切换「后台执行」或「全工具」模式' }
     ]
   },
   {

@@ -11,9 +11,9 @@ import {bindChatSelection} from './chat-selection.js';
 
 const CHAT_MODE_KEY = 'pocket.chat.exec_mode.v1';
 const CHAT_MODES = [
-  ['all', '全工具', '调用全部工具，手机任务自动选择前后台'],
+  ['all', '全工具', '调用全部工具，由智能体自动选择前后台'],
   ['fg', '前台执行', '手机任务直接在当前屏幕执行'],
-  ['bg', '后台执行', '手机任务在后台虚拟屏静默执行']
+  ['bg', '后台执行', '仅在后台虚拟屏静默执行，不切回前台（需开启 Shizuku 授权）']
 ];
 function chatExecMode() {
   try {
@@ -26,14 +26,23 @@ function setChatExecMode(mode) {
 }
 // 旧「纯聊天」开关已并入底部执行方式弹窗：三种模式都启用工具，不再提供关闭项。
 function isChatToolsEnabled() { return true; }
-function withExecMode(goal) {
-  const g = String(goal || '').trim();
+function resolveExecMode(agentHint = '') {
   const mode = chatExecMode();
-  if (mode === 'bg') {
+  if (mode === 'bg') return 'bg';
+  if (mode === 'fg') return 'fg';
+  const h = String(agentHint || '').trim().toLowerCase();
+  if (h === 'bg' || h === 'background') return 'auto_bg';
+  if (h === 'fg' || h === 'foreground') return 'fg';
+  return 'all';
+}
+function withExecMode(goal, agentHint = '') {
+  const g = String(goal || '').trim();
+  const eff = resolveExecMode(agentHint);
+  if (eff === 'bg' || eff === 'auto_bg') {
     if (isFileDeliveryRequest(g)) return g;
     return /（后台）|\(后台\)|^(后台执行|后台运行)/.test(g) ? g : g + '（后台）';
   }
-  if (mode === 'fg') {
+  if (eff === 'fg') {
     return g.replace(/[（(]后台[）)]/g, '').replace(/^\s*(后台执行|后台运行)[：:，,\s]*/, '').trim();
   }
   return g;
@@ -171,10 +180,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     return run;
   }
 
-  // 原生手机任务核心：一次性执行（后台静默），等待真实结果返回 {ok, summary}。
-  async function phoneGoalCore(st, goal, onProgress, abortHook, request=goal, documentDraft) {
+  // 原生手机任务核心：一次性执行，等待真实结果返回 {ok, summary}。
+  async function phoneGoalCore(st, goal, onProgress, abortHook, request=goal, documentDraft, agentMode='') {
     if(abortHook?.stopped) return {ok:false,summary:'已停止执行',process:[]};
     const requestId=uid('goal');
+    const execMode = resolveExecMode(agentMode);
     let cancelled=false;
     const stop=()=>PhoneAgent.stopNativeSession({requestId}).catch(()=>{});
     if (abortHook) abortHook.abort=()=>{cancelled=true;stop();};
@@ -183,7 +193,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     }
     const status = await PhoneAgent.getStatus().catch(()=>null);
     if (cancelled) return {ok:false,summary:'已停止执行',process:[]};
-    if (!status?.accessibilityEnabled) {
+    if (!status?.accessibilityEnabled && execMode !== 'bg') {
       if (await lookupTool(request) === 'web_search' && !cancelled && !abortHook?.stopped) {
         const search = await executeChatTool('web_search',{query:request},request,abortHook);
         const items = search.result?.results || [];
@@ -271,7 +281,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const useStation = st && st.baseUrl && st.apiKey && st.activeModel;
       const goalPayload = {
         mode:'oneshot', requestId, request, document:documentDraft,
-        goal: withExecMode(goal),
+        execMode,
+        goal: withExecMode(goal, agentMode),
         plannerUrl: useStation ? buildRelayEndpoint(st.baseUrl,'/chat/completions') : '',
         plannerKey: useStation ? st.apiKey : '',
         plannerModel: useStation ? st.activeModel : '',
@@ -331,8 +342,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   }
 
   // 给上游聊天工具链的 control_phone 用：headless 执行并等待真实结果。
-  window.__phoneGoalRunner = (goal, abortHook, request, documentDraft) =>
-    phoneGoalCore(station(), String(goal||'').trim(), null, abortHook, request, documentDraft);
+  window.__phoneGoalRunner = (goal, abortHook, request, documentDraft, agentMode) =>
+    phoneGoalCore(station(), String(goal||'').trim(), null, abortHook, request, documentDraft, agentMode);
 
   // 手机操作模式入口：整条消息作为目标交给原生手机助手（挂载 pending 以便显示停止按钮！）。
   async function sendPhoneGoal(st,t,d,goal) {

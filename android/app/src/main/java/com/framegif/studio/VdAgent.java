@@ -185,6 +185,44 @@ public class VdAgent {
         return g.replaceFirst("^[，,。\\s]+", "").trim();
     }
 
+    /** 检查 Shizuku 服务是否已启动且本应用已获得授权（不弹窗、零阻塞）。 */
+    public static boolean isShizukuReady() {
+        try {
+            return Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 哪些包名在「全工具」自动路由下适合后台虚拟屏静默执行（排除即时通讯、防录屏金融类）。 */
+    static boolean isAutoBackgroundCandidate(String goal, String pkg) {
+        if (goal == null || pkg == null || pkg.isEmpty()) return false;
+        if (AgentRules.messageRequested(goal) || AgentRules.wantsFile(goal)
+                || FileDelivery.scheduled(goal) || FileDelivery.managesSchedule(goal)) {
+            return false;
+        }
+        String p = pkg.toLowerCase();
+        // 微信/QQ/短信/支付等含中文高频输入或安全防录屏子页的应用在「全工具」下自动走前台更稳更快
+        if (p.equals("com.tencent.mm") || p.equals("com.tencent.mobileqq")
+                || p.equals("com.tencent.wework") || p.equals("com.android.mms")
+                || p.contains("messaging") || p.contains("alipay") || p.contains("bank")) {
+            return false;
+        }
+        // 计算器算式、系统设置查询类等适合后台静默读数返回的任务优先走虚拟屏
+        if (isCalcApp(p) && extractArithmetic(goal) != null) return true;
+        return p.equals("com.android.settings")
+                && goal.matches("(?is).*(查看|查一下|看看|检查|多少|状态|电量|存储|内存|版本|系统).*");
+    }
+
+    /** 「全工具」模式下自动判断是否优先用后台虚拟屏执行（Shizuku 就绪 + 任务适合静默读数）。 */
+    public static boolean shouldAutoRunBackground(Context ctx, String goal) {
+        if (ctx == null || goal == null || goal.trim().isEmpty()) return false;
+        if (!backendEnabled(ctx) || !isShizukuReady()) return false;
+        String[] target = PhoneAgentAccessibilityService.resolveLaunchTargetForBackground(ctx, goal);
+        if (target == null || target.length < 2) return false;
+        return isAutoBackgroundCandidate(goal, target[1]);
+    }
+
     // ------------------------------------------------------------------ entry
 
     public Result run(String goal) throws Exception {
@@ -223,6 +261,7 @@ public class VdAgent {
             boolean done = false;
             int verifyFails = 0;
             int lastTapNx = -999, lastTapNy = -999, sameTapRepeats = 0;
+            int consecutiveWaits = 0, blackScreenEvents = 0;
             byte[] jpeg = frame == null ? null : frame.jpeg;
             int[] sig = frame == null ? null : frame.sig;
 
@@ -291,6 +330,25 @@ public class VdAgent {
                 }
                 if (jpeg == null || jpeg.length == 0) throw new Exception("虚拟屏截图失败");
                 if (sig == null) sig = signatureOf(jpeg);
+                if (allBlack(sig)) {
+                    // 应用子页（如微信搜索页/安全窗口）在虚拟屏可能持续黑屏：短等一次确认不是过场动画，仍黑屏立刻切前台，不再烧 15 次视觉调用。
+                    Frame recovered = waitForContent(svc, 1200);
+                    res.waitMsTotal += recovered.waitMs;
+                    res.waitCount++;
+                    if (recovered.jpeg != null && recovered.jpeg.length > 0) {
+                        jpeg = recovered.jpeg;
+                        sig = recovered.sig != null ? recovered.sig : signatureOf(jpeg);
+                    }
+                    if (allBlack(sig) || ++blackScreenEvents >= 2) {
+                        Log.i(TAG, "BLACK_SCREEN_GUARD step=" + step + " events=" + blackScreenEvents + " 虚拟屏持续黑屏，立即回落前台");
+                        trace("第" + step + "步 虚拟屏持续黑屏（当前页面不支持后台虚拟屏渲染），立即切回前台重试");
+                        res.ok = false;
+                        res.summary = "虚拟屏画面黑屏，切回前台重试";
+                        res.steps = step;
+                        done = true;
+                        continue;
+                    }
+                }
                 saveFrame(step, jpeg);
 
                 long tl0 = SystemClock.elapsedRealtime();
@@ -304,6 +362,7 @@ public class VdAgent {
                 String thought = plan.optString("thought", "").trim();
                 Log.i(TAG, "STEP " + step + " shot=" + shotMs + "ms llm=" + llmMs + "ms(" + lastModel + ")"
                         + " act=" + act + " plan=" + plan);
+                if (!"wait".equals(act)) consecutiveWaits = 0;
 
                 if ("tap".equals(act) || "click".equals(act)) {
                     double nx = plan.optDouble("x", Double.NaN);
@@ -433,8 +492,18 @@ public class VdAgent {
                     jpeg = next.jpeg;
                     sig = next.sig;
                 } else if ("wait".equals(act)) {
+                    consecutiveWaits++;
                     trace("第" + step + "步 等待界面｜" + thought);
                     history.add(step + ". 等待" + (thought.isEmpty() ? "" : " " + thought));
+                    if (consecutiveWaits >= 3) {
+                        Log.i(TAG, "WAIT_LOOP_GUARD step=" + step + " 连续等待 " + consecutiveWaits + " 步无进展，提前回落前台");
+                        trace("第" + step + "步 虚拟屏连续等待无进展，立即切回前台重试");
+                        res.ok = false;
+                        res.summary = "虚拟屏连续等待无进展，切回前台重试";
+                        res.steps = step;
+                        done = true;
+                        continue;
+                    }
                     Frame next = waitChangeAndStable(svc, sig, jpeg, 900, STABLE_WAIT_MS);
                     res.waitMsTotal += next.waitMs;
                     res.waitCount++;
