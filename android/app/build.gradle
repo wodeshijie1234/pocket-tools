@@ -65,8 +65,6 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
-    // On-device (bundled, offline) Chinese text recognition — no Google Play Services needed.
-    implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
     // Shizuku: virtual-display backend execution (needs Shizuku running via adb/wireless debugging).
     implementation 'dev.rikka.shizuku:api:13.1.5'
     implementation 'dev.rikka.shizuku:provider:13.1.5'

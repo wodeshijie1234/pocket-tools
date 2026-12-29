@@ -21,8 +21,6 @@ import {
 import { buildRelayEndpoint, probeHttp, streamRelayChat } from './net-bridge.js';
 
 const DocStudio = registerPlugin('DocStudio');
-const Ocr = registerPlugin('Ocr');
-const hasNativeOcr = () => Array.isArray(window.Capacitor?.PluginHeaders) && window.Capacitor.PluginHeaders.some(p=>p.name==='Ocr');
 const HISTORY_KEY = 'pocket.docstudio.history.v1';
 const SIG_KEY = 'pocket.docstudio.sig.v1';
 const RELAY_STORE_KEY = 'frame_relay_v1';
@@ -813,30 +811,10 @@ export function createDocStudioController({ showToast }) {
     if (!editorState) return;
     const ocrBtn = overlay.querySelector('#doc-ed-ocr-btn');
     if (ocrBtn) ocrBtn.disabled = true;
-    // 端侧离线 OCR 优先（秒出、零费用、不传图）；无结果或不可用时自动落回在线视觉模型。
-    if (hasNativeOcr()) {
-      try {
-        showToast('正在本地识别文字…');
-        const processed = processPhotoToCanvas(editorState.img, editorState.draftEdit, 1400);
-        const b64 = processed.toDataURL('image/jpeg', 0.88).split(',')[1] || '';
-        const res = await Ocr.recognizeText({ imageBase64: b64 });
-        const localText = String(res?.text || '').trim();
-        if (res?.ok && localText.length >= 2) {
-          await saveCurrentDraftToPhoto();
-          closeEditor();
-          docEditBody = localText;
-          if (!docEditTitle && titleText) docEditTitle = titleText;
-          tab = 'editor';
-          renderIfMounted();
-          showToast('已本地识别并提取文字（未上传图片）');
-          return;
-        }
-      } catch { /* 落回在线方案 */ }
-    }
     const station = getActiveRelayStation();
     if (!station) {
       if (ocrBtn) ocrBtn.disabled = false;
-      showToast('本地识别未出结果，且未配置在线模型接口；请配置接口后重试', true);
+      showToast('识别文字需要在线模型接口，请先配置接口后重试', true);
       return;
     }
     showToast('正在高精度识别文档文字…');

@@ -7,16 +7,10 @@ import { encodeQrMatrix, renderQrToCanvas } from './qr-encode.js';
 import { readFile } from './chat-files.js';
 
 const PhoneAgent = registerPlugin('PhoneAgent');
-const OcrPlugin = registerPlugin('Ocr');
 const MONITOR_STORE_KEY = 'frame_monitor_v1';
 const DAYS_KEY = 'frame_days_v1';
 const SCORE_KEY = 'frame_score_v1';
 const STICKER_CFG_KEY = 'pocket.stickerai.zimage.v1';
-
-function hasNativeOcr() {
-  const headers = window.Capacitor?.PluginHeaders;
-  return Array.isArray(headers) && headers.some(p => p.name === 'Ocr');
-}
 
 function hasNativePhoneAgent() {
   const headers = window.Capacitor?.PluginHeaders;
@@ -59,7 +53,6 @@ export const CHAT_TOOL_META = {
   save_file: { label: '保存文件到手机', icon: '💾' },
   generate_qrcode: { label: '生成二维码', icon: '🔳' },
   manage_scoreboard: { label: '牌局计分器', icon: '🏆' },
-  ocr_image: { label: '离线图片识字', icon: '🔍' },
   open_app_tool: { label: '打开内置工具', icon: '🧰' }
 };
 
@@ -270,27 +263,14 @@ export const CHAT_TOOL_SCHEMAS = [
   {
     type: 'function',
     function: {
-      name: 'ocr_image',
-      description: '调用本机离线 ML Kit「图片识字」提取用户本轮或最近发送的图片中的文字（不联网、不传图、零费用）。',
-      parameters: {
-        type: 'object',
-        properties: {
-          imageIndex: { type: 'number', description: '可选：识别第几张图片（从 0 开始，默认 0）' }
-        }
-      }
-    }
-  },
-  {
-    type: 'function',
-    function: {
       name: 'open_app_tool',
-      description: '直接跳转到本 App 内置的任意工具或设置页面：动图工坊(gif)、AI表情包(stickerai)、全网去水印(douyin)、文档转换(docstudio)、图片识字(ocrtool)、定时任务(schedtask)、口袋影院(cinema)、GitHub AI热榜(aihot)、服务监控(monitor)、纪念与倒数日(days)、牌局计分器(score)、跨屏快传码(qrflow)、加密暗盒(vault)、日志诊断(diagnostics)、授权管理(auth)。',
+      description: '直接跳转到本 App 内置的任意工具或设置页面：动图工坊(gif)、AI表情包(stickerai)、全网去水印(douyin)、文档转换(docstudio)、定时任务(schedtask)、口袋影院(cinema)、GitHub AI热榜(aihot)、服务监控(monitor)、纪念与倒数日(days)、牌局计分器(score)、跨屏快传码(qrflow)、加密暗盒(vault)、日志诊断(diagnostics)、授权管理(auth)。',
       parameters: {
         type: 'object',
         properties: {
           tool: {
             type: 'string',
-            enum: ['gif', 'stickerai', 'douyin', 'docstudio', 'ocrtool', 'schedtask', 'cinema', 'aihot', 'monitor', 'days', 'score', 'qrflow', 'vault', 'diagnostics', 'auth'],
+            enum: ['gif', 'stickerai', 'douyin', 'docstudio', 'schedtask', 'cinema', 'aihot', 'monitor', 'days', 'score', 'qrflow', 'vault', 'diagnostics', 'auth'],
             description: '内置工具标识'
           }
         },
@@ -301,9 +281,9 @@ export const CHAT_TOOL_SCHEMAS = [
 ];
 
 export const FALLBACK_TOOL_PROMPT = [
-  '【可用工具协议】当需要实时信息、网页读取、去水印解析、影院搜片、AI生图、查监控、管理倒计时、生成二维码、牌局计分、离线图片识字、打开内置工具、保存文件到手机或操控手机时，可输出工具调用块（可输出多个）：',
+  '【可用工具协议】当需要实时信息、网页读取、去水印解析、影院搜片、AI生图、查监控、管理倒计时、生成二维码、牌局计分、打开内置工具、保存文件到手机或操控手机时，可输出工具调用块（可输出多个）：',
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
-  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、ocr_image(imageIndex)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal)、schedule_task(goal,time,delayMinutes,type,repeat)。',
+  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal)、schedule_task(goal,time,delayMinutes,type,repeat)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。'
 ].join('\n');
 
@@ -1300,34 +1280,10 @@ function runManageScoreboard(args) {
   return { ok: true, summary: state.players.map(p => `${p.name}:${p.score}`).join('，'), result: state, card: toCard('🏆 牌局计分器 · 当前比分') };
 }
 
-async function runOcrImage(args, abortHook) {
-  if (!hasNativeOcr()) {
-    return { ok: false, summary: '离线图片识字仅在手机 App 内可用', result: { error: 'native OCR only' } };
-  }
-  const files = Array.isArray(abortHook?.imageFiles) ? abortHook.imageFiles : [];
-  const idx = Math.max(0, Number(args?.imageIndex) || 0);
-  const meta = files[idx] || files[0];
-  if (!meta?.id) {
-    return { ok: false, summary: '请先在对话框点「+」附带一张图片，再让我识别文字', result: { error: 'no image attached' } };
-  }
-  const rec = await readFile(meta.id).catch(() => null);
-  const raw = String(rec?.dataUrl || '');
-  const b64 = raw.includes(',') ? raw.split(',')[1] : raw;
-  if (!b64) return { ok: false, summary: '图片读取失败，请重新附带图片', result: { error: 'empty image' } };
-  const res = await OcrPlugin.recognizeText({ imageBase64: b64 });
-  if (!res?.ok) return { ok: false, summary: `识字失败：${res?.error || '未知错误'}`, result: { error: res?.error || 'ocr failed' } };
-  const text = String(res.text || '').trim();
-  return {
-    ok: true,
-    summary: text ? `离线识别出 ${text.length} 字` : '未识别出文字',
-    result: { ok: true, text, blocks: res.blocks || 0, filename: meta.name || '图片' }
-  };
-}
-
 function runOpenAppTool(args) {
   const TOOL_LABELS = {
     gif: '动图工坊', stickerai: 'AI 表情包', douyin: '全网去水印', docstudio: '文档转换',
-    ocrtool: '图片识字', schedtask: '定时任务', cinema: '口袋影院', aihot: 'GitHub AI 热榜',
+    schedtask: '定时任务', cinema: '口袋影院', aihot: 'GitHub AI 热榜',
     monitor: '服务监控', days: '纪念与倒数日', score: '牌局计分器', qrflow: '跨屏快传码',
     vault: '加密暗盒', diagnostics: '日志诊断', auth: '系统与授权管理'
   };
@@ -1376,7 +1332,6 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
       case 'schedule_task': return await runScheduleTask(args, request);
       case 'generate_qrcode': return runGenerateQrcode(args);
       case 'manage_scoreboard': return runManageScoreboard(args);
-      case 'ocr_image': return await runOcrImage(args, abortHook);
       case 'open_app_tool': return runOpenAppTool(args);
       case 'save_file': {
         const intent = String(request).replace(/\s+/g,'');

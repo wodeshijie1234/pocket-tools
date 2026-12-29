@@ -2,6 +2,8 @@
 
 # Built application files
 *.apk
+# Bundled Shizuku installer APK (runtime asset, must stay in git)
+!app/src/main/assets/shizuku.apk
 *.aar
 *.ap_
 *.aab
