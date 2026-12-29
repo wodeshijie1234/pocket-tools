@@ -902,19 +902,24 @@ public class NativePhoneAgentRunner {
                             return;
                         }
                         if (rest != null) {
+                            PhoneAgentPlugin.recordWakeHit();
                             wakeAwake = true;
                             setQuietMode(false);
+                            PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+                            if (svc != null) svc.hapticTick(true);
                             if (rest.isEmpty()) {
-                                TaskDiagnosticLogStore.record(appCtx, "voice", "语音唤醒词命中", true,
+                                TaskDiagnosticLogStore.record(appCtx, "wake", "语音唤醒词命中", true,
                                         "识别为「" + text + "」，已唤醒等待指令",
                                         System.currentTimeMillis() - Math.max(0L, recMs), Math.max(0L, recMs), "",
                                         java.util.Arrays.asList("待命录音 " + recMs + "ms", "识别原文：" + text, "🔔 唤醒词命中"));
-                                PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
-                                if (svc != null) svc.hapticTick(true);
                                 showOverlay("我在听，请说指令…", "已唤醒", "listening");
                                 notifyStatus("已唤醒，请说指令…", "listening");
                                 return;
                             }
+                            TaskDiagnosticLogStore.record(appCtx, "wake", "语音唤醒词命中（直达指令）", true,
+                                    "识别为「" + text + "」→ 执行「" + rest + "」",
+                                    System.currentTimeMillis() - Math.max(0L, recMs), Math.max(0L, recMs), "",
+                                    java.util.Arrays.asList("待命录音 " + recMs + "ms", "识别原文：" + text, "直达指令：" + rest));
                             text = rest;
                         }
                     }
@@ -1293,6 +1298,10 @@ public class NativePhoneAgentRunner {
         int totalScrolls = 0;
         int recentScrolls = 0;
         int recentScrollWindow = 0;
+        String lastScrollDir = "";
+        int scrollOscillations = 0;
+        String lastScreenDigest = "";
+        final boolean dataReadTask = isDataReadTask(goal + " " + request);
         boolean launchedPreApp = false;
 
         // Resolve from the original request, before a planner can substitute a browser search.
@@ -1366,13 +1375,19 @@ public class NativePhoneAgentRunner {
             notifyStatus("第 " + turn + " 步 · 思考中…", "running");
 
             long capT0 = System.currentTimeMillis();
-            boolean needVision = repeatCount >= 1 || sameScreenStreak >= 2 || recentScrolls >= 3;
+            boolean needVision = repeatCount >= 1 || sameScreenStreak >= 2 || recentScrolls >= 3
+                    || (dataReadTask && (sameScreenStreak >= 1 || recentScrolls >= 1 || scrollOscillations >= 1));
             JSONObject screen = null;
             screen = (searchOnly || scheduleOnly) ? new JSONObject() : svc.captureScreenState(needVision);
             if (myGen != runGen.get() || !sessionActive.get()) return;
             JSONArray nodes = screen.optJSONArray("nodes");
             if (nodes == null) nodes = new JSONArray();
-            if (!searchOnly && !scheduleOnly && !needVision && screen.optString("screenshotBase64", "").isEmpty() && countInteractive(nodes) < 5) {
+            boolean sparseChartScreen = dataReadTask
+                    && !appCtx.getPackageName().equals(screen.optString("packageName", ""))
+                    && countNumericTextNodes(nodes) < 3;
+            if (!searchOnly && !scheduleOnly && !needVision && screen.optString("screenshotBase64", "").isEmpty()
+                    && (countInteractive(nodes) < 5 || sparseChartScreen)) {
+                needVision = true;
                 screen = svc.captureScreenState(true);
                 if (myGen != runGen.get() || !sessionActive.get()) return;
                 nodes = screen.optJSONArray("nodes");
@@ -1395,10 +1410,14 @@ public class NativePhoneAgentRunner {
             long capMs = System.currentTimeMillis() - capT0;
 
             String stuckHint = (repeatCount >= 1 || sameScreenStreak >= 2)
-                    ? "页面已连续 " + Math.max(repeatCount, sameScreenStreak) + " 步未变化！上次点击可能无效或被顶部遮挡，严禁继续点同一位置！请仔细看截图换用其他入口（如微信点底部「通讯录」或直接滑动列表找人）或直接 finish/reply！"
-                    : (recentScrolls >= 3
-                        ? "已连续滑动多次（共滑" + totalScrolls + "次）！严禁继续盲目上下滑动！若已看到符合条件的目标，请立刻点击进入并直接输出 finish(summary写清推荐结果)；严禁在列表里无止境乱滑！"
-                        : "");
+                    ? "页面已连续 " + Math.max(repeatCount, sameScreenStreak) + " 步未变化！上次点击可能无效或被顶部遮挡，严禁继续点同一位置！请仔细看截图换用其他入口或直接汇总已有数据输出 finish！"
+                    : (scrollOscillations >= 2
+                        ? "你已反复上下滑动多次！严禁继续来回上下滑！请直接看当前截图并结合「已执行」中已记录的各屏数据，立刻输出 finish 完整汇总！"
+                        : (recentScrolls >= 3
+                            ? (dataReadTask
+                                ? "已连续向下翻看多屏（共滑" + totalScrolls + "次），前面各屏数据已自动保存在「已执行」中。若已到列表底部或拿到足够数据，请直接结合截图与历史数据输出 finish 完整汇总；严禁回头来回上下滑！"
+                                : "已连续滑动多次（共滑" + totalScrolls + "次）！严禁继续盲目上下滑动！若已看到符合条件的目标，请立刻点击进入并直接输出 finish(summary写清推荐结果)；严禁在列表里无止境乱滑！")
+                            : ""));
 
             final int turnNum = turn;
             long llmT0 = System.currentTimeMillis();
@@ -1614,6 +1633,16 @@ public class NativePhoneAgentRunner {
                     }
                     trace("💬 #" + turn + " 模型输出 " + action + " [" + (curPkg == null ? "" : curPkg) + "]：" + (summary.length() > 90 ? summary.substring(0, 90) + "…" : summary));
                     boolean isFinish = "finish".equals(action);
+                    // 用户明确要发消息时，禁止模型偷懒输出 reply("等待确认收件人") 假装完成！
+                    if (!isFinish && AgentRules.messageRequested(request) && !messageSubmitted && prematureFinishRejects < 2) {
+                        String reqPeer = AgentRules.messagePeer(request);
+                        if (!reqPeer.isEmpty()) {
+                            prematureFinishRejects++;
+                            trace("🛡 #" + turn + " 已驳回偷懒反问「" + summary + "」，要求继续发送给「" + reqPeer + "」");
+                            history.add("#" + turn + " 驳回：用户已明确要求给「" + reqPeer + "」发送消息，严禁反问或等待确认收件人！请立刻点进「" + reqPeer + "」的聊天页，输入消息并发送！");
+                            break;
+                        }
+                    }
                     if (isFinish && !scheduleReceipt.isEmpty()) {
                         summary = scheduleOnly ? scheduleReceipt
                                 : (summary.contains(scheduleReceipt) ? summary : summary + "\n" + scheduleReceipt);
@@ -1635,8 +1664,11 @@ public class NativePhoneAgentRunner {
                         return;
                     }
                     if (isFinish && scheduleReceipt.isEmpty() && !messageSubmitted && summary.matches("(?s).*(已发送|发出成功|发送成功|消息已发|已发给).*")) {
-                        failTask(goal, "没有可核对的发送记录，请检查原会话。未自动重发。");
-                        return;
+                        boolean explicitSendTap = clean.matches("^(?:请|帮我)?(?:点击|点一下|点|按)?发送(?:消息|按钮)?[。！!]?$");
+                        if (!(explicitSendTap && actionSucceeded)) {
+                            failTask(goal, "没有可核对的发送记录，请检查原会话。未自动重发。");
+                            return;
+                        }
                     }
                     if (isFinish && scheduleReceipt.isEmpty() && generated == null && summary.matches("(?is).*已(经)?(成功)?(保存至|保存到|生成文档|导出文件|生成.{0,8}(xlsx|docx|表格|文件)).*")) {
                         failTask(goal, "没有确认文件已写入下载目录。");
@@ -1651,8 +1683,9 @@ public class NativePhoneAgentRunner {
                     svc.hapticTick(true);
                     trace("✅ 完成(读" + (capMs + "ms") + "/思" + llmMs + "ms)：" + summary);
                     if (oneShot) {
+                        boolean oneShotOk = isFinish || !AgentRules.requiresAction(request) || actionSucceeded;
                         // 聊天入口一次性任务：统一走 fireGoalResult 收尾（若已打开外部文件阅读器则不拉回本 App）。
-                        fireGoalResult(summary, true, !isFinish, fileOpened);
+                        fireGoalResult(summary, oneShotOk, !isFinish, fileOpened);
                         return;
                     }
                     if (isFinish) {
@@ -1716,11 +1749,25 @@ public class NativePhoneAgentRunner {
                     totalScrolls++;
                     recentScrolls++;
                     recentScrollWindow++;
+                    if (!lastScrollDir.isEmpty() && !lastScrollDir.equals(action)) {
+                        scrollOscillations++;
+                    }
+                    lastScrollDir = action;
+                    // 多屏汇总/统计/账单任务翻页前，自动将本屏数据摘要写入 history，避免翻到下一页后遗忘上一页而反复上下乱滑
+                    if (dataReadTask && !searchOnly && !scheduleOnly) {
+                        String digest = extractScreenDataDigest(nodes, 360);
+                        if (!digest.isEmpty() && !digest.equals(lastScreenDigest)) {
+                            lastScreenDigest = digest;
+                            history.add("#" + turn + " 翻页前本屏已读数据：" + digest);
+                        }
+                    }
                 } else {
                     recentScrollWindow++;
                     if ("type".equals(action) || "make_doc".equals(action) || "web_search".equals(action) || "launch".equals(action)) {
                         recentScrolls = 0;
                         recentScrollWindow = 0;
+                        lastScrollDir = "";
+                        scrollOscillations = 0;
                     } else if (recentScrollWindow > 8) {
                         recentScrolls = Math.max(0, recentScrolls - 1);
                     }
@@ -1828,8 +1875,8 @@ public class NativePhoneAgentRunner {
                         return;
                     }
                     String signature = curPkg + "\n" + payload;
-                    if (submit && !search && !submitted.add(signature)) {
-                        failTask(goal, "已提交过相同内容，已停止重复发送");
+                    if (submit && !search && submitted.contains(signature)) {
+                        failTask(goal, "本次任务已成功发送过相同内容，已停止重复发送");
                         return;
                     }
                     boolean ok;
@@ -1845,6 +1892,10 @@ public class NativePhoneAgentRunner {
                         ok = svc.typeText(payload, x, y, submit, search,
                                 () -> myGen == runGen.get() && sessionActive.get() && (km == null || !km.isKeyguardLocked()),
                                 curPkg, peer);
+                        // 仅在真正提交成功（或已发出但无法确认结果）时记入本次防重集合；拦截或未提交绝不误锁重试！
+                        if (submit && !search && (ok || String.valueOf(svc.getLastTypeDebug()).startsWith("submitUnconfirmed"))) {
+                            submitted.add(signature);
+                        }
                         if (!ok && "recipientChanged".equals(svc.getLastTypeDebug())) {
                             String peerDiag = svc.getLastPeerDiag();
                             trace("🛡 收件人核对未通过（" + peerDiag + "）");
@@ -2723,7 +2774,7 @@ public class NativePhoneAgentRunner {
         int sh = screen.optInt("screenHeight", 2400);
         String pkg = screen.optString("packageName", "未知");
         String b64 = screen.optString("screenshotBase64", "");
-        boolean attachImg = !b64.isEmpty() && (countInteractive(nodes) < 5 || !stuckHint.isEmpty());
+        boolean attachImg = !b64.isEmpty();
         boolean useReasoningStream = !stuckHint.isEmpty();
 
         String sysPrompt = "你是极速精准的安卓手机控机智能体，所有坐标采用0~1000归一化网格(左上0,0 右下1000,1000)。仅输出单行JSON:\n"
@@ -2748,7 +2799,8 @@ public class NativePhoneAgentRunner {
                 + "8.搜索结果不足可以换关键词，最多搜索3次；不得猜测用户所在城市。使用用户指定的城市或应用明确显示的当前位置，缺少必要信息就用 reply 询问。没有可靠数据时说明未查到，不编造结果。\n"
                 + "9.【授权与登录】系统权限弹窗输出 wait_user，由用户自行决定。用户首次使用某App的引导页/广告弹窗，点「跳过/以后再说/×」关闭；锁屏/密码/账号登录/验证码页面输出 wait_user 等待用户操作，完成后自动继续，严禁乱点密码键盘！\n"
                 + "10.【浏览与找商品克制铁律】用户说「帮我找一台/找一个/找成色新的XX」时，搜出列表后最多浏览1~2屏、挑出最符合条件的1个目标点进详情页，确认信息后立刻输出 finish(summary写清名称/价格/成色亮点)！严禁在列表里反复上下滑动超过3次，严禁不停点开十几个商品不收工！\n"
-                + "11.【查消息/短信精准筛选与防重复铁律】用户问「今天有哪些短信/消息/通知」时，必须严格核对时间标签：只统计今天（刚刚/X分钟前/今天/上午XX:XX/下午XX:XX）的条目，明确标「昨天/前天/X月X日」的绝不算作今天；草稿需标注为草稿或不计入收到的短信；如果列表页已经能看清发件人、时间与完整摘要，直接汇总并立刻 finish，无需逐条点开！若确需点开看全文，每条会话最多点开 1 次，看过返回后严禁再次点开同一条！看完立刻在 finish 的 summary 中分条写全结果，系统会自动返回应用展示在对话里！\n";
+                + "11.【查消息/短信精准筛选与防重复铁律】用户问「今天有哪些短信/消息/通知」时，必须严格核对时间标签：只统计今天（刚刚/X分钟前/今天/上午XX:XX/下午XX:XX）的条目，明确标「昨天/前天/X月X日」的绝不算作今天；草稿需标注为草稿或不计入收到的短信；如果列表页已经能看清发件人、时间与完整摘要，直接汇总并立刻 finish，无需逐条点开！若确需点开看全文，每条会话最多点开 1 次，看过返回后严禁再次点开同一条！看完立刻在 finish 的 summary 中分条写全结果，系统会自动返回应用展示在对话里！\n"
+                + "12.【账单/统计/列表多屏汇总铁律】用户要求查看/汇总/分析账单、统计、消费、订单或列表数据时：①既要读取顶部汇总，也要向下单向翻看 2~4 屏读取明细或分类排行（每次翻页前本屏数据会自动保留在「已执行」中，严禁反复上下回滑）；②若附带了截图（如统计图表/饼图/分类金额），直接结合截图中的数字读取；③翻到底部或已收齐关键数据后立刻输出 finish，把所有读取到的具体金额、分类、占比和明细完整写进 summary！\n";
 
         StringBuilder userSb = new StringBuilder();
         String nowTimeStr = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(new java.util.Date());
@@ -3170,8 +3222,8 @@ public class NativePhoneAgentRunner {
             if (isKeyAction) {
                 priority.add(line);
             } else if (isC) {
-                if (inter.size() < 60) inter.add(line);
-            } else if (passive.size() < 18) {
+                if (inter.size() < 90) inter.add(line);
+            } else if (passive.size() < 120) {
                 passive.add(line);
             }
         }
@@ -3187,6 +3239,41 @@ public class NativePhoneAgentRunner {
         for (String s : passive) {
             if (sb.length() > 0) sb.append('\n');
             sb.append(s);
+        }
+        return sb.toString();
+    }
+
+    private static boolean isDataReadTask(String raw) {
+        if (raw == null || raw.isEmpty()) return false;
+        return raw.matches("(?is).*(?:账单|统计|汇总|总结|占比|明细|排行|消费|支出|收入|数据|分析|报表|图表|有哪些|列表|全部|记录|详情|备忘录|订单|短信).*");
+    }
+
+    private static int countNumericTextNodes(JSONArray nodes) {
+        if (nodes == null) return 0;
+        int c = 0;
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null) continue;
+            String t = n.optString("t", "").trim();
+            if (t.isEmpty()) continue;
+            // 识别金额、百分比、笔数等核心数值文本（排除状态栏时间 11:48 等纯短时间）
+            if (t.matches(".*(?:[¥￥$%]|\\d+\\.\\d+|\\d+\\s*[笔元块条项个次]|-\\d+).*")) c++;
+        }
+        return c;
+    }
+
+    private static String extractScreenDataDigest(JSONArray nodes, int maxChars) {
+        if (nodes == null || nodes.length() == 0) return "";
+        StringBuilder sb = new StringBuilder();
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < nodes.length() && sb.length() < maxChars; i++) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null) continue;
+            String t = n.optString("t", "").trim().replaceAll("\\s+", " ");
+            if (t.length() < 2 || "图标".equals(t) || !seen.add(t)) continue;
+            if (sb.length() > 0) sb.append(" | ");
+            int remain = maxChars - sb.length();
+            sb.append(t.length() > remain ? t.substring(0, Math.max(0, remain)) : t);
         }
         return sb.toString();
     }

@@ -20,13 +20,17 @@
 .chat-role span {min-width:0}
 .chat-role button {font-size:0.73333rem;color:var(--text-2);min-height:28px;gap:4px;flex:none}
 .chat-failure {color:var(--danger);font-size:0.86667rem;line-height:1.6;overflow-wrap:anywhere}
-.chat-bubble [data-retry-msg] {margin-top:9px;padding:0 13px;min-height:38px;gap:6px;color:var(--blue);background:var(--blue-soft);border-radius:12px;font-size:0.86667rem;font-weight:600}
-.chat-bubble [data-retry-msg] svg {width:15px;height:15px}
-.chat-bubble [data-retry-msg]:disabled {opacity:.5}
 .chat-telemetry:empty {display:none}
 .chat-bubble.is-user {position:relative}
 .chat-sent-time,.chat-telemetry {font-variant-numeric:tabular-nums;user-select:none;-webkit-user-select:none}
-.chat-sent-time {position:absolute;right:2px;top:calc(100% + 3px);white-space:nowrap;font-size:.7rem;line-height:1.4;color:var(--text-2)}
+.chat-user-foot {position:absolute;right:2px;top:calc(100% + 4px);display:inline-flex;align-items:center;gap:8px;white-space:nowrap;user-select:none;-webkit-user-select:none}
+.chat-sent-time {white-space:nowrap;font-size:.7rem;line-height:1.4;color:var(--text-3)}
+.chat-ai-foot {display:flex;align-items:center;gap:8px;margin-top:8px;user-select:none;-webkit-user-select:none}
+#tool-content .chat-msg-act {display:inline-flex;align-items:center;gap:4px;min-height:26px;padding:3px 9px;border-radius:8px;border:1px solid var(--stroke);background:var(--raise);color:var(--text-2);font-size:0.72rem;font-weight:550;line-height:1.2;white-space:nowrap;box-shadow:none}
+#tool-content .chat-msg-act svg {width:13px;height:13px;flex:none}
+#tool-content .chat-msg-act:active:enabled {opacity:.72}
+#tool-content .chat-msg-act:disabled {opacity:.42}
+#tool-content .chat-user-foot .chat-msg-act {min-height:22px;padding:2px 7px;font-size:0.68rem;border-radius:7px}
 #tool-content .relay-composer {position:relative;display:block;border-radius:21px;padding:9px 10px 10px;background:var(--paper);box-shadow:var(--float)}
 #tool-content .relay-composer:focus-within {box-shadow:inset 0 0 0 1.5px var(--accent)}
 #tool-content .relay-composer textarea {resize:none;outline:0;border:0;padding:7px;background:none;font-size:1rem;line-height:1.5;border-radius:0;min-height:40px;max-height:108px}
@@ -308,7 +312,7 @@ dialog.html-fullscreen-modal::backdrop{background:rgba(15,23,42,.5)}
 
 /* 选词菜单不占消息列表或输入框的布局空间。 */
 .chat-msg-text,.chat-msg-text *{-webkit-touch-callout:none}
-.chat-sel-bar{position:fixed;z-index:40;display:flex;align-items:center;isolation:isolate;background:var(--accent-lo);color:var(--on-accent);border-radius:13px;box-shadow:0 4px 14px #142d3c29,0 1px 3px #142d3c1a;user-select:none;-webkit-user-select:none;touch-action:manipulation}
+.chat-sel-bar{position:fixed;z-index:40;display:flex;align-items:center;isolation:isolate;background:#374151;color:#ffffff;border:1px solid rgba(255,255,255,.12);border-radius:13px;box-shadow:0 8px 24px rgba(15,23,42,.26),0 1px 3px rgba(15,23,42,.14);user-select:none;-webkit-user-select:none;touch-action:manipulation}
 .chat-sel-bar[hidden]{display:none}
 .chat-sel-bar:not(.overlap)::before{content:"";position:absolute;z-index:-1;left:var(--arrow-x);bottom:-4px;width:10px;height:10px;border-radius:2px;background:inherit;transform:translateX(-50%) rotate(45deg)}
 .chat-sel-bar.below::before{bottom:auto;top:-4px}

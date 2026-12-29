@@ -103,7 +103,12 @@ public final class TaskDiagnosticLogStore {
         }
         sb.append("- 应用版本：v").append(BuildConfig.VERSION_NAME).append(" (").append(BuildConfig.VERSION_CODE).append(")\n");
         sb.append("- 设备信息：").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
-          .append(" / Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n\n");
+          .append(" / Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
+        String wakeSnap = PhoneAgentPlugin.formatWakeDiagnosticsSummary(ctx);
+        if (wakeSnap != null && !wakeSnap.isEmpty()) {
+            sb.append("\n## 语音唤醒链路快照\n").append(wakeSnap).append("\n");
+        }
+        sb.append("\n");
 
         int count = 0;
         for (int i = 0; i < arr.length(); i++) {
@@ -148,6 +153,7 @@ public final class TaskDiagnosticLogStore {
         if ("chat".equals(src)) return "对话控机";
         if ("sched".equals(src)) return "定时任务";
         if ("stt".equals(src)) return "语音识别";
+        if ("wake".equals(src)) return "语音唤醒";
         return "语音控机";
     }
 

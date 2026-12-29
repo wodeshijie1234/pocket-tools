@@ -19,6 +19,7 @@ final class VoicePlaybackGuard extends AudioManager.AudioPlaybackCallback implem
     private final Handler handler;
     private final Runnable focusTimeout = this::releaseFocus;
     private volatile boolean lostFocus;
+    private volatile String blockReason = "";
     private boolean registered;
 
     VoicePlaybackGuard(AudioManager audio, Handler handler, boolean manual, boolean hardGate) {
@@ -86,14 +87,18 @@ final class VoicePlaybackGuard extends AudioManager.AudioPlaybackCallback implem
                 AudioAttributes attr = c.getAudioAttributes();
                 if (attr == null) continue;
                 int usage = attr.getUsage();
-                if (usage == AudioAttributes.USAGE_ASSISTANCE_SONIFICATION
-                        || usage == AudioAttributes.USAGE_NOTIFICATION
-                        || usage == AudioAttributes.USAGE_NOTIFICATION_EVENT
-                        || usage == AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT) {
-                    continue;
+                // 仅拦截真正的媒体/游戏/通话外放；忽略 USAGE_UNKNOWN、系统提示音、无障碍、通知等，避免三星/小米后台残留 AudioTrack 永久锁死待命唤醒麦克风
+                boolean isMediaOrCall = (usage == AudioAttributes.USAGE_MEDIA
+                        || usage == AudioAttributes.USAGE_GAME
+                        || usage == AudioAttributes.USAGE_VOICE_COMMUNICATION
+                        || usage == AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING);
+                if (!isMediaOrCall) continue;
+                if (!privateRoute(attr)) {
+                    blockReason = "usage=" + usage;
+                    return true;
                 }
-                if (!privateRoute(attr)) return true;
             } catch (RuntimeException unknownRoute) {
+                blockReason = "playback_err";
                 return true;
             }
         }
@@ -101,19 +106,32 @@ final class VoicePlaybackGuard extends AudioManager.AudioPlaybackCallback implem
     }
 
     private boolean playing() {
-        if (audio == null) return false;
+        if (audio == null) {
+            blockReason = "";
+            return false;
+        }
         try {
             // 媒体音量为 0（静音）时扬声器无外放声音，绝不误判为外放阻塞麦克风
-            if (audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) return false;
+            if (audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) {
+                blockReason = "";
+                return false;
+            }
         } catch (RuntimeException ignored) {}
         try {
             if (hasPublicPlayback(audio.getActivePlaybackConfigurations())) return true;
         } catch (RuntimeException ignored) { /* some devices expose only isMusicActive */ }
         try {
-            return audio.isMusicActive() && !privateRoute(
+            boolean music = audio.isMusicActive() && !privateRoute(
                     new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build());
-        } catch (RuntimeException unknown) { return false; }
+            blockReason = music ? "isMusicActive" : "";
+            return music;
+        } catch (RuntimeException unknown) {
+            blockReason = "";
+            return false;
+        }
     }
+
+    String lastBlockReason() { return blockReason; }
 
     boolean blocked(boolean speaking) {
         boolean playing = playing();

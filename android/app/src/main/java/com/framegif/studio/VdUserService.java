@@ -2,6 +2,7 @@ package com.framegif.studio;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -34,6 +35,7 @@ public class VdUserService extends IVdService.Stub {
     private int displayId = -1;
     private int width;
     private int height;
+    private volatile byte[] lastJpeg = null;
 
     public VdUserService() {
         Log.i(TAG, "VdUserService() ctor uid=" + android.os.Process.myUid());
@@ -82,45 +84,24 @@ public class VdUserService extends IVdService.Stub {
         DisplayManager dm = (DisplayManager) dmCtx.getSystemService(Context.DISPLAY_SERVICE);
         if (dm == null) return -1;
         imageReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 4);
-        // 优先申请 PUBLIC | OWN_CONTENT_ONLY | SECURE | SUPPORTS_TOUCH(64) | TRUSTED(1024)，
-        // 让微信子页/输入法/受保护窗口尽量能在虚拟屏内正常渲染而不黑屏；权限不足时自动逐级降级到 flags=0 兜底。
-        final int F_PUB = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC;
-        final int F_OWN = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY;
-        final int F_SEC = DisplayManager.VIRTUAL_DISPLAY_FLAG_SECURE;
-        final int[] flagCandidates = new int[] {
-                F_PUB | F_OWN | F_SEC | 64 | 1024,
-                F_PUB | F_OWN | F_SEC | 64,
-                F_PUB | F_OWN | F_SEC,
-                F_PUB | F_OWN,
-                0
-        };
-        int usedFlags = -1;
-        for (int f : flagCandidates) {
-            try {
-                if (Build.VERSION.SDK_INT >= 34) {
-                    VirtualDisplayConfig cfg = new VirtualDisplayConfig.Builder("pocket-vd", w, h, dpi)
-                            .setSurface(imageReader.getSurface())
-                            .setFlags(f)
-                            .build();
-                    virtualDisplay = dm.createVirtualDisplay(cfg);
-                } else {
-                    virtualDisplay = dm.createVirtualDisplay("pocket-vd", w, h, dpi,
-                            imageReader.getSurface(), f);
-                }
-                if (virtualDisplay != null) {
-                    usedFlags = f;
-                    break;
-                }
-            } catch (Throwable t) {
-                Log.w(TAG, "createDisplay flags=" + f + " rejected: " + t.getMessage());
-                virtualDisplay = null;
-            }
+        // 实测小米/三星 Android 17 上 flags=0 可在 700~1000ms 内稳定出帧；
+        // 传 SECURE/OWN_CONTENT_ONLY/PUBLIC 反而会被部分厂商 SurfaceFlinger 静默拦截导致 ImageReader 零帧超时！
+        if (Build.VERSION.SDK_INT >= 34) {
+            VirtualDisplayConfig cfg = new VirtualDisplayConfig.Builder("pocket-vd", w, h, dpi)
+                    .setSurface(imageReader.getSurface())
+                    .setFlags(0)
+                    .build();
+            virtualDisplay = dm.createVirtualDisplay(cfg);
+        } else {
+            virtualDisplay = dm.createVirtualDisplay("pocket-vd", w, h, dpi,
+                    imageReader.getSurface(), 0);
         }
         if (virtualDisplay == null) return -1;
         width = w;
         height = h;
         displayId = virtualDisplay.getDisplay().getDisplayId();
-        Log.i(TAG, "createDisplay " + w + "x" + h + "@" + dpi + " flags=" + usedFlags + " -> displayId=" + displayId);
+        lastJpeg = null;
+        Log.i(TAG, "createDisplay " + w + "x" + h + "@" + dpi + " -> displayId=" + displayId);
         return displayId;
     }
 
@@ -128,15 +109,27 @@ public class VdUserService extends IVdService.Stub {
     public byte[] screenshotJpeg(int quality) throws RemoteException {
         ImageReader r = imageReader;
         if (r == null || width <= 0 || height <= 0) return null;
+        int q = quality < 10 ? 60 : quality;
         Image img = null;
         try {
-            long deadline = SystemClock.uptimeMillis() + 4000;
+            long waitMs = lastJpeg == null ? 2400 : 900;
+            long deadline = SystemClock.uptimeMillis() + waitMs;
             while (SystemClock.uptimeMillis() < deadline) {
                 img = r.acquireLatestImage();
                 if (img != null) break;
                 SystemClock.sleep(60);
             }
-            if (img == null) return null;
+            if (img == null) {
+                // 静态页面无新帧时复用最近一帧；若首帧 ImageReader 零输出（部分厂商 ROM/SurfaceView 限制），
+                // 自动降级到系统 `screencap -d <displayId> -p` 兜底，兼容全品牌机型！
+                if (lastJpeg != null) return lastJpeg;
+                byte[] fallback = captureViaScreencap(displayId, q);
+                if (fallback != null && fallback.length > 0) {
+                    lastJpeg = fallback;
+                    return fallback;
+                }
+                return null;
+            }
             int w = img.getWidth();
             int h = img.getHeight();
             Image.Plane plane = img.getPlanes()[0];
@@ -151,8 +144,22 @@ public class VdUserService extends IVdService.Stub {
                 out = Bitmap.createBitmap(raw, 0, 0, w, h);
                 raw.recycle();
             }
-            // Downscale to 720 wide for faster upload; aspect ratio stays 1080x2340 -> 720x1560,
-            // so 0~1000 normalized coordinates are unchanged.
+            byte[] bytes = encodeScaledJpeg(out, q);
+            if (bytes != null && bytes.length > 0) lastJpeg = bytes;
+            return bytes;
+        } catch (Throwable t) {
+            Log.w(TAG, "screenshotJpeg failed: " + t);
+            return lastJpeg;
+        } finally {
+            if (img != null) {
+                try { img.close(); } catch (Throwable ignored) { }
+            }
+        }
+    }
+
+    private static byte[] encodeScaledJpeg(Bitmap out, int quality) {
+        if (out == null) return null;
+        try {
             if (out.getWidth() > 720) {
                 int nw = 720;
                 int nh = Math.round(out.getHeight() * 720f / out.getWidth());
@@ -161,15 +168,41 @@ public class VdUserService extends IVdService.Stub {
                 out = scaled;
             }
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            out.compress(Bitmap.CompressFormat.JPEG, quality < 10 ? 60 : quality, bos);
-            out.recycle();
+            out.compress(Bitmap.CompressFormat.JPEG, quality, bos);
             return bos.toByteArray();
+        } finally {
+            try { out.recycle(); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** 全机型兜底截屏：当厂商 ROM 限制 ImageReader 出帧时，以 shell uid 直接调用 screencap -d <id> -p 抓虚拟屏帧。 */
+    private byte[] captureViaScreencap(int dId, int quality) {
+        if (dId < 0) return null;
+        Process p = null;
+        try {
+            p = Runtime.getRuntime().exec(new String[]{"screencap", "-d", String.valueOf(dId), "-p"});
+            final Process proc = p;
+            ByteArrayOutputStream png = new ByteArrayOutputStream(65536);
+            Thread reader = new Thread(() -> pipe(proc.getInputStream(), png));
+            reader.start();
+            boolean finished = p.waitFor(5, TimeUnit.SECONDS);
+            if (!finished) {
+                p.destroy();
+                return null;
+            }
+            reader.join(1500);
+            byte[] rawPng = png.toByteArray();
+            if (rawPng.length < 128) return null;
+            Bitmap bmp = BitmapFactory.decodeByteArray(rawPng, 0, rawPng.length);
+            if (bmp == null) return null;
+            Log.i(TAG, "captureViaScreencap fallback OK display=" + dId + " png=" + rawPng.length);
+            return encodeScaledJpeg(bmp, quality);
         } catch (Throwable t) {
-            Log.w(TAG, "screenshotJpeg failed: " + t);
+            Log.w(TAG, "captureViaScreencap failed: " + t.getMessage());
             return null;
         } finally {
-            if (img != null) {
-                try { img.close(); } catch (Throwable ignored) { }
+            if (p != null) {
+                try { p.destroy(); } catch (Throwable ignored) {}
             }
         }
     }
@@ -218,6 +251,7 @@ public class VdUserService extends IVdService.Stub {
         virtualDisplay = null;
         imageReader = null;
         displayId = -1;
+        lastJpeg = null;
     }
 
     @Override

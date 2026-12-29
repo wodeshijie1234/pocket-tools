@@ -1559,6 +1559,29 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 collectNodes(root, nodes, screenW, screenH, 0);
                 try { root.recycle(); } catch (Throwable ignored) {}
             }
+            // 折叠屏平行视界/多窗口兜底：若主窗口只扫到极少节点（如空壳/弹层窗口），补扫同包名其它应用窗口！
+            if (nodes.length() < 4 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                try {
+                    List<AccessibilityWindowInfo> wins = getWindows();
+                    if (wins != null) {
+                        for (AccessibilityWindowInfo w : wins) {
+                            if (w == null || w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                            AccessibilityNodeInfo wr = w.getRoot();
+                            if (wr == null) continue;
+                            try {
+                                CharSequence wp = wr.getPackageName();
+                                String wps = wp == null ? "" : wp.toString();
+                                if (isImePackage(wps)) continue;
+                                if (!pkg.isEmpty() && !pkg.equals(wps)) continue;
+                                if (pkg.isEmpty() && !wps.isEmpty()) pkg = wps;
+                                collectNodes(wr, nodes, screenW, screenH, 0);
+                            } finally {
+                                try { wr.recycle(); } catch (Throwable ignored) {}
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
             // Always guarantee any currently focused EditText (e.g. WeChat MMEditText / FTSMainUI) is included!
             ensureFocusedEditableInNodes(nodes, screenW, screenH, pkg);
             out.put("packageName", pkg);
@@ -1706,7 +1729,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     String label = !ime.draft.isEmpty()
                             ? ime.draft
                             : (ime.isSearch ? "当前搜索输入框(已聚焦)" : "当前输入框(已聚焦)");
-                    item.put("t", label.length() > 48 ? label.substring(0, 48) : label);
+                    item.put("t", label.length() > 96 ? label.substring(0, 96) : label);
                     if (ime.isSearch) item.put("searchField", true);
                     item.put("e", 1);
                     item.put("imeActive", 1);
@@ -1743,7 +1766,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     item.put("id", out.length() + 1);
                     item.put("x", Math.max(0, Math.min(sw, (r.left + r.right) / 2)));
                     item.put("y", Math.max(0, Math.min(sh, (r.top + r.bottom) / 2)));
-                    if (!label.isEmpty()) item.put("t", label.length() > 48 ? label.substring(0, 48) : label);
+                    if (!label.isEmpty()) item.put("t", label.length() > 96 ? label.substring(0, 96) : label);
                     else if (isIconBtn) {
                         item.put("t", "图标");
                         item.put("ico", 1);
@@ -1774,7 +1797,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 item.put("id", out.length() + 1);
                 item.put("x", Math.max(0, Math.min(sw, (r.left + r.right) / 2)));
                 item.put("y", Math.max(0, Math.min(sh, (r.top + r.bottom) / 2)));
-                item.put("t", label.length() > 48 ? label.substring(0, 48) : label);
+                item.put("t", label.length() > 96 ? label.substring(0, 96) : label);
                 out.put(item);
             } catch (Throwable ignored) {}
         }
@@ -1795,7 +1818,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         if (node == null || depth > 4) return "";
         StringBuilder sb = new StringBuilder();
         int count = node.getChildCount();
-        for (int i = 0; i < count && sb.length() < 48; i++) {
+        for (int i = 0; i < count && sb.length() < 96; i++) {
             AccessibilityNodeInfo c = null;
             try {
                 c = node.getChild(i);
@@ -2591,21 +2614,21 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         int[] sz = getRealScreenSize();
         String peerTrim = peer.trim();
         boolean isPhonePeer = peerTrim.matches("[+0-9\\s\\-()]{7,24}");
-        // 支持分屏/小窗/折叠屏展开：以当前窗口最小可见 y 作为基准，不再死假设窗口一定从 y=0 开始
+        // 支持分屏/小窗/折叠屏展开：以当前窗口最小可见非输入节点 y 作为基准，绝不被底部虚拟输入框(e=1)带偏！
         int minNodeY = Integer.MAX_VALUE;
         int maxNodeY = 0;
         for (int i = 0; nodes != null && i < nodes.length(); ++i) {
             JSONObject n = nodes.optJSONObject(i);
-            if (n == null) continue;
+            if (n == null || n.has("imeActive") || (!isPhonePeer && n.has("e"))) continue;
             int ny = n.optInt("y", 0);
             if (ny > 0 && ny < minNodeY) minNodeY = ny;
             if (ny > maxNodeY) maxNodeY = ny;
         }
-        int baseTopY = (minNodeY < Integer.MAX_VALUE && minNodeY > Math.round(sz[1] * 0.20f)) ? minNodeY : 0;
+        int baseTopY = (minNodeY < Integer.MAX_VALUE && minNodeY > Math.round(sz[1] * 0.25f)) ? minNodeY : 0;
         int winH = (maxNodeY > baseTopY + dp(120)) ? (maxNodeY - baseTopY) : sz[1];
         int headerSpan = isPhonePeer
                 ? Math.max(getStatusBarHeight() + dp(160), Math.round(winH * 0.28f))
-                : Math.max(getStatusBarHeight() + dp(130), Math.round(winH * 0.20f));
+                : Math.max(getStatusBarHeight() + dp(150), Math.round(winH * 0.24f));
         int maxHeaderY = baseTopY + headerSpan;
         StringBuilder topHeaders = new StringBuilder();
         int headerCount = 0;
@@ -2627,7 +2650,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 return true;
             }
         }
-        // 折叠屏平行视界/多窗口兜底：扫描同包名其它 TYPE_APPLICATION 窗口顶部标题栏
+        // 折叠屏平行视界/多窗口无上限原始节点兜底：不依赖 380 节点截断，直接遍历同包名所有应用窗口顶部文字
         String pkg = state == null ? "" : state.optString("packageName", "");
         if (!pkg.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             try {
@@ -2641,20 +2664,11 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                             if (!pkg.equals(String.valueOf(root.getPackageName()))) continue;
                             Rect wb = new Rect();
                             w.getBoundsInScreen(wb);
-                            int wMaxY = wb.top + Math.max(dp(140), Math.round(wb.height() * 0.22f));
-                            JSONArray extra = new JSONArray();
-                            collectNodes(root, extra, sz[0], sz[1], 0);
-                            for (int j = 0; j < extra.length(); j++) {
-                                JSONObject n = extra.optJSONObject(j);
-                                if (n == null || (!isPhonePeer && n.has("e"))) continue;
-                                int ny = n.optInt("y", 0);
-                                if (ny <= 0 || ny > wMaxY) continue;
-                                String t = n.optString("t").trim();
-                                String d = n.optString("d").trim();
-                                if (peerLabelMatches(t, peerTrim) || peerLabelMatches(d, peerTrim)) {
-                                    lastPeerDiag = "matchedWin=" + (!t.isEmpty() ? t : d);
-                                    return true;
-                                }
+                            int wMaxY = wb.top + Math.max(dp(160), Math.round(Math.max(wb.height(), sz[1]) * 0.25f));
+                            String hit = scanRawHeaderForPeer(root, peerTrim, isPhonePeer, wMaxY, topHeaders, 0);
+                            if (hit != null) {
+                                lastPeerDiag = "matchedRaw=" + hit;
+                                return true;
                             }
                         } finally {
                             try { root.recycle(); } catch (Throwable ignored) {}
@@ -2665,6 +2679,37 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         }
         lastPeerDiag = "peer=" + peerTrim + ",maxY=" + maxHeaderY + ",top=[" + topHeaders + "]";
         return false;
+    }
+
+    private String scanRawHeaderForPeer(AccessibilityNodeInfo node, String peer, boolean isPhonePeer,
+                                        int maxY, StringBuilder diagHeaders, int depth) {
+        if (node == null || depth > 42 || !node.isVisibleToUser()) return null;
+        if (!isPhonePeer && isNodeEditable(node)) return null;
+        Rect r = new Rect();
+        node.getBoundsInScreen(r);
+        int cy = (r.top + r.bottom) / 2;
+        if (cy > 0 && cy <= maxY) {
+            String t = node.getText() == null ? "" : node.getText().toString().trim();
+            String d = node.getContentDescription() == null ? "" : node.getContentDescription().toString().trim();
+            if (!t.isEmpty() && diagHeaders.length() < 160) {
+                if (diagHeaders.length() > 0) diagHeaders.append('|');
+                diagHeaders.append(t).append('@').append(cy);
+            }
+            if (peerLabelMatches(t, peer)) return t;
+            if (peerLabelMatches(d, peer)) return d;
+        }
+        int n = node.getChildCount();
+        for (int i = 0; i < n; i++) {
+            AccessibilityNodeInfo c = node.getChild(i);
+            if (c == null) continue;
+            try {
+                String hit = scanRawHeaderForPeer(c, peer, isPhonePeer, maxY, diagHeaders, depth + 1);
+                if (hit != null) return hit;
+            } finally {
+                try { c.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+        return null;
     }
 
     boolean typeText(String text, float tapX, float tapY, boolean submit, boolean searching,
@@ -2956,12 +3001,89 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
             int x = n.optInt("x"), y = n.optInt("y");
             if (x <= 0 || y <= 0) continue;
             String t = n.optString("t");
-            if (!(search ? AgentRules.searchLabel(t) : AgentRules.sendLabel(t))) continue;
+            String d = n.optString("d");
+            boolean hit = search
+                    ? (AgentRules.searchLabel(t) || AgentRules.searchLabel(d))
+                    : (AgentRules.sendLabel(t) || AgentRules.sendLabel(d));
+            if (!hit) continue;
             if (!search && sh > 0 && y < Math.round(sh * 0.35f)) continue;
             int score = search ? (x - y) : (y * 2 + x);
             if (score > bestScore) {
                 bestScore = score;
                 best = n;
+            }
+        }
+        return best;
+    }
+
+    /** 无 380 节点上限直接遍历应用窗口找「发送/搜索」按钮，解决折叠屏双栏微信底部「发送」被截断导致 noSubmitControl(ime)！ */
+    private int[] findRawSubmitPointInWindows(String pkg, int sh, boolean search) {
+        if (pkg == null || pkg.isEmpty()) return null;
+        List<AccessibilityNodeInfo> roots = new ArrayList<>();
+        try {
+            AccessibilityNodeInfo act = getRootInActiveWindow();
+            if (act != null && pkg.equals(String.valueOf(act.getPackageName()))) roots.add(act);
+            else if (act != null) try { act.recycle(); } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            try {
+                List<AccessibilityWindowInfo> wins = getWindows();
+                if (wins != null) {
+                    for (AccessibilityWindowInfo w : wins) {
+                        if (w == null || w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                        AccessibilityNodeInfo r = w.getRoot();
+                        if (r == null) continue;
+                        if (pkg.equals(String.valueOf(r.getPackageName()))) roots.add(r);
+                        else try { r.recycle(); } catch (Throwable ignored) {}
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        int[] best = null;
+        int bestScore = Integer.MIN_VALUE;
+        try {
+            for (AccessibilityNodeInfo r : roots) {
+                int[] cand = scanRawSubmit(r, sh, search, 0);
+                if (cand != null && cand[2] > bestScore) {
+                    bestScore = cand[2];
+                    best = new int[]{cand[0], cand[1]};
+                }
+            }
+        } finally {
+            for (AccessibilityNodeInfo r : roots) try { r.recycle(); } catch (Throwable ignored) {}
+        }
+        return best;
+    }
+
+    private int[] scanRawSubmit(AccessibilityNodeInfo node, int sh, boolean search, int depth) {
+        if (node == null || depth > 48 || !node.isVisibleToUser()) return null;
+        int[] best = null;
+        if (node.isEnabled()) {
+            String t = node.getText() == null ? "" : node.getText().toString().trim();
+            String d = node.getContentDescription() == null ? "" : node.getContentDescription().toString().trim();
+            boolean hit = search
+                    ? (AgentRules.searchLabel(t) || AgentRules.searchLabel(d))
+                    : (AgentRules.sendLabel(t) || AgentRules.sendLabel(d));
+            if (hit) {
+                Rect r = new Rect();
+                node.getBoundsInScreen(r);
+                int cx = (r.left + r.right) / 2;
+                int cy = (r.top + r.bottom) / 2;
+                if (cx > 0 && cy > 0 && (search || sh <= 0 || cy >= Math.round(sh * 0.35f))) {
+                    int score = (search ? (cx - cy) : (cy * 2 + cx)) + (node.isClickable() ? 1000 : 0);
+                    best = new int[]{cx, cy, score};
+                }
+            }
+        }
+        int n = node.getChildCount();
+        for (int i = 0; i < n; i++) {
+            AccessibilityNodeInfo c = node.getChild(i);
+            if (c == null) continue;
+            try {
+                int[] sub = scanRawSubmit(c, sh, search, depth + 1);
+                if (sub != null && (best == null || sub[2] > best[2])) best = sub;
+            } finally {
+                try { c.recycle(); } catch (Throwable ignored) {}
             }
         }
         return best;
@@ -3096,23 +3218,52 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         int sh = sz[1];
         long windowMark = lastWindowStateMs;
         int prior = occurrenceCount(oldNodes, text);
-        JSONObject btn = findVisibleSubmitButton(oldNodes, sh, searching);
+        // 微信落字后右侧「+」号切换为绿色「发送」按钮需要 ~150-450ms，轮询等待按钮出现并结合原始节点树无上限检索！
+        int submitX = -1, submitY = -1;
+        for (int poll = 0; poll < 5 && active.getAsBoolean(); poll++) {
+            JSONObject btn = findVisibleSubmitButton(oldNodes, sh, searching);
+            if (btn != null) {
+                submitX = btn.optInt("x");
+                submitY = btn.optInt("y");
+                break;
+            }
+            int[] rawPt = findRawSubmitPointInWindows(pkg, sh, searching);
+            if (rawPt != null) {
+                submitX = rawPt[0];
+                submitY = rawPt[1];
+                break;
+            }
+            if (poll < 4) {
+                Thread.sleep(140);
+                before = captureScreenState(false);
+                if (!pkg.equals(before.optString("packageName"))) {
+                    lastTypeDebug = "packageChanged";
+                    return false;
+                }
+                oldNodes = before.optJSONArray("nodes");
+                afterCommitLabels = screenLabels(oldNodes);
+                prior = occurrenceCount(oldNodes, text);
+                windowMark = lastWindowStateMs;
+            }
+        }
         boolean sendKey = !searching && imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEND;
         boolean searchKey = searching && (imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
                 || imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_GO
                 || imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
                 || imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
 
-        if (btn != null) {
+        if (submitX > 0 && submitY > 0) {
             if (!active.getAsBoolean()) return false;
-            if (!tap(btn.optInt("x"), btn.optInt("y"), 50L,
-                    () -> active.getAsBoolean() && windowMark == lastWindowStateMs)) {
+            final long tapWindowMark = windowMark;
+            if (!tap(submitX, submitY, 50L,
+                    () -> active.getAsBoolean() && tapWindowMark == lastWindowStateMs)) {
                 lastTypeDebug = "submitUnconfirmed(ime)";
                 return false;
             }
         } else if (sendKey || searchKey) {
             final int finalImeAction = imeAction;
             final boolean isSearchMode = searching;
+            final long submitWindowMark = windowMark;
             CountDownLatch done = new CountDownLatch(1);
             AtomicBoolean requested = new AtomicBoolean();
             Runnable submitKey = () -> {
@@ -3122,7 +3273,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     android.view.inputmethod.EditorInfo info = ime.getCurrentInputEditorInfo();
                     InputMethod.AccessibilityInputConnection ic = ime.getCurrentInputConnection();
                     if (ic == null || info == null || !pkg.equals(info.packageName)
-                            || windowMark != lastWindowStateMs) return;
+                            || submitWindowMark != lastWindowStateMs) return;
                     if (!isSearchMode) {
                         android.view.inputmethod.SurroundingText st = ic.getSurroundingText(64, 64, 0);
                         String cur = (st != null && st.getText() != null) ? st.getText().toString().trim() : "";

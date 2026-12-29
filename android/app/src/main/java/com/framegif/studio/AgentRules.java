@@ -10,9 +10,9 @@ final class AgentRules {
     // RMS in signed 16-bit PCM. Keep the hardware floor low and discriminate by
     // signal-to-noise ratio so quiet microphones do not have to reach a fixed loudness.
     enum VoiceGate {
-        SENSITIVE(32, 800,1.65,2,1.28, 52,24,1.95,1.40,128),
-        BALANCED (55,1150,2.05,3,1.48, 85,36,2.55,1.75,160),
-        STRONG   (85,1600,2.60,4,1.75,140,60,3.20,2.10,192);
+        SENSITIVE(24, 720,1.50,2,1.22, 42,18,1.75,1.30, 96),
+        BALANCED (40,1050,1.85,2,1.38, 68,28,2.20,1.55,128),
+        STRONG   (80,1550,2.50,3,1.70,130,54,3.00,2.00,192);
 
         final int minOnset,maxOnset,frames,minPeak,minAverage,minMs;
         final double onsetRatio,holdRatio,peakRatio,averageRatio;

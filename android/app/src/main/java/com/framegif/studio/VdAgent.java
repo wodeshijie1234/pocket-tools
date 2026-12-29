@@ -253,8 +253,10 @@ public class VdAgent {
             long launchWait = SystemClock.elapsedRealtime() - tw0;
             res.waitMsTotal += launchWait;
             res.waitCount++;
-            Log.i(TAG, "LAUNCH_READY " + launchWait + "ms");
-            trace("画面就绪 " + launchWait + "ms");
+            Log.i(TAG, "LAUNCH_READY " + launchWait + "ms hasFrame=" + (frame != null && frame.jpeg != null));
+            trace(frame != null && frame.jpeg != null
+                    ? ("画面就绪 " + launchWait + "ms")
+                    : ("⏳ 等待首帧超时（" + launchWait + "ms）"));
 
             List<String> history = new ArrayList<>();
             String sys = buildSystemPrompt();

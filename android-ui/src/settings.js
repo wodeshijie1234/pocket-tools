@@ -413,12 +413,14 @@ function diagnosticsPage() {
       <div class="diag-filters" role="group" aria-label="日志筛选">
         <button type="button" data-diag-filter="all" aria-pressed="true">全部</button>
         <button type="button" data-diag-filter="voice" aria-pressed="false">语音控机</button>
+        <button type="button" data-diag-filter="wake" aria-pressed="false">语音唤醒</button>
         <button type="button" data-diag-filter="chat" aria-pressed="false">对话控机</button>
         <button type="button" data-diag-filter="sched" aria-pressed="false">定时任务</button>
         <button type="button" data-diag-filter="stt" aria-pressed="false">语音识别</button>
         <button type="button" data-diag-filter="fail" aria-pressed="false">仅看失败</button>
       </div>
     </section>`,
+    `<section class="diag-wake-card" id="diag-wake-health" hidden></section>`,
     `<div class="diag-list" id="diag-list"><div class="diag-empty">正在加载日志…</div></div>`
   ].join('');
 }
@@ -564,7 +566,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
           return true;
         });
       };
-      const srcLabel = s => s === 'chat' ? '对话控机' : s === 'sched' ? '定时任务' : s === 'stt' ? '语音识别' : '语音控机';
+      const srcLabel = s => s === 'chat' ? '对话控机' : s === 'sched' ? '定时任务' : s === 'stt' ? '语音识别' : s === 'wake' ? '语音唤醒' : '语音控机';
       const fmtTime = ts => {
         if (!ts) return '';
         const dt = new Date(ts);
@@ -642,16 +644,54 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
           };
         }
       };
+      const paintWakeHealth = w => {
+        const el = pane.querySelector('#diag-wake-health');
+        if (!el) return;
+        if (!w || (!w.enabled && !w.hitCount && !w.silentCount && !w.rejectCount && !w.lastEvent)) {
+          el.hidden = true;
+          return;
+        }
+        el.hidden = false;
+        const ok = w.enabled && w.micGranted && w.fgsRunning && w.fgsType === 'microphone' && w.captureAlive && !w.mediaBlocked;
+        const badgeTxt = !w.enabled ? '未开启'
+          : !w.micGranted ? '缺麦克风权限'
+          : !w.fgsRunning ? '前台服务未启动'
+          : w.fgsType !== 'microphone' ? `FGS降级(${w.fgsType})`
+          : w.mediaBlocked ? `外放隔离中`
+          : w.captureAlive ? '待命健康' : '采集未就绪';
+        const sensTxt = w.sensitivity === 0 ? '灵敏' : w.sensitivity === 2 ? '强抗干扰' : '均衡';
+        const lastHitTxt = w.lastHitAt ? fmtTime(w.lastHitAt) : '暂无';
+        el.innerHTML = `<div class="diag-wake-head">
+            <strong>语音唤醒链路实时体检</strong>
+            <span class="diag-pill ${ok ? 'is-ok' : 'is-err'}">${escAttr(badgeTxt)}</span>
+          </div>
+          <div class="diag-wake-grid">
+            <span>唤醒词：<b>${escAttr(w.phrase || '小袋小袋')}</b>（${sensTxt}）</span>
+            <span>前台服务：<b>${w.fgsRunning ? escAttr(w.fgsType || '运行中') : '未运行'}</b>（启动 ${Number(w.fgsStartCount || 0)} 次）</span>
+            <span>采集通道：<b>${escAttr(w.audioSource || 'none')}</b> · 非零帧 <b>${Number(w.nonZeroRatio || 0)}%</b></span>
+            <span>实时音量：RMS <b>${Number(w.lastRms || 0)}</b> · 底噪 <b>${Number(w.lastFloor || 0)}</b></span>
+            <span>命中/过滤/无声：<b>${Number(w.hitCount || 0)}</b> / <b>${Number(w.rejectCount || 0)}</b> / <b>${Number(w.silentCount || 0)}</b></span>
+            <span>最近命中：<b>${escAttr(lastHitTxt)}</b></span>
+          </div>
+          ${w.lastEvent || w.fgsLastError ? `<p class="diag-wake-note">最新状态：${escAttr(w.lastEvent || '')}${w.fgsLastError ? ` · FGS异常：${escAttr(w.fgsLastError)}` : ''}</p>` : ''}`;
+      };
       const loadDiag = async () => {
         if (!nativeVoice() || typeof PhoneAgent.getTaskDiagnosticLogs !== 'function') {
           allLogs = [];
+          paintWakeHealth(null);
           paintDiag();
           return;
         }
         try {
-          const r = await PhoneAgent.getTaskDiagnosticLogs();
+          const [r, w] = await Promise.all([
+            PhoneAgent.getTaskDiagnosticLogs().catch(() => ({ logs: [] })),
+            typeof PhoneAgent.getWakeDiagnostics === 'function'
+              ? PhoneAgent.getWakeDiagnostics().catch(() => null)
+              : Promise.resolve(null)
+          ]);
           allLogs = Array.isArray(r?.logs) ? r.logs : [];
-        } catch { allLogs = []; }
+          paintWakeHealth(w);
+        } catch { allLogs = []; paintWakeHealth(null); }
         paintDiag();
       };
       for (const b of pane.querySelectorAll('[data-diag-filter]')) {

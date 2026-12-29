@@ -37,10 +37,19 @@ public class VoiceAgentForegroundService extends Service {
     public static final String ACTION_CONFIRM_DENY = "pocket_agent_confirm_deny";
     public static final String ACTION_SHOW_OVERLAY = "pocket_agent_show_overlay";
     private static volatile boolean running = false;
+    private static volatile String activeFgsType = "stopped";
+    private static volatile String lastFgsError = "";
+    private static volatile int startCount = 0;
+    private static volatile String pendingStatusText = "";
+    private static volatile long lastFgsDiagLogMs = 0L;
 
     public static boolean isRunning() {
         return running;
     }
+
+    public static String getActiveFgsType() { return activeFgsType; }
+    public static String getLastFgsError() { return lastFgsError; }
+    public static int getStartCount() { return startCount; }
 
     public static void start(Context ctx) {
         if (ctx == null) return;
@@ -50,6 +59,7 @@ public class VoiceAgentForegroundService extends Service {
             boolean hasMic = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO)
                     == PackageManager.PERMISSION_GRANTED;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !hasMic) {
+                lastFgsError = "no_mic_permission";
                 return;
             }
             Intent i = new Intent(ctx, VoiceAgentForegroundService.class);
@@ -58,11 +68,27 @@ public class VoiceAgentForegroundService extends Service {
             } else {
                 ctx.startService(i);
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            lastFgsError = t.getClass().getSimpleName() + ": " + (t.getMessage() == null ? "" : t.getMessage());
+            logFgsFailure(ctx, "唤醒前台服务拉起失败", lastFgsError);
+        }
+    }
+
+    private static void logFgsFailure(Context ctx, String goal, String detail) {
+        long now = System.currentTimeMillis();
+        if (now - lastFgsDiagLogMs < 45_000L) return;
+        lastFgsDiagLogMs = now;
+        TaskDiagnosticLogStore.record(ctx.getApplicationContext(), "wake", goal, false, detail,
+                now, 0L, "", java.util.Arrays.asList(
+                        "FGS类型=" + activeFgsType,
+                        "启动次数=" + startCount,
+                        "异常=" + detail));
     }
 
     public static void stop(Context ctx) {
         running = false;
+        activeFgsType = "stopped";
+        pendingStatusText = "";
         if (ctx == null) return;
         try {
             ctx.stopService(new Intent(ctx, VoiceAgentForegroundService.class));
@@ -71,7 +97,9 @@ public class VoiceAgentForegroundService extends Service {
 
     /** Mirror live step progress into the status-bar chip (quiet/background mode). */
     public static void updateStatus(Context ctx, String text) {
-        post(ctx, "口袋妖怪 · 手机助手运行中", text == null || text.isEmpty() ? "后台执行中…" : text, false);
+        String safeText = text == null || text.isEmpty() ? "后台执行中…" : text;
+        pendingStatusText = safeText;
+        post(ctx, "口袋妖怪 · 手机助手运行中", safeText, false);
     }
 
     /** Sensitive-action confirmation surfaced as notification action buttons (quiet mode). */
@@ -146,10 +174,14 @@ public class VoiceAgentForegroundService extends Service {
         boolean runScheduled = ACTION_RUN_SCHEDULED.equals(action);
         android.util.Log.i("VoiceAgentFGS", "onStartCommand: action=" + action + " runScheduled=" + runScheduled);
         runningInstance = this;
+        startCount++;
+        String defaultText = !pendingStatusText.isEmpty()
+                ? pendingStatusText
+                : (PhoneAgentPlugin.waitingForWake()
+                        ? "唤醒待命中 · 外放时点「语音」尝试暂停播放" : "正在准备麦克风");
         Notification notif = runScheduled
                 ? buildNotif("口袋妖怪 · 正在执行定时任务", "到点自动执行中，完成后自动退出", false)
-                : buildNotif("口袋妖怪 · 语音控机", PhoneAgentPlugin.waitingForWake()
-                        ? "唤醒待命中 · 外放时点「语音」尝试暂停播放" : "正在准备麦克风", false);
+                : buildNotif("口袋妖怪 · 语音控机", defaultText, false);
         try {
             boolean hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                     == PackageManager.PERMISSION_GRANTED;
@@ -158,19 +190,27 @@ public class VoiceAgentForegroundService extends Service {
                 if (keepMic) {
                     try {
                         startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                        activeFgsType = "microphone";
+                        lastFgsError = "";
                     } catch (SecurityException se) {
+                        lastFgsError = "sched_mic_denied:" + se.getMessage();
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                            activeFgsType = "specialUse";
                         } else {
                             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                            activeFgsType = "dataSync";
                         }
                     }
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                    activeFgsType = "specialUse";
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                    activeFgsType = "dataSync";
                 } else {
                     startForeground(NOTIF_ID, notif);
+                    activeFgsType = "legacy";
                 }
                 running = true;
                 final String schedGoal = intent == null ? "" : intent.getStringExtra(EXTRA_SCHEDULED_GOAL);
@@ -198,26 +238,40 @@ public class VoiceAgentForegroundService extends Service {
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
                 try {
                     startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                    activeFgsType = "microphone";
+                    lastFgsError = "";
                 } catch (SecurityException se) {
-                    // Android 14/15 background start restriction: fall back to SPECIAL_USE instead of crashing
+                    // Android 14/15/17 background start restriction: fall back to SPECIAL_USE instead of crashing,
+                    // AND log so diagnostics show microphone FGS was downgraded!
+                    lastFgsError = "mic_fgs_downgraded:" + (se.getMessage() == null ? se.getClass().getSimpleName() : se.getMessage());
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                         startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                        activeFgsType = "specialUse";
                     } else {
                         startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                        activeFgsType = "dataSync";
                     }
+                    logFgsFailure(this, "唤醒麦克风前台服务被系统降级",
+                            "系统拒绝后台 MICROPHONE 前台服务，已降级为 " + activeFgsType + "（锁屏/后台可能收不到麦，建议回 App 开启唤醒）");
                 }
                 running = true;
             } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(NOTIF_ID, notif);
+                activeFgsType = "legacy";
+                lastFgsError = "";
                 running = true;
             } else {
                 startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                activeFgsType = "stopped";
+                lastFgsError = "no_mic_for_fgs";
                 running = false;
                 stopSelf();
                 return START_NOT_STICKY;
             }
         } catch (Throwable t) {
-            android.util.Log.e("VoiceAgentFGS", "startForeground FAILED: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+            lastFgsError = t.getClass().getSimpleName() + ": " + (t.getMessage() == null ? "" : t.getMessage());
+            android.util.Log.e("VoiceAgentFGS", "startForeground FAILED: " + lastFgsError);
+            logFgsFailure(this, "唤醒前台服务启动失败", lastFgsError);
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
@@ -225,6 +279,7 @@ public class VoiceAgentForegroundService extends Service {
                     startForeground(NOTIF_ID, notif);
                 }
             } catch (Throwable ignored) {}
+            activeFgsType = "stopped";
             running = false;
             stopSelf();
         }
@@ -258,6 +313,7 @@ public class VoiceAgentForegroundService extends Service {
     public void onDestroy() {
         stopScheduledPolling();
         running = false;
+        activeFgsType = "stopped";
         if (runningInstance == this) runningInstance = null;
         super.onDestroy();
     }

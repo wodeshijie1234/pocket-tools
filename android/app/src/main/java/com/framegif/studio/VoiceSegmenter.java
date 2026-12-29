@@ -23,6 +23,8 @@ final class VoiceSegmenter {
     private long silenceMs, speechMs, zeroMs, onsetGapMs, onsetSpanMs;
     private double floor = INITIAL_FLOOR, peak, max, sum, rms;
     private boolean lastBroadband;
+    private int totalFrames, nonZeroFrames;
+    private String lastRejectReason = "";
 
     VoiceSegmenter(boolean bargeIn) { this(bargeIn, false); }
     VoiceSegmenter(boolean bargeIn, boolean activeCommand) {
@@ -34,6 +36,9 @@ final class VoiceSegmenter {
     }
     boolean speaking() { return speaking; }
     double level() { return rms; }
+    double floorLevel() { return floor; }
+    float nonZeroRatio() { return totalFrames <= 0 ? 0f : (float) nonZeroFrames / (float) totalFrames; }
+    String lastRejectReason() { return lastRejectReason; }
     long duration() { return pcm.size() * 500L / SAMPLE_RATE; }
 
     // Show low microphone levels even before the speech detector opens.
@@ -92,6 +97,8 @@ final class VoiceSegmenter {
         double mean = (double)total/n;
         double lastLevel = rms;
         rms = Math.sqrt(Math.max(0, squares/n - mean*mean));
+        totalFrames++;
+        if (rms > 1) nonZeroFrames++;
         zeroMs = rms <= 1 ? zeroMs + ms : 0;
         boolean becameReady = !ready && rms > 1;
         if (becameReady) ready = hasSignal = true;
@@ -109,8 +116,8 @@ final class VoiceSegmenter {
         // At mic startup the room itself can be louder than the default floor.
         // Learn steady broadband noise from consecutive similar frames, without
         // waiting for a silent calibration period or sacrificing an opening vowel.
-        // 主动收音模式下中文清擦音/亮元音 ZCR 常在 0.10~0.26，仅把 >=0.30 的纯高频嘶嘶底噪判为 steadyNoise，待命唤醒维持 0.10 严防环境风扇底噪误触发
-        boolean broadband = zcr >= (activeCommand ? .30 : .10);
+        // 中文唤醒词含大量清擦音/送气音（如「小袋」「贾维斯」），ZCR 常在 0.12~0.24，待命阈值提升至 0.22 避免吞掉唤醒词，同时仍拦住 0.30+ 嘶嘶风扇底噪
+        boolean broadband = zcr >= (activeCommand ? .30 : .22);
         boolean steadyNoise = broadband && lastBroadband && lastLevel > 0
                 && Math.abs(rms - lastLevel) <= .22 * lastLevel;
         lastBroadband = broadband;
@@ -133,8 +140,9 @@ final class VoiceSegmenter {
         if (!speaking) {
             preRoll.addLast(raw);
             if (preRoll.size() > 8) preRoll.removeFirst();
-            // 前 2 帧（128ms）校准环境底噪，避免嘈杂环境下刚开麦就立刻把底噪当语音锁死
-            if ((activeCommand || !bargeIn) && warmupFrames < 2) {
+            // 主动收音前 2 帧校准底噪；待命唤醒仅前 1 帧(64ms)校准，兼顾防误触发与唤醒灵敏度
+            int needWarmup = activeCommand ? 2 : (bargeIn ? 0 : 1);
+            if (warmupFrames < needWarmup) {
                 warmupFrames++;
                 if (rms > floor) floor = Math.min(rms, 600);
                 return becameReady ? Event.READY : Event.NONE;
@@ -202,15 +210,31 @@ final class VoiceSegmenter {
     }
 
     byte[] finish(boolean manualEnd, boolean media) {
+        lastRejectReason = "";
         boolean reachedStandbyCap = !activeCommand && !bargeIn && duration() >= maxUtteranceMs;
         if (blocked || media || overrun || !speaking || pcm.size()<4096 || voiced==0
-                || (!reachedStandbyCap && !VoiceCapturePolicy.complete(duration(),silenceMs,manualEnd,endPauseMs))) return null;
+                || (!reachedStandbyCap && !VoiceCapturePolicy.complete(duration(),silenceMs,manualEnd,endPauseMs))) {
+            if (speaking && !blocked && !media) {
+                lastRejectReason = String.format(java.util.Locale.ROOT,
+                        "short/incomplete(pcm=%d,voiced=%d,dur=%dms,pause=%dms)", pcm.size(), voiced, duration(), silenceMs);
+            }
+            return null;
+        }
         if (activeCommand) {
             // 主动指令收音已进入 speaking，避免低增益麦克风在句末被严格的 peakRatio/averageRatio 静默丢弃
-            if (!manualEnd && (speechMs < 96 || max < Math.max(20, floor * 1.30))) return null;
+            if (!manualEnd && (speechMs < 96 || max < Math.max(20, floor * 1.30))) {
+                lastRejectReason = String.format(java.util.Locale.ROOT,
+                        "active_low(speech=%dms,max=%.0f,floor=%.0f)", speechMs, max, floor);
+                return null;
+            }
             return pcm.toByteArray();
         }
-        if (!gate.accepts(speechMs,floor,max,sum/voiced)) return null;
+        double avg = sum / voiced;
+        if (!gate.accepts(speechMs,floor,max,avg)) {
+            lastRejectReason = String.format(java.util.Locale.ROOT,
+                    "gate_%s(speech=%dms,floor=%.0f,max=%.0f,avg=%.0f)", gate.name(), speechMs, floor, max, avg);
+            return null;
+        }
         return pcm.toByteArray();
     }
 }

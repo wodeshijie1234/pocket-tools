@@ -186,7 +186,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const requestId=uid('goal');
     const execMode = resolveExecMode(agentMode);
     let cancelled=false;
-    const stop=()=>PhoneAgent.stopNativeSession({requestId}).catch(()=>{});
+    const stop=()=>PhoneAgent.stopNativeSession({requestId, restoreWake: true}).catch(()=>{});
     if (abortHook) abortHook.abort=()=>{cancelled=true;stop();};
     if (!hasPhoneAgent()) {
       return { ok: false, summary: '手机操作需要在本 App 内使用（真机 + 无障碍权限）。', process: [] };
@@ -1357,10 +1357,14 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const streamingPlaceholder = runningTool
       ? `正在调用「${(CHAT_TOOL_META[runningTool.name]?.label || runningTool.name)}」…`
       : (m.reasoning ? '正在思考…' : '正在等待首字响应…');
+    const aiFootBtns = ai && !m.streaming ? [
+      m.content ? `<button type="button" class="chat-msg-act" data-copy-msg="${esc(m.id)}" aria-label="复制回复">${icon(Copy)}复制</button>` : '',
+      canRetry ? `<button type="button" class="chat-msg-act" data-retry-msg="${esc(m.id)}" aria-label="重试">${icon(RotateCcw)}重试</button>` : ''
+    ].filter(Boolean).join('') : '';
+    const userFoot = !ai ? `<div class="chat-user-foot">${sentTime(m.ts)}${m.content ? `<button type="button" class="chat-msg-act" data-copy-msg="${esc(m.id)}" aria-label="复制消息">${icon(Copy)}复制</button>` : ''}</div>` : '';
     return `<article class="chat-bubble ${ai?'is-ai':'is-user'} ${m.error?'is-err':''}" data-msg-id="${esc(m.id)}">
       <header class="chat-role">${ai?icon(Sparkles):''}<span>${ai?esc(m.model || '助手'):'你'}</span>
         ${ai&&!m.streaming&&m.content&&m.ok!==false&&!m.stopped&&!m.error?'<small>已完成</small>':''}
-        ${ai&&!m.streaming&&m.content?`<button type="button" data-copy-msg="${esc(m.id)}" aria-label="复制回复">${icon(Copy)}复制</button>`:''}
       </header>
       ${ai?`<details class="chat-reasoning" ${m.reasoning?'':'hidden'}><summary>推理内容</summary><pre>${esc(m.reasoning)}</pre></details>`:''}
       ${ai?`<div class="chat-tool-slot">${renderProcessDrawer(m)}${renderToolCards(m.toolCards)}</div>`:''}
@@ -1368,8 +1372,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content, { streaming: !!m.streaming }) : esc(m.streaming?streamingPlaceholder:'')) : renderUserText(m.content || '')}</div>
       ${ai ? renderSavedFileCards(m) : ''}
       ${failure?`<div class="chat-failure">${esc(failure)}</div>`:''}
-      ${ai?`<footer class="chat-telemetry">${esc(metrics(m))}</footer>`:sentTime(m.ts)}
-      ${ai && canRetry && !m.streaming && (m.error || m.stopped) ? `<button type="button" data-retry-msg="${esc(m.id)}">${icon(RotateCcw)}重新生成</button>` : ''}
+      ${ai?`<footer class="chat-telemetry">${esc(metrics(m))}</footer>`:userFoot}
+      ${aiFootBtns ? `<div class="chat-ai-foot">${aiFootBtns}</div>` : ''}
     </article>`;
   }
 
@@ -1623,15 +1627,41 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         return sendPhoneGoal(st, t, d, composedText);
       }
     }
+    const position=retryId ? t.messages.findIndex(m=>m.id===retryId) : t.messages.length;
+    const original=t.messages[position];
+    if (retryId && (position<=(t.contextStart||0) || original?.role!=='assistant' ||
+        original.streaming || t.messages[position-1]?.role!=='user')) return;
+    // 重试手机助手 / 语音助手直连控机任务：原地替换该条回复并重新下发原生控机
+    if (retryId && smartOn && hasPhoneAgent()) {
+      const prevUser = t.messages[position - 1];
+      const goalText = String(prevUser?.content || '').trim();
+      const phoneRoute = chatExecMode()==='fg' ? withExecMode(goalText) : goalText;
+      if (goalText && !(prevUser?.files?.length)
+          && (original.model === '手机助手' || original.model === '语音助手' || !hasChatApi || isDirectPhoneCommand(phoneRoute))) {
+        const replyMsg = {id:retryId,role:'assistant',model:'手机助手',content:'📱 手机助手执行中…',streaming:true,ts:Date.now()};
+        const run = beginTurn(st, t, replyMsg, true);
+        run.task = {};
+        run.delivering = isFileDeliveryRequest(goalText);
+        t.messages[position] = replyMsg;
+        t.updated = Date.now();
+        save();
+        if (visible(st, t)) {
+          const root = getRoot();
+          const list = root?.querySelector('#relay-chat-scroll');
+          const old = list?.querySelector('[data-msg-id="'+CSS.escape(retryId)+'"]');
+          if (old) old.outerHTML = bubble(replyMsg);
+          controls(root, st, t);
+        }
+        try { await executePhoneGoal(st, goalText, replyMsg, run); }
+        finally { endTurn(st, t, run); }
+        return;
+      }
+    }
     if (!hasChatApi) return showToast('请配置接口并选择模型',true);
     // 把当前站点接口/模型同步给原生层：定时任务到点后原生执行要用它调模型
     if (hasPhoneAgent()) {
       PhoneAgent.savePlannerConfig({url: buildRelayEndpoint(st.baseUrl,'/chat/completions'), key: st.apiKey, model: st.activeModel, vision: visionLikely(st.activeModel)}).catch(()=>{});
     }
-    const position=retryId ? t.messages.findIndex(m=>m.id===retryId) : t.messages.length;
-    const original=t.messages[position];
-    if (retryId && (position<=(t.contextStart||0) || original?.role!=='assistant' ||
-        !(original.error || original.stopped) || t.messages[position-1]?.role!=='user')) return;
     const model=st.activeModel, apiKey=st.apiKey, effort=selectedEffort(st);
     // Some reasoning models reject custom temperatures. Keep the normal chat
     // payload unchanged unless the user explicitly requests an effort level.
@@ -2367,7 +2397,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       if (!btn) return;
       const m=t.messages.find(item=>item.id===btn.dataset.copyMsg);
       if (!m?.content) return;
-      try {await navigator.clipboard.writeText(m.content);showToast('已复制回复内容');}
+      try {await navigator.clipboard.writeText(m.content);showToast(m.role==='user'?'已复制消息内容':'已复制回复内容');}
       catch {showToast('复制失败，请检查剪贴板权限',true);}
     };
     async function add(items) {

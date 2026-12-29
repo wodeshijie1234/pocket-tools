@@ -75,9 +75,92 @@ public class PhoneAgentPlugin extends Plugin {
     // Static bridges for the status-bar chip: notification action buttons and the
     // pill's hide button reach the runner without going through the WebView bridge.
     private static volatile NativePhoneAgentRunner sRunner = null;
+    private static volatile String sWakeAudioSource = "none";
+    private static volatile boolean sWakeCaptureAlive = false;
+    private static volatile boolean sWakeMediaBlocked = false;
+    private static volatile String sWakeMediaBlockReason = "";
+    private static volatile double sWakeLastRms = 0;
+    private static volatile double sWakeLastFloor = 0;
+    private static volatile float sWakeNonZeroRatio = 0f;
+    private static volatile long sWakeLastSignalMs = 0L;
+    private static volatile int sWakeSilentCount = 0;
+    private static volatile int sWakeRejectCount = 0;
+    private static volatile int sWakeHitCount = 0;
+    private static volatile long sWakeLastHitAt = 0L;
+    private static volatile String sWakeLastEvent = "";
+    private static volatile long sLastWakeSilentLogMs = 0L;
+    private static volatile long sLastWakeRejectLogMs = 0L;
+    private static volatile long sLastWakeMediaLogMs = 0L;
+    private static volatile long sLastWakeReadyLogMs = 0L;
     private volatile String activeGoalId = "";
     private final java.util.concurrent.ConcurrentHashMap<String, JSObject> completedGoalResults =
             new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static void recordWakeHit() {
+        sWakeHitCount++;
+        sWakeLastHitAt = System.currentTimeMillis();
+        sWakeLastEvent = "唤醒词命中";
+    }
+
+    private static String audioSourceName(int source) {
+        if (source == MediaRecorder.AudioSource.VOICE_RECOGNITION) return "VOICE_RECOGNITION";
+        if (source == MediaRecorder.AudioSource.MIC) return "MIC";
+        return "SRC_" + source;
+    }
+
+    public static String formatWakeDiagnosticsSummary(Context ctx) {
+        if (ctx == null) return "";
+        try {
+            android.content.SharedPreferences sp = ctx.getSharedPreferences("pocket_voice_prefs", Context.MODE_PRIVATE);
+            boolean enabled = sp.getBoolean("wake_word_enabled", false);
+            String phrase = sp.getString("wake_word_phrase", "小袋小袋");
+            int level = sp.getInt("anti_interference_level", 1);
+            if (!enabled && sWakeHitCount == 0 && sWakeSilentCount == 0 && sWakeRejectCount == 0 && sWakeLastEvent.isEmpty()) {
+                return "";
+            }
+            boolean micGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED;
+            boolean notiEnabled = true;
+            try { notiEnabled = androidx.core.app.NotificationManagerCompat.from(ctx).areNotificationsEnabled(); } catch (Throwable ignored) {}
+            boolean batteryIgnored = true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                try {
+                    android.os.PowerManager pm = (android.os.PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+                    batteryIgnored = pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+                } catch (Throwable ignored) { batteryIgnored = false; }
+            }
+            NativePhoneAgentRunner r = sRunner;
+            boolean standby = r != null && r.isWaitingForWakeWord();
+            StringBuilder sb = new StringBuilder();
+            sb.append("- 唤醒开关：").append(enabled ? "已开启" : "已关闭")
+              .append(" · 唤醒词：").append(phrase)
+              .append(" · 灵敏度档位：").append(level == 0 ? "灵敏" : (level == 2 ? "强抗干扰" : "均衡")).append("\n");
+            sb.append("- 待命与前台服务：standby=").append(standby)
+              .append(" · FGS=").append(VoiceAgentForegroundService.isRunning() ? "运行中" : "未运行")
+              .append(" (type=").append(VoiceAgentForegroundService.getActiveFgsType())
+              .append(", starts=").append(VoiceAgentForegroundService.getStartCount()).append(")");
+            String fgsErr = VoiceAgentForegroundService.getLastFgsError();
+            if (fgsErr != null && !fgsErr.isEmpty()) sb.append(" · FGS异常=").append(fgsErr);
+            sb.append("\n");
+            sb.append("- 权限与保活：mic=").append(micGranted)
+              .append(" · 通知=").append(notiEnabled)
+              .append(" · 忽略电池优化=").append(batteryIgnored).append("\n");
+            sb.append("- 音频采集：alive=").append(sWakeCaptureAlive)
+              .append(" · 通道=").append(sWakeAudioSource)
+              .append(" · 非零帧=").append(String.format(Locale.ROOT, "%.0f%%", sWakeNonZeroRatio * 100f))
+              .append(" · RMS=").append(String.format(Locale.ROOT, "%.1f", sWakeLastRms))
+              .append(" · 底噪=").append(String.format(Locale.ROOT, "%.1f", sWakeLastFloor))
+              .append(" · 外放隔离=").append(sWakeMediaBlocked ? ("拦截(" + sWakeMediaBlockReason + ")") : "未拦截").append("\n");
+            sb.append("- 累计统计：命中=").append(sWakeHitCount)
+              .append(" · 无声异常=").append(sWakeSilentCount)
+              .append(" · 门限过滤=").append(sWakeRejectCount);
+            if (!sWakeLastEvent.isEmpty()) sb.append(" · 最近状态=").append(sWakeLastEvent);
+            sb.append("\n");
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
 
     public static void dispatchNotificationConfirm(boolean allowed) {
         NativePhoneAgentRunner r = sRunner;
@@ -374,7 +457,14 @@ public class PhoneAgentPlugin extends Plugin {
     @Override
     protected void handleOnResume() {
         super.handleOnResume();
-        // Returning to foreground guarantees Android grants mic access: auto-revive ONLY for active voice sessions (never chat standby!)
+        // Returning to foreground guarantees Android grants mic access & MICROPHONE FGS:
+        // if FGS was downgraded to specialUse while in background, re-promote it cleanly on resume!
+        if (nativeRunner != null && nativeRunner.isWaitingForWakeWord() && hasMicPermission()
+                && !"microphone".equals(VoiceAgentForegroundService.getActiveFgsType())
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            VoiceAgentForegroundService.start(getContext());
+        }
+        // Auto-revive ONLY for active voice sessions (never chat standby!)
         if (nativeRunner != null && nativeRunner.shouldListenOnResume() && !speechActiveNow && hasMicPermission()) {
             long now = System.currentTimeMillis();
             if (now - lastResumeReviveMs < 800L) return;
@@ -1246,7 +1336,25 @@ public class PhoneAgentPlugin extends Plugin {
                 opened = openAudioRecord(source, sampleRate, bufBytes);
             }
             final int usedSource = source;
-            if (opened == null) return "麦克风初始化失败，请检查是否被其他应用占用";
+            if (opened == null) {
+                if (standby) {
+                    sWakeCaptureAlive = false;
+                    sWakeAudioSource = "init_failed";
+                    sWakeSilentCount++;
+                    sWakeLastEvent = "麦克风初始化失败（被占用或受限）";
+                    long nowMs = System.currentTimeMillis();
+                    if (nowMs - sLastWakeSilentLogMs >= 45_000L) {
+                        sLastWakeSilentLogMs = nowMs;
+                        TaskDiagnosticLogStore.record(getContext().getApplicationContext(), "wake",
+                                "待命麦克风初始化失败", false, "AudioRecord 无法打开，可能被其他应用占用或系统限制",
+                                nowMs, 0L, "", java.util.Arrays.asList(
+                                        "尝试通道=" + audioSourceName(source),
+                                        "FGS=" + VoiceAgentForegroundService.getActiveFgsType(),
+                                        "自动重试中"));
+                    }
+                }
+                return "麦克风初始化失败，请检查是否被其他应用占用";
+            }
             final AudioRecord recorder = opened;
             final int mySeq = captureSeq.incrementAndGet();
             activeAudioRecord.set(recorder);
@@ -1254,6 +1362,11 @@ public class PhoneAgentPlugin extends Plugin {
             discardAudio.set(false);
             speechActiveNow = false;
             lastAudioSignalMs = System.currentTimeMillis();
+            if (standby) {
+                sWakeCaptureAlive = true;
+                sWakeAudioSource = audioSourceName(usedSource);
+                sWakeLastEvent = "已启动待命采集(" + sWakeAudioSource + ")";
+            }
 
             audioThread = new Thread(() -> {
                 final short[] frame = new short[1024];
@@ -1267,6 +1380,7 @@ public class PhoneAgentPlugin extends Plugin {
                 final NoiseSuppressor ns = extraFiltering ? attachNs(recorder) : null;
                 final AutomaticGainControl agc = extraFiltering ? disableAgc(recorder) : null;
                 long lastLevelMs = 0L;
+                long mediaBlockedSinceMs = 0L;
                 byte[] accepted = null;
                 boolean missingInput = false;
                 int filled = 0;
@@ -1294,6 +1408,29 @@ public class PhoneAgentPlugin extends Plugin {
                         VoiceSegmenter.Event event = audio.accept(frame, frame.length, effectiveGateLevel, blocked);
                         if (captureSeq.get() != mySeq) return;
                         speechActiveNow = audio.speaking();
+                        if (standby) {
+                            sWakeLastRms = audio.level();
+                            sWakeLastFloor = audio.floorLevel();
+                            sWakeNonZeroRatio = audio.nonZeroRatio();
+                            sWakeMediaBlocked = blocked;
+                            sWakeMediaBlockReason = blocked ? playback.lastBlockReason() : "";
+                            if (blocked) {
+                                if (mediaBlockedSinceMs == 0L) mediaBlockedSinceMs = System.currentTimeMillis();
+                                else if (System.currentTimeMillis() - mediaBlockedSinceMs >= 3000L
+                                        && System.currentTimeMillis() - sLastWakeMediaLogMs >= 60_000L) {
+                                    sLastWakeMediaLogMs = System.currentTimeMillis();
+                                    sWakeLastEvent = "外放隔离暂停(" + sWakeMediaBlockReason + ")";
+                                    TaskDiagnosticLogStore.record(getContext().getApplicationContext(), "wake",
+                                            "待命被外放隔离暂停", false,
+                                            "检测到扬声器外放(" + sWakeMediaBlockReason + ")，待命唤醒已自动暂停防误触发",
+                                            sLastWakeMediaLogMs, 0L, "", java.util.Arrays.asList(
+                                                    "触发源=" + sWakeMediaBlockReason,
+                                                    "通道=" + sWakeAudioSource));
+                                }
+                            } else {
+                                mediaBlockedSinceMs = 0L;
+                            }
+                        }
                         if (event == VoiceSegmenter.Event.END || event == VoiceSegmenter.Event.REJECT) break;
                         if (event == VoiceSegmenter.Event.MIC_SILENT) {
                             missingInput = true;
@@ -1303,6 +1440,22 @@ public class PhoneAgentPlugin extends Plugin {
                         if (event == VoiceSegmenter.Event.READY) {
                             route.signal(usedSource);
                             captureState(nativeCapture, captureId, "ready");
+                            if (standby) {
+                                sWakeLastSignalMs = System.currentTimeMillis();
+                                sWakeLastEvent = "采集正常(" + sWakeAudioSource + ")";
+                                if (sWakeLastSignalMs - sLastWakeReadyLogMs >= 120_000L) {
+                                    sLastWakeReadyLogMs = sWakeLastSignalMs;
+                                    TaskDiagnosticLogStore.record(getContext().getApplicationContext(), "wake",
+                                            "语音唤醒待命就绪", true,
+                                            "通道 " + sWakeAudioSource + " · FGS=" + VoiceAgentForegroundService.getActiveFgsType()
+                                                    + " · 唤醒词「" + nativeRunner.getWakeWordPhrase() + "」",
+                                            sWakeLastSignalMs, 0L, "", java.util.Arrays.asList(
+                                                    "输入通道=" + sWakeAudioSource + " (16kHz)",
+                                                    "前台服务=" + VoiceAgentForegroundService.getActiveFgsType(),
+                                                    "灵敏度档位=" + (effectiveGateLevel == 0 ? "灵敏" : (effectiveGateLevel == 2 ? "强抗干扰" : "均衡")),
+                                                    String.format(Locale.ROOT, "初始RMS=%.1f 底噪=%.1f", audio.level(), audio.floorLevel())));
+                                }
+                            }
                         }
                         if (event == VoiceSegmenter.Event.TOO_LONG) captureState(nativeCapture, captureId, "too_long");
                         if (event == VoiceSegmenter.Event.START) {
@@ -1314,7 +1467,10 @@ public class PhoneAgentPlugin extends Plugin {
                             captureState(nativeCapture, captureId, "speaking");
                         }
                         long now = System.currentTimeMillis();
-                        if (blocked || audio.level() > 1.0) lastAudioSignalMs = now;
+                        if (blocked || audio.level() > 1.0) {
+                            lastAudioSignalMs = now;
+                            if (standby && !blocked) sWakeLastSignalMs = now;
+                        }
                         if (blocked) continue;
                         if (now - lastLevelMs >= 55L && (!nativeCapture || !nativeRunner.isWaitingForWakeWord())) {
                             lastLevelMs = now;
@@ -1338,6 +1494,7 @@ public class PhoneAgentPlugin extends Plugin {
                     if (captureSeq.get() == mySeq) {
                         recordingAudio.set(false);
                         speechActiveNow = false;
+                        if (standby) sWakeCaptureAlive = false;
                         activeAudioRecord.compareAndSet(recorder, null);
                     }
                     if (aec != null) { try { aec.release(); } catch (Throwable ignored) {} }
@@ -1352,6 +1509,37 @@ public class PhoneAgentPlugin extends Plugin {
                 if (missingInput) {
                     route.failed(usedSource);
                     captureState(nativeCapture, captureId, "no_signal");
+                    if (standby) {
+                        sWakeSilentCount++;
+                        String nextSrc = audioSourceName(route.preferred());
+                        sWakeLastEvent = "麦克风无声(" + sWakeAudioSource + "→" + nextSrc + ")";
+                        long nowMs = System.currentTimeMillis();
+                        if (nowMs - sLastWakeSilentLogMs >= 45_000L) {
+                            sLastWakeSilentLogMs = nowMs;
+                            TaskDiagnosticLogStore.record(getContext().getApplicationContext(), "wake",
+                                    "待命麦克风无信号（自动切换通道重试）", false,
+                                    "通道 " + sWakeAudioSource + " 持续全零，已切换至 " + nextSrc + " 自动恢复",
+                                    nowMs, 0L, "", java.util.Arrays.asList(
+                                            "失败通道=" + sWakeAudioSource,
+                                            "切换目标=" + nextSrc,
+                                            "FGS类型=" + VoiceAgentForegroundService.getActiveFgsType(),
+                                            String.format(Locale.ROOT, "非零帧占比=%.0f%% RMS=%.1f", audio.nonZeroRatio() * 100f, audio.level())));
+                        }
+                    }
+                } else if (standby && accepted == null && !audio.lastRejectReason().isEmpty()) {
+                    sWakeRejectCount++;
+                    sWakeLastEvent = "语音未过门限:" + audio.lastRejectReason();
+                    long nowMs = System.currentTimeMillis();
+                    if (nowMs - sLastWakeRejectLogMs >= 15_000L) {
+                        sLastWakeRejectLogMs = nowMs;
+                        TaskDiagnosticLogStore.record(getContext().getApplicationContext(), "wake",
+                                "待命语音未通过灵敏度门限", false,
+                                "检测到说话但被门限过滤：" + audio.lastRejectReason() + "（可在设置切换「灵敏」档位）",
+                                nowMs, elapsedMs, "", java.util.Arrays.asList(
+                                        "过滤详情=" + audio.lastRejectReason(),
+                                        "通道=" + sWakeAudioSource,
+                                        String.format(Locale.ROOT, "非零帧占比=%.0f%%", audio.nonZeroRatio() * 100f)));
+                    }
                 }
                 byte[] wav = null;
                 try { wav = VoicePcm.toWav(accepted); } catch (Throwable ignored) {}
@@ -1926,6 +2114,55 @@ public class PhoneAgentPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("ok", !id.isEmpty());
             ret.put("id", id);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void getWakeDiagnostics(PluginCall call) {
+        IO.execute(() -> {
+            Context ctx = getContext().getApplicationContext();
+            JSObject ret = new JSObject();
+            boolean enabled = false;
+            String phrase = "小袋小袋";
+            try {
+                android.content.SharedPreferences sp = ctx.getSharedPreferences("pocket_voice_prefs", Context.MODE_PRIVATE);
+                enabled = sp.getBoolean("wake_word_enabled", false);
+                phrase = sp.getString("wake_word_phrase", "小袋小袋");
+            } catch (Throwable ignored) {}
+            boolean notiEnabled = true;
+            try { notiEnabled = androidx.core.app.NotificationManagerCompat.from(ctx).areNotificationsEnabled(); } catch (Throwable ignored) {}
+            boolean batteryIgnored = true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                try {
+                    android.os.PowerManager pm = (android.os.PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+                    batteryIgnored = pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+                } catch (Throwable ignored) { batteryIgnored = false; }
+            }
+            ret.put("enabled", enabled);
+            ret.put("phrase", phrase == null || phrase.trim().isEmpty() ? "小袋小袋" : phrase.trim());
+            ret.put("sensitivity", antiInterferenceLevel);
+            ret.put("standbyActive", nativeRunner != null && nativeRunner.isWaitingForWakeWord());
+            ret.put("micGranted", hasMicPermission());
+            ret.put("notiEnabled", notiEnabled);
+            ret.put("batteryIgnored", batteryIgnored);
+            ret.put("fgsRunning", VoiceAgentForegroundService.isRunning());
+            ret.put("fgsType", VoiceAgentForegroundService.getActiveFgsType());
+            ret.put("fgsStartCount", VoiceAgentForegroundService.getStartCount());
+            ret.put("fgsLastError", VoiceAgentForegroundService.getLastFgsError());
+            ret.put("captureAlive", sWakeCaptureAlive);
+            ret.put("audioSource", sWakeAudioSource);
+            ret.put("mediaBlocked", sWakeMediaBlocked);
+            ret.put("mediaBlockReason", sWakeMediaBlockReason);
+            ret.put("lastRms", Math.round(sWakeLastRms * 10.0) / 10.0);
+            ret.put("lastFloor", Math.round(sWakeLastFloor * 10.0) / 10.0);
+            ret.put("nonZeroRatio", Math.round(sWakeNonZeroRatio * 100));
+            ret.put("lastSignalMs", sWakeLastSignalMs);
+            ret.put("silentCount", sWakeSilentCount);
+            ret.put("rejectCount", sWakeRejectCount);
+            ret.put("hitCount", sWakeHitCount);
+            ret.put("lastHitAt", sWakeLastHitAt);
+            ret.put("lastEvent", sWakeLastEvent);
             call.resolve(ret);
         });
     }
