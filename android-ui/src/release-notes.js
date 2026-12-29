@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.9.8';
+export const APP_VERSION = '5.9.9';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.9.9',
+    date: '2026-12-29',
+    title: '统一完结回应用与悬浮球自动收起 + 持续刷视频循环模式 + 短信防重复死循环',
+    items: ['统一语音与对话控机收尾逻辑：完结汇报类自动回应用展示并隐藏悬浮球，留在目标 App/保持前台类不强行拉回且完结自动收起，语音反问自动开麦续听；新增零消耗原生持续定时滑动循环（如每 10 秒自动下滑刷视频）；移除 48 步操作上限并加入两步往返死循环与防重复点开相同短信拦截。']
+  },
   {
     version: '5.9.8',
     date: '2026-12-29',

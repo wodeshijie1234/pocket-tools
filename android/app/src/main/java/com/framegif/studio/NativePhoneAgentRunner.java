@@ -274,15 +274,35 @@ public class NativePhoneAgentRunner {
         try { l.onVoiceTurn(goal == null ? "" : goal, summary == null ? "" : summary, ok, snap, android.os.SystemClock.elapsedRealtime() - turnStartMs); } catch (Throwable ignored) {}
     }
 
+    private volatile String activeRequestGoal = "";
+
+    /** 是否为持续定时滑动/自动刷视频类长运转任务（如「打开抖音每10秒往下滑一个视频」）。 */
+    private static boolean isContinuousScrollTask(String raw) {
+        if (raw == null) return false;
+        String g = raw.replaceAll("\\s+", "");
+        return g.matches(".*(?:每(?:隔)?[0-9零〇一二两三四五六七八九十]+\\s*(?:秒|分钟).{0,8}(?:滑|翻|刷|下|上)|一直(?:帮我)?(?:刷|往下滑|翻页)|自动(?:刷视频|刷抖音|往下滑|翻页)).*");
+    }
+
+    /** 任务完成后是否应留在目标 App（不把用户强行拉回本 App）：
+     *  适用于明确要求「保持前台 / 留在目标 App」、持续刷视频/看剧/听歌、或纯「打开某 App」操作。 */
+    private static boolean shouldStayInTargetApp(String raw) {
+        if (raw == null) return false;
+        String g = raw.trim().replaceAll("[。！!？?，,]+$", "");
+        if (g.isEmpty()) return false;
+        if (isContinuousScrollTask(g)) return true;
+        if (g.matches(".*(?:保持前台|停留在|留在|别返回|不要返回|不用返回|不回应用|不要切回|不用切回).*")) return true;
+        if (g.matches(".*(?:刷视频|刷抖音|刷快手|刷小红书|看视频|看电影|听歌|播音乐|播放音乐).*")
+                && !g.matches(".*(?:汇总|总结|整理|告诉我|发给我|汇报|查一下|看看有哪些).*")) return true;
+        if (g.matches("^(?:帮我|请)?(?:打开|启动|进入)\\s*[^\\s，,。]{1,12}$")
+                && !g.matches(".*(?:汇总|总结|查|看|发|记|搜|买|定|设).*")) return true;
+        return false;
+    }
+
     /** 查消息/短信/汇总/长结果任务完成后，自动返回本应用对话页直接展示完整结果。 */
     private boolean shouldReturnToAppForSummary(String goal, String summary, String curPkg) {
         String myPkg = appCtx.getPackageName();
         if (myPkg.equals(curPkg)) return false;
-        String g = goal == null ? "" : goal.trim();
-        String s = summary == null ? "" : summary.trim();
-        if (s.length() >= 28) return true;
-        return g.matches(".*(汇总|总结|整理|发给我|告诉我|汇报|列出|有哪些|看看|看一下|查一下|查看|统计|分析|读一下|念一下).*")
-                && !g.matches(".*(发消息给|给.{1,10}发|点赞|收藏|关注|下单|付款).*");
+        return !shouldStayInTargetApp(goal);
     }
 
     private void bringAppToForegroundForChat() {
@@ -430,14 +450,35 @@ public class NativePhoneAgentRunner {
             String s = summary == null || summary.trim().isEmpty() ? "已完成" : summary.trim();
             String doneText = isQuestion ? s : (ok ? "✓ " : "⚠ ") + s;
             String state = isQuestion ? "ask" : "done";
-            restorePreTaskForeground();
+            boolean stayInTarget = !isQuestion && shouldStayInTargetApp(activeRequestGoal);
+            if (isQuestion) {
+                // 对话打字发起的反问：直接回本 App 对话页让你打字回复，不擅自偷开麦，也收起顶部浮窗免遮挡
+                bringAppToForegroundForChat();
+                notifyStatus(doneText, state);
+                closeAndRestoreWake("chat_question");
+                return;
+            }
+            if (!stayInTarget) {
+                // 普通完结任务：统一切回本 App 对话页展示完整回答，同时立即收起悬浮胶囊与彩球
+                bringAppToForegroundForChat();
+                notifyStatus(doneText, state);
+                closeAndRestoreWake("task_done");
+                return;
+            }
+            // 留在目标 App / 保持前台 / 持续运转类：不拉回本 App，短暂提示后自动收起悬浮球
+            final int doneGen = runGen.get();
             if (!quietMode) {
-                String hint = isQuestion
-                        ? "点「语音」说出回答 · 「返回」可打字"
-                        : "点「返回」回对话查看详情 · 点「收起」缩为彩球";
-                showOverlay(doneText, hint, state);
+                showOverlay(doneText, ok ? "已完成 · 即将自动收起" : "已停止 · 即将自动收起", state);
             }
             notifyStatus(doneText, state);
+            worker.execute(() -> {
+                sleepQuiet(ok ? 1800L : 2600L);
+                synchronized (NativePhoneAgentRunner.this) {
+                    if (doneGen == runGen.get() && sessionActive.get() && !runningTask.get() && !transcribing.get()) {
+                        closeAndRestoreWake(ok ? "task_done" : "task_failed");
+                    }
+                }
+            });
             return;
         }
     }
@@ -856,6 +897,7 @@ public class NativePhoneAgentRunner {
         if (goal.isEmpty()) {
             return;
         }
+        activeRequestGoal = request != null && !request.trim().isEmpty() ? request.trim() : goal;
         if (!sessionActive.get()) {
             sessionActive.set(true);
             PhoneAgentAccessibilityService.setSessionActive(true);
@@ -1013,6 +1055,11 @@ public class NativePhoneAgentRunner {
             return;
         }
 
+        // 原生零 Token 持续定时滑动模式（如「打开抖音每10秒往下滑一个视频」）：顶部胶囊可随时点「停止」叫停
+        if (!scheduleOnly && handleContinuousSwipeTask(svc, request, myGen)) {
+            return;
+        }
+
         List<String> history = new ArrayList<>();
         String lastThought = goal;
         boolean userConfirmedSensitive = false;
@@ -1058,6 +1105,8 @@ public class NativePhoneAgentRunner {
         }
 
         Set<String> submitted = new HashSet<>();
+        java.util.Map<String, Integer> visitedTaps = new java.util.HashMap<>();
+        java.util.List<String> recentActionSigs = new ArrayList<>();
         boolean fileAllowed = AgentRules.wantsFile(request);
         GeneratedDocument generated = null;
         boolean fileOpened = false;
@@ -1065,7 +1114,7 @@ public class NativePhoneAgentRunner {
         String scheduleReceipt = "";
         boolean messageSubmitted = false;
         String pendingDraft = "", draftPackage = "";
-        for (int turn = 1; turn <= 48 && myGen == runGen.get() && sessionActive.get(); turn++) {
+        for (int turn = 1; myGen == runGen.get() && sessionActive.get(); turn++) {
             if (history.size() > 120) {
                 history.subList(0, history.size() - 80).clear();
             }
@@ -1213,7 +1262,7 @@ public class NativePhoneAgentRunner {
                     break;
                 }
 
-                // Loop detection (only on first step of batch; include top-nodes signature so multi-page scrolls/backs succeed!)
+                // Loop detection: catch both 1-step (A->A) and 2-step ping-pong (A->B->A->B, e.g. repeatedly opening & backing out of the same SMS)!
                 if (bIdx == 0) {
                     boolean isNavRepeatable = "scroll_down".equals(action) || "scroll_up".equals(action)
                             || "swipe_left".equals(action) || "swipe_right".equals(action)
@@ -1230,6 +1279,43 @@ public class NativePhoneAgentRunner {
                     } else {
                         lastActionSig = sig;
                         repeatCount = 0;
+                    }
+                    // 2-step/multi-step ping-pong & redundant re-tap guard (e.g. tap same SMS -> [scroll] -> back -> tap same SMS)
+                    if ("tap".equals(action) && !hitLabel.isEmpty()
+                            && !hitLabel.matches("(?i)(返回|上一页|确定|确认|发送|搜索|跳过|关闭|允许|同意|继续|下一步|完成|取消|删除|更多|菜单|首页|消息|短信|微信|点赞|收藏|关注|播放|暂停|切换|刷新|编辑|保存|分享|转发|复制|全部|展开|收起|back|ok|send|search)")) {
+                        String visitKey = curPkg + "|" + hitLabel;
+                        int prevVisits = visitedTaps.getOrDefault(visitKey, 0);
+                        boolean backedRecently = false;
+                        for (int k = Math.max(0, recentActionSigs.size() - 4); k < recentActionSigs.size(); k++) {
+                            if (recentActionSigs.get(k).contains("|back|")) { backedRecently = true; break; }
+                        }
+                        if (prevVisits >= 1 && backedRecently) {
+                            trace("🛡 已拦截重复点开相同条目：「" + hitLabel + "」");
+                            history.add("#" + turn + " 已拦截重复点击：你刚刚已经点开并查看过「" + hitLabel + "」，严禁再点开同一条！请改看其他未查看的条目，若已看完直接输出 finish(summary写清已看到的所有内容)！");
+                            repeatCount++;
+                            if (repeatCount >= 3) {
+                                failTask(goal, "已避免重复查看相同内容，已停止操作");
+                                return;
+                            }
+                            break;
+                        }
+                        visitedTaps.put(visitKey, prevVisits + 1);
+                    }
+                    if (!"finish".equals(action) && !"reply".equals(action)) {
+                        int n = recentActionSigs.size();
+                        if (n >= 3 && sig.equals(recentActionSigs.get(n - 2))
+                                && recentActionSigs.get(n - 1).equals(recentActionSigs.get(n - 3))) {
+                            trace("🛡 检测到往返死循环，强制提示收尾");
+                            history.add("#" + turn + " 警告：你正在反复重复相同的两步操作（打开→返回→再打开同一项）！严禁继续重复，请立刻换未看项或直接输出 finish 汇总结果！");
+                            repeatCount++;
+                            if (repeatCount >= 3) {
+                                failTask(goal, "检测到重复循环操作，已自动停止");
+                                return;
+                            }
+                            break;
+                        }
+                        recentActionSigs.add(sig);
+                        if (recentActionSigs.size() > 8) recentActionSigs.remove(0);
                     }
                 }
 
@@ -1417,7 +1503,7 @@ public class NativePhoneAgentRunner {
                         recentScrolls = Math.max(0, recentScrolls - 1);
                     }
                 }
-                if (totalScrolls >= 8 && recentScrolls >= 4) {
+                if (!isContinuousScrollTask(request) && totalScrolls >= 8 && recentScrolls >= 4) {
                     String stopSum = "已在当前页面浏览多屏内容，已自动停止继续滑动，避免反复翻页。你可以直接告诉我需要查看或点开哪一项。";
                     trace("🛡 检测到过度滑动(" + totalScrolls + "次)，自动收手");
                     failTask(goal, stopSum);
@@ -1611,8 +1697,76 @@ public class NativePhoneAgentRunner {
                 }
             }
         }
+    }
 
-        if (myGen == runGen.get() && sessionActive.get()) failTask(goal, "已达到操作步数上限，任务尚未完成。");
+    private static int parseSimpleCnNum(String raw) {
+        if (raw == null || raw.isEmpty()) return 0;
+        String s = raw.trim().replace('两', '二').replace('〇', '零');
+        if (s.matches("\\d+")) {
+            try { return Integer.parseInt(s); } catch (NumberFormatException ignored) { return 0; }
+        }
+        String digits = "零一二三四五六七八九";
+        int ten = s.indexOf('十');
+        if (ten >= 0) {
+            int hi = ten == 0 ? 1 : digits.indexOf(s.charAt(0));
+            int lo = (ten + 1 < s.length()) ? digits.indexOf(s.charAt(ten + 1)) : 0;
+            return Math.max(0, hi) * 10 + Math.max(0, lo);
+        }
+        int n = 0;
+        for (int i = 0; i < s.length(); i++) {
+            int d = digits.indexOf(s.charAt(i));
+            if (d >= 0) n = n * 10 + d;
+        }
+        return n;
+    }
+
+    /** 零 Token 原生持续定时滑动循环（如「打开抖音每10秒往下滑一个视频」），顶部胶囊可随时点「停止」结束，绝不把用户拉回本 App。 */
+    private boolean handleContinuousSwipeTask(PhoneAgentAccessibilityService svc, String rawRequest, int myGen) {
+        if (!isContinuousScrollTask(rawRequest)) return false;
+        String clean = rawRequest.replaceAll("\\s+", "");
+        int intervalSec = 10;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("每(?:隔)?([0-9零〇一二两三四五六七八九十]+)(秒|分钟)")
+                .matcher(clean);
+        if (m.find()) {
+            int val = parseSimpleCnNum(m.group(1));
+            if (val > 0) intervalSec = "分钟".equals(m.group(2)) ? val * 60 : val;
+        }
+        intervalSec = Math.max(2, Math.min(300, intervalSec));
+        boolean swipeUp = clean.matches(".*(?:往上滑|向上滑|上滑|上一条|上一个).*");
+        String preApp = extractCompoundPreLaunch(svc, clean);
+        if (!preApp.isEmpty()) {
+            showOverlay("正在打开「" + preApp + "」…", "随后每 " + intervalSec + " 秒自动" + (swipeUp ? "上滑" : "下滑"), "running");
+            notifyStatus("正在打开「" + preApp + "」…", "running");
+            String prevPkg = svc.getCurrentPackageName();
+            svc.launchAppByName(preApp);
+            if (myGen != runGen.get() || !sessionActive.get()) return true;
+            svc.waitForUiSettle(prevPkg, 300, 1600);
+        }
+        JSONObject screen = svc.captureScreenState(false);
+        int sw = screen.optInt("screenWidth", 1080);
+        int sh = screen.optInt("screenHeight", 2400);
+        int count = 0;
+        java.util.function.BooleanSupplier active = actionActive();
+        trace("🔁 启动持续滑动：每 " + intervalSec + " 秒" + (swipeUp ? "上滑" : "下滑"));
+        while (myGen == runGen.get() && sessionActive.get()) {
+            String title = "持续运转中 · 每 " + intervalSec + " 秒" + (swipeUp ? "上滑" : "下滑")
+                    + (count > 0 ? "（已滑 " + count + " 次）" : "");
+            showOverlay(title, "点「停止」随时结束 · 点「收起」缩为彩球", "running");
+            notifyStatus(title, "running");
+            long remainMs = intervalSec * 1000L;
+            while (remainMs > 0 && myGen == runGen.get() && sessionActive.get()) {
+                long step = Math.min(250L, remainMs);
+                sleepQuiet(step);
+                remainMs -= step;
+            }
+            if (myGen != runGen.get() || !sessionActive.get()) return true;
+            boolean ok = swipeUp
+                    ? svc.swipe(sw * 0.5f, sh * 0.28f, sw * 0.5f, sh * 0.72f, 180L, active)
+                    : svc.swipe(sw * 0.5f, sh * 0.75f, sw * 0.5f, sh * 0.25f, 180L, active);
+            if (ok) count++;
+        }
+        return true;
     }
 
     private boolean handleInstantShortcut(
@@ -2256,7 +2410,7 @@ public class NativePhoneAgentRunner {
                 + "8.搜索结果不足可以换关键词，最多搜索3次；不得猜测用户所在城市。使用用户指定的城市或应用明确显示的当前位置，缺少必要信息就用 reply 询问。没有可靠数据时说明未查到，不编造结果。\n"
                 + "9.【授权与登录】系统权限弹窗输出 wait_user，由用户自行决定。用户首次使用某App的引导页/广告弹窗，点「跳过/以后再说/×」关闭；锁屏/密码/账号登录/验证码页面输出 wait_user 等待用户操作，完成后自动继续，严禁乱点密码键盘！\n"
                 + "10.【浏览与找商品克制铁律】用户说「帮我找一台/找一个/找成色新的XX」时，搜出列表后最多浏览1~2屏、挑出最符合条件的1个目标点进详情页，确认信息后立刻输出 finish(summary写清名称/价格/成色亮点)！严禁在列表里反复上下滑动超过3次，严禁不停点开十几个商品不收工！\n"
-                + "11.【查消息/短信精准筛选与对话汇总】用户问「今天有哪些短信/消息/通知」时，必须严格核对时间标签：只统计今天（刚刚/X分钟前/今天/上午XX:XX/下午XX:XX）的条目，明确标「昨天/前天/X月X日」的绝不算作今天；草稿需标注为草稿或不计入收到的短信；直接在 finish 的 summary 中用清晰分条格式（支持换行与加粗）把结果写全，系统会自动返回应用展示在对话里！\n";
+                + "11.【查消息/短信精准筛选与防重复铁律】用户问「今天有哪些短信/消息/通知」时，必须严格核对时间标签：只统计今天（刚刚/X分钟前/今天/上午XX:XX/下午XX:XX）的条目，明确标「昨天/前天/X月X日」的绝不算作今天；草稿需标注为草稿或不计入收到的短信；如果列表页已经能看清发件人、时间与完整摘要，直接汇总并立刻 finish，无需逐条点开！若确需点开看全文，每条会话最多点开 1 次，看过返回后严禁再次点开同一条！看完立刻在 finish 的 summary 中分条写全结果，系统会自动返回应用展示在对话里！\n";
 
         StringBuilder userSb = new StringBuilder();
         String nowTimeStr = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(new java.util.Date());
