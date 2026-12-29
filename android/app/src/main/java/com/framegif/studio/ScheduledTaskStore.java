@@ -207,8 +207,31 @@ public final class ScheduledTaskStore {
         return cal.getTimeInMillis();
     }
 
+    private static void writeRunFields(JSONObject t, boolean success, String summary, long durationMs, List<String> logs) {
+        try {
+            t.put("lastRunAt", System.currentTimeMillis());
+            t.put("lastDurationMs", Math.max(0L, durationMs));
+            t.put("lastOk", success);
+            t.put("lastFailed", !success);
+            if (summary != null && !summary.trim().isEmpty()) {
+                t.put("lastSummary", summary.trim());
+            }
+            if (logs != null && !logs.isEmpty()) {
+                JSONArray arr = new JSONArray();
+                int start = Math.max(0, logs.size() - 15);
+                for (int i = start; i < logs.size(); i++) arr.put(logs.get(i));
+                t.put("lastLogs", arr);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     /** 触发完成后的统一收尾：daily 自动顺延到下一个未来同一时刻并重新注册，once 标记 done。 */
     public static synchronized void completeOrReschedule(Context ctx, String id, boolean success) {
+        completeOrReschedule(ctx, id, success, "", 0L, null);
+    }
+
+    public static synchronized void completeOrReschedule(
+            Context ctx, String id, boolean success, String summary, long durationMs, List<String> logs) {
         List<JSONObject> all = loadAll(ctx);
         JSONObject rearmTarget = null;
         boolean changed = false;
@@ -216,12 +239,12 @@ public final class ScheduledTaskStore {
             if (!id.equals(t.optString("id"))) continue;
             if (!"executing".equals(t.optString("status"))) return;
             t.remove("owner");
+            writeRunFields(t, success, summary, durationMs, logs);
             try {
                 if ("daily".equals(t.optString("repeat"))) {
                     long next = nextDailyFutureMillis(t.optLong("triggerAt", System.currentTimeMillis()));
                     t.put("triggerAt", next);
                     t.put("status", "pending");
-                    t.put("lastFailed", !success);
                     rearmTarget = t;
                 } else {
                     t.put("status", success ? "done" : "failed");
@@ -233,6 +256,20 @@ public final class ScheduledTaskStore {
             saveAll(ctx, all);
             if (rearmTarget != null && !arm(ctx, rearmTarget)) setStatus(ctx, id, "failed");
         }
+    }
+
+    /** 仅记录试跑结果与日志，不改动原有的定时状态与下次触发时间。 */
+    public static synchronized void recordRunResult(
+            Context ctx, String id, boolean success, String summary, long durationMs, List<String> logs) {
+        List<JSONObject> all = loadAll(ctx);
+        boolean changed = false;
+        for (JSONObject t : all) {
+            if (!id.equals(t.optString("id"))) continue;
+            writeRunFields(t, success, summary, durationMs, logs);
+            changed = true;
+            break;
+        }
+        if (changed) saveAll(ctx, all);
     }
 
     public static synchronized boolean cancel(Context ctx, String id) {

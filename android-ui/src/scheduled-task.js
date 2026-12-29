@@ -226,6 +226,12 @@ export function createScheduledTaskController({ showToast }) {
         </div>
       </section>`;
       }
+      const logs = Array.isArray(t.lastLogs) ? t.lastLogs.filter(Boolean) : [];
+      const hasRunInfo = Boolean(t.lastSummary || t.lastRunAt || logs.length || t.status === 'failed' || t.lastFailed);
+      const isFail = t.status === 'failed' || t.lastFailed || t.lastOk === false;
+      const durTxt = Number(t.lastDurationMs) > 0 ? ` · 耗时 ${(Number(t.lastDurationMs)/1000).toFixed(1)}s` : '';
+      const runAtTxt = Number(t.lastRunAt) > 0 ? ` · ${fmtTime(t.lastRunAt)}` : '';
+      const summaryTxt = t.lastSummary || (isFail ? '上次执行失败（旧版未记录详情，点下方「试跑」可查看完整日志）' : '执行成功');
       return `
       <section class="tool-card sched-row ${t.status==='paused'?'is-paused':''}" data-id="${esc(t.id)}">
         <header class="sched-row-head">
@@ -234,10 +240,15 @@ export function createScheduledTaskController({ showToast }) {
           ${t.repeat==='daily'?'<span class="sched-tag daily">每天</span>':''}
           ${t.status==='paused'?'<span class="sched-tag paused">已暂停</span>':''}
           ${t.status==='done'?'<span class="sched-tag done">已执行</span>':''}
-          ${t.status==='failed'?'<span class="sched-tag">执行失败</span>':t.lastFailed?'<span class="sched-tag">上次失败</span>':''}
+          ${t.status==='failed'?'<span class="sched-tag failed">执行失败</span>':t.lastFailed?'<span class="sched-tag failed">上次失败</span>':''}
           ${t.status==='executing'?'<span class="sched-tag">执行中</span>':''}
         </header>
         <p class="sched-goal">${esc(t.goal)}</p>
+        ${hasRunInfo ? `
+        <div class="sched-run-log ${isFail?'is-err':'is-ok'}">
+          <div class="sched-run-summary">${isFail?'⚠':'✓'} ${esc(summaryTxt)}${esc(runAtTxt)}${esc(durTxt)}</div>
+          ${logs.length ? `<details class="sched-log-details"><summary>查看执行日志（${logs.length} 条）</summary><pre>${esc(logs.join('\n'))}</pre></details>` : ''}
+        </div>` : ''}
         <div class="sched-row-actions">
           <button type="button" class="sched-run" data-run-now="${esc(t.id)}" ${t.status==='executing'?'disabled':''}>试跑</button>
           ${t.status==='paused'

@@ -32,6 +32,7 @@ public class VoiceAgentForegroundService extends Service {
     public static final String ACTION_RUN_SCHEDULED = "pocket_agent_run_scheduled";
     public static final String EXTRA_SCHEDULED_GOAL = "scheduled_goal";
     public static final String EXTRA_SCHEDULED_TASK_ID = "scheduled_task_id";
+    public static final String EXTRA_SCHEDULED_TEST_ID = "scheduled_test_id";
     public static final String ACTION_CONFIRM_ALLOW = "pocket_agent_confirm_allow";
     public static final String ACTION_CONFIRM_DENY = "pocket_agent_confirm_deny";
     public static final String ACTION_SHOW_OVERLAY = "pocket_agent_show_overlay";
@@ -174,9 +175,12 @@ public class VoiceAgentForegroundService extends Service {
                 running = true;
                 final String schedGoal = intent == null ? "" : intent.getStringExtra(EXTRA_SCHEDULED_GOAL);
                 final String schedId = intent == null ? "" : intent.getStringExtra(EXTRA_SCHEDULED_TASK_ID);
+                final String testId = intent == null ? "" : intent.getStringExtra(EXTRA_SCHEDULED_TEST_ID);
                 new Thread(() -> {
                     try {
-                        if (schedId != null && !schedId.trim().isEmpty()) {
+                        if (testId != null && !testId.trim().isEmpty()) {
+                            ScheduledTaskExecutor.runTestNow(VoiceAgentForegroundService.this.getApplicationContext(), testId);
+                        } else if (schedId != null && !schedId.trim().isEmpty()) {
                             ScheduledTaskExecutor.runById(VoiceAgentForegroundService.this.getApplicationContext(), schedId);
                         } else if (schedGoal != null && !schedGoal.trim().isEmpty()) {
                             ScheduledTaskExecutor.run(VoiceAgentForegroundService.this, schedGoal);

@@ -134,18 +134,18 @@ public class ScheduledTaskPlugin extends Plugin {
             try {
                 Intent svcIntent = new Intent(app, VoiceAgentForegroundService.class)
                         .setAction(VoiceAgentForegroundService.ACTION_RUN_SCHEDULED)
-                        .putExtra(VoiceAgentForegroundService.EXTRA_SCHEDULED_GOAL, task.optString("goal", ""));
+                        .putExtra(VoiceAgentForegroundService.EXTRA_SCHEDULED_TEST_ID, id);
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) app.startForegroundService(svcIntent);
                 else app.startService(svcIntent);
             } catch (Throwable t) {
                 new Thread(() -> {
-                    try { ScheduledTaskExecutor.run(app, task.optString("goal", "")); }
+                    try { ScheduledTaskExecutor.runTestNow(app, id); }
                     catch (Throwable ignored) {}
                 }, "sched-test-run").start();
             }
         } else {
             new Thread(() -> {
-                try { ScheduledTaskStore.postNotify(app, task); }
+                try { ScheduledTaskExecutor.runTestNow(app, id); }
                 catch (Throwable ignored) {}
             }, "sched-test-notify").start();
         }

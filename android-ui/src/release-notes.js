@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.9.7';
+export const APP_VERSION = '5.9.8';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.9.8',
+    date: '2026-12-29',
+    title: '定时任务新增执行结果记录与可展开失败日志',
+    items: ['定时任务自动触发与手动「试跑」现均会持久化记录执行时间、耗时、成功/失败原因摘要与逐步执行日志，任务卡片直接展示失败原因并支持一键展开查看完整日志。']
+  },
   {
     version: '5.9.7',
     date: '2026-12-29',
