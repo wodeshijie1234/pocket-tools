@@ -41,6 +41,12 @@ public final class TaskDiagnosticLogStore {
     public static String upsertGroup(Context ctx, String groupId, String source, String goal, boolean ok,
                                      String summary, long startedAt, long durationMs,
                                      String pkg, List<String> steps, boolean replaceSteps) {
+        return upsertGroup(ctx, groupId, source, goal, ok, summary, startedAt, durationMs, pkg, steps, replaceSteps, false);
+    }
+
+    public static String upsertGroup(Context ctx, String groupId, String source, String goal, boolean ok,
+                                     String summary, long startedAt, long durationMs,
+                                     String pkg, List<String> steps, boolean replaceSteps, boolean preserveStatus) {
         if (ctx == null) return "";
         final String gKey = groupId == null ? "" : groupId.trim();
         synchronized (LOCK) {
@@ -69,16 +75,20 @@ public final class TaskDiagnosticLogStore {
                 item.put("source", source == null || source.isEmpty() ? "voice" : source);
                 String nextGoal = goal == null ? "" : goal.trim();
                 String prevGoal = existing == null ? "" : existing.optString("goal", "");
-                if (!nextGoal.isEmpty() && (prevGoal.isEmpty() || !nextGoal.startsWith("语音唤醒待命"))) {
-                    item.put("goal", nextGoal);
-                } else if (prevGoal.isEmpty()) {
-                    item.put("goal", nextGoal);
+                if (!preserveStatus || prevGoal.isEmpty()) {
+                    if (!nextGoal.isEmpty() && (prevGoal.isEmpty() || !nextGoal.startsWith("语音唤醒待命"))) {
+                        item.put("goal", nextGoal);
+                    } else if (prevGoal.isEmpty()) {
+                        item.put("goal", nextGoal);
+                    }
                 }
-                item.put("ok", ok);
-                if (summary != null && !summary.trim().isEmpty()) {
-                    item.put("summary", summary.trim());
-                } else if (!item.has("summary")) {
-                    item.put("summary", "");
+                if (!preserveStatus || existing == null) {
+                    item.put("ok", ok);
+                    if (summary != null && !summary.trim().isEmpty()) {
+                        item.put("summary", summary.trim());
+                    } else if (!item.has("summary")) {
+                        item.put("summary", "");
+                    }
                 }
                 long reqStart = startedAt > 0 ? startedAt : Math.max(0L, now - Math.max(0L, durationMs));
                 long start = existing != null && existing.optLong("startedAt", 0L) > 0L

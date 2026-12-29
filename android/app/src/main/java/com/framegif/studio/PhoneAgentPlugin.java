@@ -119,6 +119,10 @@ public class PhoneAgentPlugin extends Plugin {
     }
 
     public static void appendVoiceChainEvent(Context ctx, String goal, boolean ok, String summary, String pkg, java.util.List<String> steps) {
+        appendVoiceChainEvent(ctx, goal, ok, summary, pkg, steps, false);
+    }
+
+    public static void appendVoiceChainEvent(Context ctx, String goal, boolean ok, String summary, String pkg, java.util.List<String> steps, boolean preserveStatus) {
         if (ctx == null) return;
         String cid = getOrCreateVoiceChainId();
         String ts = new java.text.SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(new java.util.Date());
@@ -133,7 +137,7 @@ public class PhoneAgentPlugin extends Plugin {
         long start = sVoiceChainStartMs > 0L ? sVoiceChainStartMs : System.currentTimeMillis();
         TaskDiagnosticLogStore.upsertGroup(ctx.getApplicationContext(), cid, "voice",
                 (goal == null || goal.trim().isEmpty()) ? "语音唤醒待命会话" : goal.trim(),
-                ok, summary, start, Math.max(0L, System.currentTimeMillis() - start), pkg, stamped, false);
+                ok, summary, start, Math.max(0L, System.currentTimeMillis() - start), pkg, stamped, false, preserveStatus);
     }
 
     public static void pushWakeTimeline(String stage, String detail) {

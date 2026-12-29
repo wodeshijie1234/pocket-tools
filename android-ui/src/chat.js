@@ -1672,6 +1672,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const user=retryId ? t.messages[position-1] : {id:uid('m'),role:'user',content:composedText || '请分析这些附件。',defaultPrompt:!composedText,
       files:files.map(metadata),ts:Date.now()};
     const reply={id:retryId || uid('m'),role:'assistant',model,effort,content:'',reasoning:'',toolLogs:[],toolCards:[],streaming:true,ts:Date.now()};
+    const turnTraceId = 'chat_' + reply.id;
     const startedAt = performance.now();
     const run=beginTurn(st,t,reply);
     const active=run.active;
@@ -1708,7 +1709,6 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         const inp=getRoot()?.querySelector('#relay-chat-input');
         if (inp) inp.placeholder='发消息，或者添加一份文件…';
       }
-      const turnTraceId = 'chat_' + reply.id;
       window.__activeChatTraceId = turnTraceId;
       if (visible(st,t)) {
         const root=getRoot();

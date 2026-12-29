@@ -1,9 +1,20 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.13';
+export const APP_VERSION = '5.14.14';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.14',
+    date: '2026-12-30',
+    title: '系统级通用输入与提交校验加固 + 修复已唤醒状态误截指令与日志状态误标',
+    items: [
+      '系统级通用输入/提交引擎加固（覆盖原生、Flutter、Compose、WebView 与混合容器）：输入落字核验不再死卡严格相等，综合校验控件文本、搜索框包含与 Android 13+ 实时输入法草稿；自动补全实时 IME 搜索/发送动作键；提交按钮核对改为按文案与 ±24px 空间位置匹配，彻底消除联想词刷新导致按钮 ID 偏移误报失败的问题；',
+      '通用轮播热词搜索栏适配：动态元素核对（sameTarget）支持识别顶部轮播热词搜索栏，避免各大 App 首页搜索提示词每 2 秒自动轮换导致点击被跳过；',
+      '修复已唤醒态误截指令与强抗干扰误吞：唤醒词匹配仅在真正待命态执行，彻底根治已唤醒后说「返回口袋妖怪」等正常指令被截断的问题；强抗干扰档位仅作用于待命抗噪，已唤醒后自然短指令全部放行；',
+      '修复对话链路追踪作用域问题与日志状态误标：修复前端 turnTraceId 在 finally 块中的作用域缺陷，过滤杂音与空听写事件追加进时间线但不再覆盖已成功会话的标题与状态。'
+    ]
+  },
   {
     version: '5.14.13',
     date: '2026-12-30',

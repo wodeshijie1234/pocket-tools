@@ -3359,20 +3359,41 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         return false;
     }
 
+    private boolean inputHasLandedText(AccessibilityNodeInfo input, String pkg, String text, boolean searching) {
+        String fv = fieldValue(input);
+        if (matchesLandedText(text, fv)) return true;
+        if (searching && !fv.isEmpty() && fv.contains(text.trim())) return true;
+        if (Build.VERSION.SDK_INT >= 33) {
+            ImeSnapshot ime = inspectLiveIme(pkg);
+            if (ime != null && (matchesLandedText(text, ime.draft)
+                    || (searching && !ime.draft.isEmpty() && ime.draft.contains(text.trim())))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private boolean submitAndVerify(String text, String pkg, AccessibilityNodeInfo input, int imeAction,
                                     boolean searching, BooleanSupplier active, String peer,
                                     JSONArray initialNodes) throws InterruptedException {
         lastTypeDebug = "inputUnconfirmed";
         if (input == null || !input.isEnabled() || input.isPassword() || !pkg.equals(String.valueOf(input.getPackageName()))) return false;
+        // 自动补全实时 IME 动作键（覆盖所有 Flutter/Compose/WebView/原生搜索框无独立「搜索」按钮的场景）
+        if (imeAction == 0 && Build.VERSION.SDK_INT >= 33) {
+            ImeSnapshot liveIme = inspectLiveIme(pkg);
+            if (liveIme != null && liveIme.imeAction > 0) imeAction = liveIme.imeAction;
+        }
         searching |= imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH;
         boolean sendKey = !searching && imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEND;
         boolean searchKey = searching && (imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
-                || imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+                || imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_GO
+                || imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                || imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
         JSONObject before = null, best = null;
         for (int retry = 0; retry < 6; retry++) {
             Thread.sleep(100);
             if (!active.getAsBoolean() || !input.refresh() || !input.isVisibleToUser()) return false;
-            if (!text.trim().equals(fieldValue(input))) continue;
+            if (!inputHasLandedText(input, pkg, text, searching)) continue;
             before = captureScreenState(false);
             if (!pkg.equals(before.optString("packageName"))) return false;
             Rect box = new Rect();
@@ -3380,8 +3401,15 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
             best = nearbySubmit(before.optJSONArray("nodes"), box.centerY(), searching);
             if (best != null) break;
         }
-        if (before == null || !active.getAsBoolean() || !input.refresh() || !input.isVisibleToUser()
-                || !input.isEnabled() || input.isPassword() || !text.trim().equals(fieldValue(input))) return false;
+        if (before == null) {
+            String fv = fieldValue(input);
+            ImeSnapshot ime = Build.VERSION.SDK_INT >= 33 ? inspectLiveIme(pkg) : null;
+            lastTypeDebug = "inputUnconfirmed(fv=" + (fv.length() > 16 ? fv.substring(0, 16) : fv)
+                    + ",ime=" + (ime == null ? "null" : ime.draft) + ")";
+            return false;
+        }
+        if (!active.getAsBoolean() || !input.refresh() || !input.isVisibleToUser()
+                || !input.isEnabled() || input.isPassword() || !inputHasLandedText(input, pkg, text, searching)) return false;
         long windowMark = lastWindowStateMs;
         JSONObject fresh = captureScreenState(false);
         if (!showsPeer(fresh, peer)) { lastTypeDebug = "recipientChanged"; return false; }
@@ -3391,9 +3419,11 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         input.getBoundsInScreen(currentBox);
         JSONObject button = nearbySubmit(fresh.optJSONArray("nodes"), currentBox.centerY(), searching);
         if ((button == null) != (best == null)) return false;
-        if (best != null && (best.optInt("id") != button.optInt("id")
-                || !best.optString("t").equals(button.optString("t"))
-                || best.optInt("x") != button.optInt("x") || best.optInt("y") != button.optInt("y"))) return false;
+        // 联想下拉词动态刷新会导致按钮 DFS id 偏移 ±1 或坐标微动 1~2px：改按按钮文案 + ±24px 空间位置核对，避免系统级误报！
+        if (best != null && (!best.optString("t").equals(button.optString("t"))
+                || Math.abs(best.optInt("x") - button.optInt("x")) > 24
+                || Math.abs(best.optInt("y") - button.optInt("y")) > 24)) return false;
+        if (button != null) best = button;
         before = fresh;
         // 即时搜索页（如微信 FTSMainUI）：文字刚输入就已经刷新出结果列表，直接确认成功，不再重复触发回车/搜一搜
         if (searching && hasLiveSearchResults(initialNodes, before.optJSONArray("nodes"), text)) {
@@ -3412,6 +3442,8 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
             }
         } else if (sendKey || searchKey) {
             if (Build.VERSION.SDK_INT < 33) return false;
+            final int finalImeAction = imeAction;
+            final boolean isSearchMode = searching;
             CountDownLatch done = new CountDownLatch(1);
             AtomicBoolean requested = new AtomicBoolean();
             Runnable submitKey = () -> {
@@ -3421,10 +3453,10 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     android.view.inputmethod.EditorInfo info = ime.getCurrentInputEditorInfo();
                     InputMethod.AccessibilityInputConnection ic = ime.getCurrentInputConnection();
                     if (ic == null || info == null || !pkg.equals(info.packageName)
-                            || (info.imeOptions & android.view.inputmethod.EditorInfo.IME_MASK_ACTION) != imeAction) return;
+                            || (info.imeOptions & android.view.inputmethod.EditorInfo.IME_MASK_ACTION) != finalImeAction) return;
                     if (!active.getAsBoolean() || windowMark != lastWindowStateMs || !input.refresh() || !input.isFocused()
-                            || !text.trim().equals(fieldValue(input))) return;
-                    ic.performEditorAction(imeAction);
+                            || !inputHasLandedText(input, pkg, text, isSearchMode)) return;
+                    ic.performEditorAction(finalImeAction);
                     requested.set(true);
                 } catch (Throwable ignored) {
                 } finally { done.countDown(); }

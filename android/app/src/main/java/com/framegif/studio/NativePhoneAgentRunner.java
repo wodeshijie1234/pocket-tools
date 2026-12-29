@@ -886,9 +886,9 @@ public class NativePhoneAgentRunner {
         final boolean standby = isWaitingForWakeWord();
         if (wavBytes == null || wavBytes.length < 44 || recMs >= VoiceCapturePolicy.MAX_UTTERANCE_MS) {
             if (!standby && wavBytes == null && recMs >= 450 && recMs < VoiceCapturePolicy.MAX_UTTERANCE_MS) {
-                PhoneAgentPlugin.appendVoiceChainEvent(appCtx, "语音控机聆听", false,
+                PhoneAgentPlugin.appendVoiceChainEvent(appCtx, "语音控机聆听", true,
                         "收音音量偏低未通过门限（录音 " + recMs + "ms），已自动续听", "",
-                        java.util.Arrays.asList("🎤 主动收音未通过门限 · 录音=" + recMs + "ms（请靠近一点再说）"));
+                        java.util.Arrays.asList("🎤 主动收音未通过门限 · 录音=" + recMs + "ms（请靠近一点再说）"), true);
                 showOverlay("声音太轻没听清", "请靠近一点再说", "listening");
                 notifyStatus("声音太轻没听清，请靠近一点再说…", "listening");
             }
@@ -928,15 +928,17 @@ public class NativePhoneAgentRunner {
                         } else {
                             PhoneAgentPlugin.appendVoiceChainEvent(appCtx, "语音控机聆听", true,
                                     "已过滤语气词「" + (text == null ? "" : text.trim()) + "」，继续聆听", "",
-                                    java.util.Arrays.asList("🔇 主动聆听过滤语气词 · 录音=" + recMs + "ms · 模型=" + lastSttTag + " · 耗时=" + sttCostMs + "ms · 原文=「" + (text == null ? "" : text.trim()) + "」"));
+                                    java.util.Arrays.asList("🔇 主动聆听过滤语气词 · 录音=" + recMs + "ms · 模型=" + lastSttTag + " · 耗时=" + sttCostMs + "ms · 原文=「" + (text == null ? "" : text.trim()) + "」"), true);
                             showOverlay("正在聆听…", "已过滤杂音，请说指令", "listening");
                             notifyStatus("正在聆听，请说指令…", "listening");
                         }
                         return;
                     }
-                    if (wakeWordEnabled && wakeStandbyMode) {
+                    // 仅在真正待命态 (!wakeAwake) 才做唤醒词匹配与截断！
+                    // 已唤醒后严禁再跑唤醒词模糊匹配，防止把「返回口袋妖怪」误截成「妖怪。」！
+                    if (wakeWordEnabled && wakeStandbyMode && !wakeAwake) {
                         String rest = matchWakeWord(text);
-                        if (rest == null && !wakeAwake) {
+                        if (rest == null) {
                             String rawClean = text == null ? "" : text.trim();
                             if (!rawClean.isEmpty()) {
                                 PhoneAgentPlugin.pushWakeTimeline("WAKE_MISS", "未命中唤醒词「" + wakeWordPhrase + "」 原文=「" + rawClean + "」");
@@ -947,48 +949,34 @@ public class NativePhoneAgentRunner {
                             }
                             return;
                         }
-                        if (rest != null) {
-                            PhoneAgentPlugin.recordWakeHit();
-                            wakeAwake = true;
-                            setQuietMode(false);
-                            PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
-                            if (svc != null) svc.hapticTick(true);
-                            if (rest.isEmpty()) {
-                                PhoneAgentPlugin.appendVoiceChainEvent(appCtx, "语音唤醒待命会话", true,
-                                        "识别为「" + text + "」，已唤醒等待指令", "",
-                                        java.util.Arrays.asList(
-                                                "🔔 唤醒词命中 · 录音 " + recMs + "ms · 模型=" + lastSttTag + " · 耗时=" + sttCostMs + "ms · 原文=「" + text + "」 → 等待指令"));
-                                showOverlay("我在听，请说指令…", "已唤醒", "listening");
-                                notifyStatus("已唤醒，请说指令…", "listening");
-                                return;
-                            }
-                            PhoneAgentPlugin.appendVoiceChainEvent(appCtx, rest, true,
-                                    "唤醒命中并直达执行「" + rest + "」", "",
+                        PhoneAgentPlugin.recordWakeHit();
+                        wakeAwake = true;
+                        setQuietMode(false);
+                        PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+                        if (svc != null) svc.hapticTick(true);
+                        if (rest.isEmpty()) {
+                            PhoneAgentPlugin.appendVoiceChainEvent(appCtx, "语音唤醒待命会话", true,
+                                    "识别为「" + text + "」，已唤醒等待指令", "",
                                     java.util.Arrays.asList(
-                                            "🔔 唤醒词命中（直达指令）· 录音 " + recMs + "ms · 模型=" + lastSttTag + " · 耗时=" + sttCostMs + "ms · 原文=「" + text + "」 → 「" + rest + "」"));
-                            text = rest;
+                                            "🔔 唤醒词命中 · 录音 " + recMs + "ms · 模型=" + lastSttTag + " · 耗时=" + sttCostMs + "ms · 原文=「" + text + "」 → 等待指令"));
+                            showOverlay("我在听，请说指令…", "已唤醒", "listening");
+                            notifyStatus("已唤醒，请说指令…", "listening");
+                            return;
                         }
+                        PhoneAgentPlugin.appendVoiceChainEvent(appCtx, rest, true,
+                                "唤醒命中并直达执行「" + rest + "」", "",
+                                java.util.Arrays.asList(
+                                        "🔔 唤醒词命中（直达指令）· 录音 " + recMs + "ms · 模型=" + lastSttTag + " · 耗时=" + sttCostMs + "ms · 原文=「" + text + "」 → 「" + rest + "」"));
+                        text = rest;
                     }
-                    // 已唤醒/已点语音球的连续对话态：用户正在直接和助手对话，不再用严苛的关键词白名单拦截自然需求！
-                    // 仅在「强抗干扰」档位(level==2)拦截明显极短无意图的旁人闲聊，且完整写入语音唤醒链路日志方便追溯。
-                    if (!standby && followUpListening && !awaitingReply && antiInterferenceLevel >= 2 && isAmbientChatter(text)) {
-                        trace("🔇 强抗干扰忽略无关话：" + text);
-                        PhoneAgentPlugin.appendVoiceChainEvent(appCtx, "语音控机聆听", false,
-                                "强抗干扰模式忽略「" + text + "」（可在设置改为均衡/灵敏）", "",
-                                java.util.Arrays.asList("🔇 强抗干扰过滤后续语音 · 原文=「" + text + "」 · 录音=" + recMs + "ms · 听写=" + sttCostMs + "ms"));
-                        String cap = lastTurnSummary.isEmpty() ? "持续聆听中…"
-                                : (lastTurnOk ? "✓ " : "⚠ ") + lastTurnSummary;
-                        showOverlay(cap, "已忽略无关话 · 请说指令，点「停止」结束", "listening");
-                        notifyStatus("已忽略无关话，继续聆听…", "listening");
-                        return;
-                    }
-                    // 主动点语音球/已唤醒状态下，只要不是纯单字语气词，所有自然指令/需求（如「帮我看看本月花了多少」「给老婆发个晚安」「点右上角」）全部放行！
+                    // 已唤醒/已点语音球的连续对话态：用户已主动和助手对话，不再拦截任何自然短指令（含「手机」「返回口袋妖怪」等）；
+                    // 强抗干扰档位仅作用于待命抗噪，已唤醒后绝不把用户的正常指令当闲聊吞掉！
                     String cleanCheck = text == null ? "" : text.trim().replaceAll("[，。！？,.!?\\s]+", "");
                     if (cleanCheck.isEmpty()) {
                         if (!standby) {
-                            PhoneAgentPlugin.appendVoiceChainEvent(appCtx, "语音控机聆听", false,
+                            PhoneAgentPlugin.appendVoiceChainEvent(appCtx, "语音控机聆听", true,
                                     "听写结果为空（录音 " + recMs + "ms · 模型=" + lastSttTag + "），请再说一次", "",
-                                    java.util.Arrays.asList("⚠ 听写返回空文本 · 录音=" + recMs + "ms · 模型=" + lastSttTag + " · 耗时=" + sttCostMs + "ms"));
+                                    java.util.Arrays.asList("⚠ 听写返回空文本 · 录音=" + recMs + "ms · 模型=" + lastSttTag + " · 耗时=" + sttCostMs + "ms"), true);
                             showOverlay("正在聆听…", "没听清，请再说一次", "listening");
                             notifyStatus("没听清，请再说一次…", "listening");
                         }
@@ -3532,17 +3520,24 @@ public class NativePhoneAgentRunner {
                 && Math.abs(a.optInt("x") - b.optInt("x")) <= 24 && Math.abs(a.optInt("y") - b.optInt("y")) <= 24) {
             return true;
         }
-        // 页面有动态元素导致 DFS 编号偏移 ±1 时，按坐标+文案在 ±24px 内兜底匹配
+        // 页面有动态元素导致 DFS 编号偏移 ±1，或各大 App 顶部搜索框轮播推荐词热词变化时，按位置与搜索栏角色兜底匹配
         if (after != null) {
             String at = a.optString("t");
             int ax = a.optInt("x"), ay = a.optInt("y"), ae = a.optInt("e"), ac = a.optInt("c");
+            int sh = screen.optInt("screenHeight", 2400);
+            boolean aIsSearchBar = a.optBoolean("searchField", false)
+                    || (ay < sh * 0.25 && at.matches("(?is).*(?:搜索|搜一搜|search|查找).*"));
             for (int i = 0; i < after.length(); i++) {
                 JSONObject cand = after.optJSONObject(i);
                 if (cand == null || cand.optInt("disabled") != 0) continue;
-                if (at.equals(cand.optString("t")) && ae == cand.optInt("e") && ac == cand.optInt("c")
-                        && Math.abs(ax - cand.optInt("x")) <= 24 && Math.abs(ay - cand.optInt("y")) <= 24) {
-                    return true;
-                }
+                boolean posMatch = ae == cand.optInt("e") && ac == cand.optInt("c")
+                        && Math.abs(ax - cand.optInt("x")) <= 24 && Math.abs(ay - cand.optInt("y")) <= 24;
+                if (!posMatch) continue;
+                String ct = cand.optString("t");
+                if (at.equals(ct)) return true;
+                boolean cIsSearchBar = cand.optBoolean("searchField", false)
+                        || (cand.optInt("y") < sh * 0.25 && ct.matches("(?is).*(?:搜索|搜一搜|search|查找).*"));
+                if (aIsSearchBar && cIsSearchBar) return true;
             }
         }
         return false;

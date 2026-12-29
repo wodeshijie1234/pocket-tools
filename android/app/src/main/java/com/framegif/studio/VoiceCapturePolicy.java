@@ -95,7 +95,7 @@ final class VoiceCapturePolicy {
                 .replace("小德", "小袋")
                 .replace("小得", "小袋")
                 .replace("小豆", "小袋")
-                .replace("口袋", "小袋");
+                .replaceAll("口袋(?!妖怪|影院|工具|助手)", "小袋");
         int bestEnd = -1;
         int bestLen = 0;
         for (String p : phrases) {
