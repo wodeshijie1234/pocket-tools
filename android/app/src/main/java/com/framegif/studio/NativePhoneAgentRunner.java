@@ -889,6 +889,10 @@ public class NativePhoneAgentRunner {
                             wakeAwake = true;
                             setQuietMode(false);
                             if (rest.isEmpty()) {
+                                TaskDiagnosticLogStore.record(appCtx, "voice", "语音唤醒词命中", true,
+                                        "识别为「" + text + "」，已唤醒等待指令",
+                                        System.currentTimeMillis() - Math.max(0L, recMs), Math.max(0L, recMs), "",
+                                        java.util.Arrays.asList("待命录音 " + recMs + "ms", "识别原文：" + text, "🔔 唤醒词命中"));
                                 PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
                                 if (svc != null) svc.hapticTick(true);
                                 showOverlay("我在听，请说指令…", "已唤醒", "listening");
@@ -931,15 +935,19 @@ public class NativePhoneAgentRunner {
                     runGoal(text);
                 }
             } catch (Exception error) {
-                if (!staleWorker() && !standby) {
+                if (!staleWorker()) {
                     String errMsg = error.getMessage() == null ? "网络异常" : error.getMessage().trim();
                     if (errMsg.length() > 36) errMsg = errMsg.substring(0, 36) + "…";
-                    trace("语音识别失败(" + errMsg + ")，正在恢复收音");
-                    TaskDiagnosticLogStore.record(appCtx, "stt", "语音识别", false, errMsg,
+                    TaskDiagnosticLogStore.record(appCtx, "stt", standby ? "唤醒词识别" : "语音识别", false, errMsg,
                             System.currentTimeMillis() - Math.max(0L, recMs), Math.max(0L, recMs), "",
                             java.util.Arrays.asList("录音时长 " + recMs + "ms", "识别失败：" + errMsg));
-                    showOverlay("未能识别，请再说一次", errMsg, "listening");
-                    notifyStatus("语音识别失败：" + errMsg, "listening");
+                    if (!standby) {
+                        trace("语音识别失败(" + errMsg + ")，正在恢复收音");
+                        showOverlay("未能识别，请再说一次", errMsg, "listening");
+                        notifyStatus("语音识别失败：" + errMsg, "listening");
+                    } else {
+                        VoiceAgentForegroundService.updateStatus(appCtx, "唤醒识别异常(" + errMsg + ") · 正在重试");
+                    }
                 }
                 sleepQuiet(600);
             } finally {
@@ -1958,10 +1966,11 @@ public class NativePhoneAgentRunner {
         // 只按"当前前台是不是计算器类 App + 这句话是不是算式"判断，不针对任何具体 App 写死。
         if (tryArithmeticShortcut(svc, g, myGen)) return true;
 
-        // 归一化口语前缀与句末标点（如「帮我往上滑一下。」「再往下滑一下！」），防止漏掉快控落入大模型循环狂滑
+        // 归一化口语前缀、速度修饰词与句末标点（如「帮我往上滑一下。」「缓慢的向上滑动。」），防止漏掉快控落入大模型循环狂滑
         String gn = g == null ? "" : g.trim()
                 .replaceAll("[。，！？,.!?\\s]+$", "")
-                .replaceAll("^(?:请|帮我|给我|麻烦|再|继续|把屏幕|屏幕)", "");
+                .replaceAll("^(?:请|帮我|给我|麻烦|再|继续|把屏幕|屏幕)", "")
+                .replaceAll("^(?:缓慢地?|慢慢地?|轻轻地?|快速地?|轻点|快点)(?:的)?", "");
 
         // 支持明确次数滑动（如「往下滑两下」「往上滑3次」）：本地精确执行 N 次后立刻结束，不走大模型
         Matcher nSwipe = Pattern.compile("^(?:往|向)?([上下左右])(?:滑|翻)(?:动)?([1-5一二两三四五])(?:下|次|屏|页)$").matcher(gn);

@@ -343,6 +343,23 @@ public class PhoneAgentPlugin extends Plugin {
         PhoneAgentAccessibilityService.setOnFinishSpeakCallback(() -> {
             finishCurrentSpeech();
         });
+        // 启动时自动恢复「语音唤醒词模式」：避免重启或升级 App 后设置页显示已开启但原生层根本没启动监听！
+        try {
+            android.content.SharedPreferences sp = getContext().getSharedPreferences("pocket_voice_prefs", Context.MODE_PRIVATE);
+            boolean wakeOn = sp.getBoolean("wake_word_enabled", false);
+            String wakePhrase = sp.getString("wake_word_phrase", "小袋小袋");
+            if (wakePhrase == null || wakePhrase.trim().isEmpty()) wakePhrase = "小袋小袋";
+            nativeRunner.setWakeWordConfig(wakeOn, wakePhrase.trim());
+            if (wakeOn && hasMicPermission()) {
+                mainHandler.postDelayed(() -> {
+                    if (nativeRunner != null && nativeRunner.isWakeWordEnabled()
+                            && !nativeRunner.isSessionActive() && !nativeRunner.isRunningTask()
+                            && hasMicPermission()) {
+                        nativeRunner.startWakeStandby();
+                    }
+                }, 600L);
+            }
+        } catch (Throwable ignored) {}
         PhoneAgentAccessibilityService.setOnConfirmCallback(allowed -> {
             if (nativeRunner != null && nativeRunner.isSessionActive()) {
                 nativeRunner.resolveConfirm(allowed);
@@ -1241,9 +1258,9 @@ public class PhoneAgentPlugin extends Plugin {
                 // 主动点语音球/唤醒后收音始终使用灵敏门槛 + 1.25s 句末停顿，确保低增益麦克风也能秒收音不吞话；待命唤醒与插话维持极强防干扰。
                 VoiceSegmenter audio = new VoiceSegmenter(bargeInMode, !filteredMode);
                 final int effectiveGateLevel = filteredMode ? antiInterferenceLevel : 0;
-                // Extra hardware processing can mute an already quiet mic. The playback
-                // guard still runs in all modes, independently of these optional effects.
-                boolean extraFiltering = filteredMode && usedSource == MediaRecorder.AudioSource.VOICE_RECOGNITION;
+                // Extra hardware processing (especially disableAgc) can crush low-gain mics in standby!
+                // Only apply aggressive hardware filtering during barge-in; standby relies on VoicePlaybackGuard + VAD.
+                boolean extraFiltering = bargeInMode && usedSource == MediaRecorder.AudioSource.VOICE_RECOGNITION;
                 final AcousticEchoCanceler aec = extraFiltering ? attachAec(recorder) : null;
                 final NoiseSuppressor ns = extraFiltering ? attachNs(recorder) : null;
                 final AutomaticGainControl agc = extraFiltering ? disableAgc(recorder) : null;

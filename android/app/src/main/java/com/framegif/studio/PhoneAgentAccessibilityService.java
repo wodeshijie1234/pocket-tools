@@ -2500,6 +2500,11 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
             }
             // In WeChat/QQ chat voice-input mode ("按住 说话"), no EditText exists until tapping "切换到键盘"!
             if (target == null && !searching && active.getAsBoolean() && trySwitchChatVoiceToKeyboard(active)) {
+                try { Thread.sleep(360); } catch (InterruptedException ignored) {}
+                target = findEditableAcrossWindows(0, 0, false);
+            }
+            // Some OEMs/WeChat builds hide EditText focus until the bottom chat input bar is explicitly tapped.
+            if (target == null && !searching && tapX <= 0 && tapY <= 0 && active.getAsBoolean() && tryTapBottomChatInput(active)) {
                 try { Thread.sleep(320); } catch (InterruptedException ignored) {}
                 target = findEditableAcrossWindows(0, 0, false);
             }
@@ -2848,12 +2853,59 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
             JSONObject st = captureScreenState(false);
             JSONArray nodes = st.optJSONArray("nodes");
             if (nodes == null) return false;
+            int[] sz = getRealScreenSize();
+            int sw = sz[0], sh = sz[1];
+            int holdToTalkY = -1;
+            int holdToTalkX = -1;
             for (int i = 0; i < nodes.length(); i++) {
                 JSONObject n = nodes.optJSONObject(i);
-                if (n == null || n.optInt("c", 0) != 1) continue;
+                if (n == null) continue;
                 String t = n.optString("t", "").replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
-                if (t.contains("切换到键盘") || t.equals("键盘") || t.contains("文字输入")) {
+                if (t.contains("按住说话")) {
+                    holdToTalkX = n.optInt("x", -1);
+                    holdToTalkY = n.optInt("y", -1);
+                }
+                if (n.optInt("c", 0) != 1) continue;
+                if (t.contains("切换到键盘") || t.contains("切换键盘") || t.equals("键盘")
+                        || t.contains("文字输入") || t.contains("输入文字")) {
                     return tap((float) n.optDouble("x", 0), (float) n.optDouble("y", 0), 50L, active);
+                }
+            }
+            // 微信/QQ 处于「按住 说话」语音输入模式但左侧键盘按钮无文字标签时，点「按住 说话」同一行最左侧的切换按钮
+            if (holdToTalkY > sh * 0.65f) {
+                JSONObject leftBtn = null;
+                for (int i = 0; i < nodes.length(); i++) {
+                    JSONObject n = nodes.optJSONObject(i);
+                    if (n == null || n.optInt("c", 0) != 1) continue;
+                    int x = n.optInt("x", 0), y = n.optInt("y", 0);
+                    if (x > 0 && x < Math.min(holdToTalkX, Math.round(sw * 0.22f))
+                            && Math.abs(y - holdToTalkY) <= dp(40)) {
+                        if (leftBtn == null || x < leftBtn.optInt("x", sw)) leftBtn = n;
+                    }
+                }
+                if (leftBtn != null) {
+                    return tap((float) leftBtn.optDouble("x", 0), (float) leftBtn.optDouble("y", 0), 50L, active);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private boolean tryTapBottomChatInput(BooleanSupplier active) {
+        try {
+            JSONObject st = captureScreenState(false);
+            JSONArray nodes = st.optJSONArray("nodes");
+            if (nodes == null) return false;
+            int[] sz = getRealScreenSize();
+            int sw = sz[0], sh = sz[1];
+            for (int i = 0; i < nodes.length(); i++) {
+                JSONObject n = nodes.optJSONObject(i);
+                if (n == null) continue;
+                int y = n.optInt("y", 0);
+                if (y < sh * 0.72f || y > sh * 0.97f) continue;
+                String t = n.optString("t", "").replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
+                if (n.has("e") || t.contains("发消息") || t.contains("输入消息") || t.contains("说点什么")) {
+                    return tap((float) n.optDouble("x", sw * 0.45f), (float) y, 50L, active);
                 }
             }
         } catch (Throwable ignored) {}

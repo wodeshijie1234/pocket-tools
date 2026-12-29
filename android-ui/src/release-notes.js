@@ -1,9 +1,19 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.4';
+export const APP_VERSION = '5.14.5';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.5',
+    date: '2026-12-29',
+    title: '彻底修复语音唤醒词待命与识别 + 聊天输入框自动切键盘激活 + 口语滑动快控增强',
+    items: [
+      '修复重启或升级应用后语音唤醒词模式未自动恢复监听的问题，保留待命麦克风正常增益并大幅增强同音词与句首口语容错，同时补全唤醒命中与识别异常诊断日志；',
+      '修复聊天应用处于语音输入模式或键盘未展开时发送消息报未找到输入框的问题：自动识别并切换至键盘模式、激活底部输入栏后再输入提交；',
+      '扩展本地 0ms 滑动快控，支持带速度修饰词的自然口语滑动指令单次精准执行。'
+    ]
+  },
   {
     version: '5.14.4',
     date: '2026-12-29',

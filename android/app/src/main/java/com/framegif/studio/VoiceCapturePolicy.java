@@ -63,7 +63,7 @@ final class VoiceCapturePolicy {
         return pcmMs < MAX_UTTERANCE_MS && (manualEnd || pauseMs >= endPauseMs);
     }
 
-    /** Match custom wake phrase(s) (comma/space separated, punctuation & common homophone tolerant). */
+    /** Match custom wake phrase(s) (comma/space separated, punctuation, prefix filler & common homophone tolerant). */
     static String matchWakeWord(String raw, String wakeWordPhrase) {
         if (raw == null || raw.isEmpty() || wakeWordPhrase == null || wakeWordPhrase.isEmpty()) return null;
         String[] phrases = wakeWordPhrase.split("[,，、;；\\s]+");
@@ -78,19 +78,55 @@ final class VoiceCapturePolicy {
         }
         mapIdx[norm.length()] = raw.length();
         String normStr = norm.toString();
-        // Homophone normalization for default wake word "小袋"
+        // Homophone normalization for default wake word "小袋" (SenseVoiceSmall frequent homophones)
         String normHomo = normStr
                 .replace("小代", "小袋")
                 .replace("小带", "小袋")
                 .replace("晓袋", "小袋")
-                .replace("小戴", "小袋");
-        int matched = 0;
+                .replace("小戴", "小袋")
+                .replace("小呆", "小袋")
+                .replace("小待", "小袋")
+                .replace("小贷", "小袋")
+                .replace("小黛", "小袋")
+                .replace("小大", "小袋")
+                .replace("消袋", "小袋")
+                .replace("校袋", "小袋")
+                .replace("晓代", "小袋");
+        int bestEnd = -1;
+        int bestLen = 0;
         for (String p : phrases) {
             String cleanP = p == null ? "" : p.replaceAll("[\\s，,。！!？?：:、·~—\\-]+", "").toLowerCase(java.util.Locale.ROOT);
-            if (cleanP.length() > matched && (normStr.startsWith(cleanP) || normHomo.startsWith(cleanP))) {
-                matched = cleanP.length();
+            if (cleanP.isEmpty()) continue;
+            int idx = findWithinPrefix(normStr, cleanP, 4);
+            if (idx < 0) idx = findWithinPrefix(normHomo, cleanP, 4);
+            if (idx >= 0 && cleanP.length() > bestLen) {
+                bestLen = cleanP.length();
+                bestEnd = idx + cleanP.length();
+            }
+            // 叠词唤醒词（如「小袋小袋」）：若 VAD 截掉首音节只识别到单次「小袋」，且整句就是「小袋」或紧跟其他内容（非「小袋子」）时放行
+            if (bestEnd < 0 && cleanP.length() >= 4 && cleanP.length() % 2 == 0) {
+                String half = cleanP.substring(0, cleanP.length() / 2);
+                if (cleanP.equals(half + half)) {
+                    int hIdx = findWithinPrefix(normHomo, half, 2);
+                    if (hIdx >= 0) {
+                        int hEnd = hIdx + half.length();
+                        boolean isBagWord = hEnd < normHomo.length() && normHomo.charAt(hEnd) == '子';
+                        if (!isBagWord && (hEnd == normHomo.length() || hEnd + 2 <= normHomo.length())) {
+                            bestLen = half.length();
+                            bestEnd = hEnd;
+                        }
+                    }
+                }
             }
         }
-        return matched == 0 ? null : raw.substring(mapIdx[matched]).trim();
+        if (bestEnd < 0) return null;
+        return raw.substring(mapIdx[Math.min(bestEnd, normStr.length())])
+                .replaceFirst("^[\\s，,。！!？?：:、·~—\\-]+", "")
+                .trim();
+    }
+
+    private static int findWithinPrefix(String haystack, String needle, int maxOffset) {
+        int idx = haystack.indexOf(needle);
+        return (idx >= 0 && idx <= maxOffset) ? idx : -1;
     }
 }

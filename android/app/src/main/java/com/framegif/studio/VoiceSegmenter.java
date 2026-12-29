@@ -106,7 +106,7 @@ final class VoiceSegmenter {
         // At mic startup the room itself can be louder than the default floor.
         // Learn steady broadband noise from consecutive similar frames, without
         // waiting for a silent calibration period or sacrificing an opening vowel.
-        // 主动收音模式下中文清擦音/亮元音 ZCR 常在 0.10~0.26，仅把 >=0.30 的纯高频嘶嘶底噪判为 steadyNoise，绝不误杀正常人声！
+        // 主动收音模式下中文清擦音/亮元音 ZCR 常在 0.10~0.26，仅把 >=0.30 的纯高频嘶嘶底噪判为 steadyNoise，待命唤醒维持 0.10 严防环境风扇底噪误触发
         boolean broadband = zcr >= (activeCommand ? .30 : .10);
         boolean steadyNoise = broadband && lastBroadband && lastLevel > 0
                 && Math.abs(rms - lastLevel) <= .22 * lastLevel;
