@@ -281,6 +281,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const useStation = st && st.baseUrl && st.apiKey && st.activeModel;
       const goalPayload = {
         mode:'oneshot', requestId, request, document:documentDraft,
+        traceGroupId: window.__activeChatTraceId || ('chat_' + requestId),
         execMode,
         goal: withExecMode(goal, agentMode),
         plannerUrl: useStation ? buildRelayEndpoint(st.baseUrl,'/chat/completions') : '',
@@ -1707,6 +1708,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         const inp=getRoot()?.querySelector('#relay-chat-input');
         if (inp) inp.placeholder='发消息，或者添加一份文件…';
       }
+      const turnTraceId = 'chat_' + reply.id;
+      window.__activeChatTraceId = turnTraceId;
       if (visible(st,t)) {
         const root=getRoot();
         const list=root.querySelector('#relay-chat-scroll');
@@ -1992,13 +1995,16 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
               if (lg.resultDetail) diagSteps.push(`  ↳ 返回：${lg.resultDetail}`);
             }
             if (Array.isArray(reply.process) && reply.process.length) {
-              for (const pLine of reply.process.slice(-30)) diagSteps.push(`  [过程] ${pLine}`);
+              diagSteps.push(`── 原生控机全链路追踪（共 ${reply.process.length} 步）──`);
+              for (const pLine of reply.process.slice(-180)) diagSteps.push(`  ${pLine}`);
             }
             if (reply.reasoning) diagSteps.push(`思考过程长度：${reply.reasoning.length} 字`);
             if (reply.error) diagSteps.push(`错误详情：${reply.error}`);
             if (reply.stopped) diagSteps.push('状态：用户手动停止');
             if (reply.content) diagSteps.push(`回复正文：${String(reply.content).slice(0, 320)}`);
             PhoneAgent.appendTaskDiagnosticLog({
+              groupId: turnTraceId,
+              replaceSteps: true,
               source: 'chat',
               goal: String(instruction || '').slice(0, 140),
               ok: !reply.error && !reply.stopped && !(reply.toolLogs || []).some(l => l.ok === false),
@@ -2007,6 +2013,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
               steps: diagSteps
             }).catch(() => {});
           }
+          if (window.__activeChatTraceId === turnTraceId) window.__activeChatTraceId = '';
         }
         if (visible(st,t)) controls(getRoot(),st,t);
       }

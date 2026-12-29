@@ -28,37 +28,102 @@ public final class TaskDiagnosticLogStore {
     public static String record(Context ctx, String source, String goal, boolean ok,
                                 String summary, long startedAt, long durationMs,
                                 String pkg, List<String> steps) {
+        return upsertGroup(ctx, "", source, goal, ok, summary, startedAt, durationMs, pkg, steps, true);
+    }
+
+    /**
+     * Upsert a diagnostic log entry grouped by {@code groupId}:
+     * - When {@code groupId} matches an existing record, merges/updates that SAME card in place
+     *   (preventing 1 chat turn or 1 voice-wake session from exploding into multiple fragmented cards!).
+     * - {@code replaceSteps=true} replaces the step list (for final merged chat turn);
+     *   {@code replaceSteps=false} appends new steps chronologically (deduping adjacent duplicates).
+     */
+    public static String upsertGroup(Context ctx, String groupId, String source, String goal, boolean ok,
+                                     String summary, long startedAt, long durationMs,
+                                     String pkg, List<String> steps, boolean replaceSteps) {
         if (ctx == null) return "";
+        final String gKey = groupId == null ? "" : groupId.trim();
         synchronized (LOCK) {
             try {
                 JSONArray arr = loadLocked(ctx);
-                JSONObject item = new JSONObject();
-                String id = "diag_" + System.currentTimeMillis() + "_" + (int) (Math.random() * 900 + 100);
+                long now = System.currentTimeMillis();
+                JSONObject existing = null;
+                int existingIdx = -1;
+                if (!gKey.isEmpty()) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject o = arr.optJSONObject(i);
+                        if (o != null && gKey.equals(o.optString("groupId", ""))) {
+                            existing = o;
+                            existingIdx = i;
+                            break;
+                        }
+                    }
+                }
+
+                JSONObject item = existing != null ? existing : new JSONObject();
+                String id = existing != null && !existing.optString("id", "").isEmpty()
+                        ? existing.optString("id")
+                        : ("diag_" + now + "_" + (int) (Math.random() * 900 + 100));
                 item.put("id", id);
+                if (!gKey.isEmpty()) item.put("groupId", gKey);
                 item.put("source", source == null || source.isEmpty() ? "voice" : source);
-                item.put("goal", goal == null ? "" : goal);
+                String nextGoal = goal == null ? "" : goal.trim();
+                String prevGoal = existing == null ? "" : existing.optString("goal", "");
+                if (!nextGoal.isEmpty() && (prevGoal.isEmpty() || !nextGoal.startsWith("语音唤醒待命"))) {
+                    item.put("goal", nextGoal);
+                } else if (prevGoal.isEmpty()) {
+                    item.put("goal", nextGoal);
+                }
                 item.put("ok", ok);
-                item.put("summary", summary == null ? "" : summary);
-                long start = startedAt > 0 ? startedAt : Math.max(0L, System.currentTimeMillis() - Math.max(0L, durationMs));
+                if (summary != null && !summary.trim().isEmpty()) {
+                    item.put("summary", summary.trim());
+                } else if (!item.has("summary")) {
+                    item.put("summary", "");
+                }
+                long reqStart = startedAt > 0 ? startedAt : Math.max(0L, now - Math.max(0L, durationMs));
+                long start = existing != null && existing.optLong("startedAt", 0L) > 0L
+                        ? Math.min(existing.optLong("startedAt"), reqStart) : reqStart;
                 item.put("startedAt", start);
-                item.put("endedAt", System.currentTimeMillis());
-                item.put("durationMs", Math.max(0L, durationMs));
-                item.put("pkg", pkg == null ? "" : pkg);
+                item.put("endedAt", now);
+                long computedDur = Math.max(Math.max(0L, durationMs), now - start);
+                item.put("durationMs", replaceSteps && durationMs > 0L ? durationMs : computedDur);
+                if (pkg != null && !pkg.isEmpty()) item.put("pkg", pkg);
+                else if (!item.has("pkg")) item.put("pkg", "");
                 item.put("appVersion", BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")");
                 item.put("device", Build.MANUFACTURER + " " + Build.MODEL + " · Android " + Build.VERSION.RELEASE);
+
                 JSONArray stepArr = new JSONArray();
-                if (steps != null) {
-                    int startIdx = Math.max(0, steps.size() - MAX_STEPS_PER_RECORD);
-                    for (int i = startIdx; i < steps.size(); i++) {
-                        String s = steps.get(i);
-                        if (s != null && !s.trim().isEmpty()) stepArr.put(s);
+                if (!replaceSteps && existing != null) {
+                    JSONArray prevSteps = existing.optJSONArray("steps");
+                    if (prevSteps != null) {
+                        for (int i = 0; i < prevSteps.length(); i++) {
+                            String ps = prevSteps.optString(i, "");
+                            if (!ps.isEmpty()) stepArr.put(ps);
+                        }
                     }
+                }
+                if (steps != null) {
+                    String lastStep = stepArr.length() > 0 ? stepArr.optString(stepArr.length() - 1, "") : "";
+                    for (int i = 0; i < steps.size(); i++) {
+                        String s = steps.get(i);
+                        if (s == null || s.trim().isEmpty()) continue;
+                        if (s.equals(lastStep)) continue;
+                        stepArr.put(s);
+                        lastStep = s;
+                    }
+                }
+                if (stepArr.length() > MAX_STEPS_PER_RECORD) {
+                    JSONArray trimmed = new JSONArray();
+                    int cut = stepArr.length() - MAX_STEPS_PER_RECORD;
+                    for (int i = cut; i < stepArr.length(); i++) trimmed.put(stepArr.optString(i));
+                    stepArr = trimmed;
                 }
                 item.put("steps", stepArr);
 
                 JSONArray next = new JSONArray();
                 next.put(item);
                 for (int i = 0; i < arr.length() && next.length() < MAX_RECORDS; i++) {
+                    if (i == existingIdx) continue;
                     JSONObject old = arr.optJSONObject(i);
                     if (old != null) next.put(old);
                 }
@@ -158,11 +223,10 @@ public final class TaskDiagnosticLogStore {
     }
 
     private static String sourceLabel(String src) {
-        if ("chat".equals(src)) return "对话控机";
+        if ("chat".equals(src)) return "对话链路";
         if ("sched".equals(src)) return "定时任务";
-        if ("stt".equals(src)) return "语音识别";
-        if ("wake".equals(src)) return "语音唤醒";
-        return "语音控机";
+        if ("stt".equals(src) || "wake".equals(src) || "voice".equals(src)) return "语音唤醒链路";
+        return "语音唤醒链路";
     }
 
     private static JSONArray loadLocked(Context ctx) {

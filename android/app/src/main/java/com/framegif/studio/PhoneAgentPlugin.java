@@ -93,9 +93,47 @@ public class PhoneAgentPlugin extends Plugin {
     private static volatile long sLastWakeMediaLogMs = 0L;
     private static volatile long sLastWakeReadyLogMs = 0L;
     private static final java.util.ArrayDeque<String> sWakeTimeline = new java.util.ArrayDeque<>(48);
+    // 语音唤醒/控机全链路统一会话 ID：同一次唤醒待命 → 听写 → 控机执行全部聚合进同一张「语音唤醒链路」卡片，绝不裂成 6~8 张碎片卡！
+    private static volatile String sVoiceChainId = "";
+    private static volatile long sVoiceChainStartMs = 0L;
+    private static volatile int sVoiceChainStepCount = 0;
     private volatile String activeGoalId = "";
     private final java.util.concurrent.ConcurrentHashMap<String, JSObject> completedGoalResults =
             new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static synchronized String getOrCreateVoiceChainId() {
+        long now = System.currentTimeMillis();
+        if (sVoiceChainId.isEmpty() || (now - sVoiceChainStartMs) > 900_000L || sVoiceChainStepCount >= 180) {
+            sVoiceChainId = "voice_" + now + "_" + (int) (Math.random() * 900 + 100);
+            sVoiceChainStartMs = now;
+            sVoiceChainStepCount = 0;
+        }
+        return sVoiceChainId;
+    }
+
+    public static synchronized void resetVoiceChain() {
+        sVoiceChainId = "";
+        sVoiceChainStartMs = 0L;
+        sVoiceChainStepCount = 0;
+    }
+
+    public static void appendVoiceChainEvent(Context ctx, String goal, boolean ok, String summary, String pkg, java.util.List<String> steps) {
+        if (ctx == null) return;
+        String cid = getOrCreateVoiceChainId();
+        String ts = new java.text.SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(new java.util.Date());
+        java.util.List<String> stamped = new ArrayList<>();
+        if (steps != null) {
+            for (String s : steps) {
+                if (s == null || s.trim().isEmpty()) continue;
+                stamped.add(s.startsWith("[") ? s : ("[" + ts + "] " + s));
+            }
+        }
+        sVoiceChainStepCount += stamped.size();
+        long start = sVoiceChainStartMs > 0L ? sVoiceChainStartMs : System.currentTimeMillis();
+        TaskDiagnosticLogStore.upsertGroup(ctx.getApplicationContext(), cid, "voice",
+                (goal == null || goal.trim().isEmpty()) ? "语音唤醒待命会话" : goal.trim(),
+                ok, summary, start, Math.max(0L, System.currentTimeMillis() - start), pkg, stamped, false);
+    }
 
     public static void pushWakeTimeline(String stage, String detail) {
         String ts = new java.text.SimpleDateFormat("HH:mm:ss.SSS", Locale.CHINA).format(new java.util.Date());
@@ -1235,6 +1273,7 @@ public class PhoneAgentPlugin extends Plugin {
                     nativeRunner.clearPlannerOverride();
                 }
                 final String requestId = call.getString("requestId", "");
+                final String traceGroupId = call.getString("traceGroupId", "");
                 activeGoalId = requestId;
                 nativeRunner.setGoalResultListener((summary, ok) -> {
                     if (requestId.equals(activeGoalId)) activeGoalId = "";
@@ -1252,7 +1291,8 @@ public class PhoneAgentPlugin extends Plugin {
                     notifyListeners("goalResult", evt);
                 });
                 stopAudioCaptureInternal(true);
-                nativeRunner.runGoalOneShot(goal, call.getString("request", goal), call.getObject("document"), execMode);
+                nativeRunner.runGoalOneShot(goal, call.getString("request", goal), call.getObject("document"), execMode,
+                        traceGroupId != null && !traceGroupId.trim().isEmpty() ? traceGroupId.trim() : ("chat_" + requestId));
             } else {
                 stopAudioCaptureInternal(true);
                 nativeRunner.runKeyboardGoal(goal);
@@ -1372,13 +1412,10 @@ public class PhoneAgentPlugin extends Plugin {
                     long nowMs = System.currentTimeMillis();
                     if (nowMs - sLastWakeSilentLogMs >= 30_000L) {
                         sLastWakeSilentLogMs = nowMs;
-                        java.util.List<String> steps = new ArrayList<>();
-                        steps.add("尝试通道=" + audioSourceName(source) + " (16kHz)");
-                        steps.add("FGS类型=" + VoiceAgentForegroundService.getActiveFgsType());
-                        steps.addAll(getWakeTimelineTail(8));
-                        TaskDiagnosticLogStore.record(getContext().getApplicationContext(), "wake",
-                                "待命麦克风初始化失败", false, "AudioRecord 无法打开，可能被其他应用占用或系统限制",
-                                nowMs, 0L, "", steps);
+                        appendVoiceChainEvent(getContext(), "语音唤醒待命会话", false,
+                                "AudioRecord 无法打开，可能被其他应用占用或系统限制", "",
+                                java.util.Arrays.asList(
+                                        "⚠ 待命麦克风初始化失败 · 通道=" + audioSourceName(source) + " · FGS=" + VoiceAgentForegroundService.getActiveFgsType()));
                     }
                 }
                 return "麦克风初始化失败，请检查是否被其他应用占用";
@@ -1451,12 +1488,10 @@ public class PhoneAgentPlugin extends Plugin {
                                         && System.currentTimeMillis() - sLastWakeMediaLogMs >= 60_000L) {
                                     sLastWakeMediaLogMs = System.currentTimeMillis();
                                     sWakeLastEvent = "外放隔离暂停(" + sWakeMediaBlockReason + ")";
-                                    TaskDiagnosticLogStore.record(getContext().getApplicationContext(), "wake",
-                                            "待命被外放隔离暂停", false,
-                                            "检测到扬声器外放(" + sWakeMediaBlockReason + ")，待命唤醒已自动暂停防误触发",
-                                            sLastWakeMediaLogMs, 0L, "", java.util.Arrays.asList(
-                                                    "触发源=" + sWakeMediaBlockReason,
-                                                    "通道=" + sWakeAudioSource));
+                                    appendVoiceChainEvent(getContext(), "语音唤醒待命会话", false,
+                                            "检测到扬声器外放(" + sWakeMediaBlockReason + ")，待命唤醒已自动暂停防误触发", "",
+                                            java.util.Arrays.asList(
+                                                    "🔇 外放隔离暂停 · 触发源=" + sWakeMediaBlockReason + " · 通道=" + sWakeAudioSource));
                                 }
                             } else {
                                 mediaBlockedSinceMs = 0L;
@@ -1482,17 +1517,14 @@ public class PhoneAgentPlugin extends Plugin {
                                         sWakeAudioSource, audio.nonZeroRatio() * 100f, audio.level(), audio.floorLevel(), audio.lastZcr()));
                                 if (sWakeLastSignalMs - sLastWakeReadyLogMs >= 60_000L) {
                                     sLastWakeReadyLogMs = sWakeLastSignalMs;
-                                    java.util.List<String> steps = new ArrayList<>();
-                                    steps.add("输入通道=" + sWakeAudioSource + " (16kHz)");
-                                    steps.add("前台服务=" + VoiceAgentForegroundService.getActiveFgsType());
-                                    steps.add("灵敏度档位=" + (effectiveGateLevel == 0 ? "灵敏" : (effectiveGateLevel == 2 ? "强抗干扰" : "均衡")));
-                                    steps.add(String.format(Locale.ROOT, "初始RMS=%.1f 底噪=%.1f ZCR=%.2f", audio.level(), audio.floorLevel(), audio.lastZcr()));
-                                    steps.addAll(getWakeTimelineTail(8));
-                                    TaskDiagnosticLogStore.record(getContext().getApplicationContext(), "wake",
-                                            "语音唤醒待命就绪", true,
-                                            "通道 " + sWakeAudioSource + " · FGS=" + VoiceAgentForegroundService.getActiveFgsType()
+                                    appendVoiceChainEvent(getContext(), "语音唤醒待命会话", true,
+                                            "待命就绪 · 通道 " + sWakeAudioSource + " · FGS=" + VoiceAgentForegroundService.getActiveFgsType()
                                                     + " · 唤醒词「" + nativeRunner.getWakeWordPhrase() + "」",
-                                            sWakeLastSignalMs, 0L, "", steps);
+                                            "", java.util.Arrays.asList(
+                                                    String.format(Locale.ROOT, "🟢 待命监听就绪 · 通道=%s(16kHz) · FGS=%s · 灵敏度=%s · RMS=%.1f 底噪=%.1f ZCR=%.2f",
+                                                            sWakeAudioSource, VoiceAgentForegroundService.getActiveFgsType(),
+                                                            effectiveGateLevel == 0 ? "灵敏" : (effectiveGateLevel == 2 ? "强抗干扰" : "均衡"),
+                                                            audio.level(), audio.floorLevel(), audio.lastZcr())));
                                 }
                             }
                         }
@@ -1563,15 +1595,12 @@ public class PhoneAgentPlugin extends Plugin {
                         long nowMs = System.currentTimeMillis();
                         if (nowMs - sLastWakeSilentLogMs >= 30_000L) {
                             sLastWakeSilentLogMs = nowMs;
-                            java.util.List<String> steps = new ArrayList<>();
-                            steps.add("失败通道=" + sWakeAudioSource + " → 自动切换=" + nextSrc);
-                            steps.add("FGS类型=" + VoiceAgentForegroundService.getActiveFgsType());
-                            steps.add(String.format(Locale.ROOT, "非零帧占比=%.0f%% RMS=%.1f", audio.nonZeroRatio() * 100f, audio.level()));
-                            steps.addAll(getWakeTimelineTail(8));
-                            TaskDiagnosticLogStore.record(getContext().getApplicationContext(), "wake",
-                                    "待命麦克风无信号（自动切换通道重试）", false,
-                                    "通道 " + sWakeAudioSource + " 持续全零，已切换至 " + nextSrc + " 自动恢复",
-                                    nowMs, 0L, "", steps);
+                            appendVoiceChainEvent(getContext(), "语音唤醒待命会话", false,
+                                    "通道 " + sWakeAudioSource + " 持续全零，已切换至 " + nextSrc + " 自动恢复", "",
+                                    java.util.Arrays.asList(
+                                            String.format(Locale.ROOT, "🔇 待命麦克风无声(%s→%s) · FGS=%s · 非零帧=%.0f%% RMS=%.1f",
+                                                    sWakeAudioSource, nextSrc, VoiceAgentForegroundService.getActiveFgsType(),
+                                                    audio.nonZeroRatio() * 100f, audio.level())));
                         }
                     }
                 } else if (standby && accepted != null) {
@@ -1586,15 +1615,12 @@ public class PhoneAgentPlugin extends Plugin {
                     long nowMs = System.currentTimeMillis();
                     if (nowMs - sLastWakeRejectLogMs >= 8_000L) {
                         sLastWakeRejectLogMs = nowMs;
-                        java.util.List<String> steps = new ArrayList<>();
-                        steps.add("过滤详情=" + audio.lastRejectReason());
-                        steps.add("通道=" + sWakeAudioSource + " · 录音=" + elapsedMs + "ms");
-                        steps.add(String.format(Locale.ROOT, "非零帧占比=%.0f%% 底噪=%.1f", audio.nonZeroRatio() * 100f, audio.floorLevel()));
-                        steps.addAll(getWakeTimelineTail(8));
-                        TaskDiagnosticLogStore.record(getContext().getApplicationContext(), "wake",
-                                "待命语音未通过灵敏度门限", false,
-                                "检测到说话但被门限过滤：" + audio.lastRejectReason() + "（可在设置切换「灵敏」档位）",
-                                nowMs, elapsedMs, "", steps);
+                        appendVoiceChainEvent(getContext(), "语音唤醒待命会话", false,
+                                "检测到说话但被门限过滤：" + audio.lastRejectReason(), "",
+                                java.util.Arrays.asList(
+                                        String.format(Locale.ROOT, "🎛 待命门限过滤 · %s · 通道=%s · 录音=%dms · 非零=%.0f%% 底噪=%.1f",
+                                                audio.lastRejectReason(), sWakeAudioSource, elapsedMs,
+                                                audio.nonZeroRatio() * 100f, audio.floorLevel())));
                     }
                 }
                 byte[] wav = null;
@@ -2150,6 +2176,8 @@ public class PhoneAgentPlugin extends Plugin {
 
     @PluginMethod
     public void appendTaskDiagnosticLog(PluginCall call) {
+        final String groupId = call.getString("groupId", "");
+        final boolean replaceSteps = !Boolean.FALSE.equals(call.getBoolean("replaceSteps", true));
         final String source = call.getString("source", "chat");
         final String goal = call.getString("goal", "");
         final boolean ok = !Boolean.FALSE.equals(call.getBoolean("ok", true));
@@ -2166,8 +2194,9 @@ public class PhoneAgentPlugin extends Plugin {
                 }
             }
             long dur = Math.max(0L, durationMs);
-            String id = TaskDiagnosticLogStore.record(getContext().getApplicationContext(), source, goal, ok,
-                    summary, System.currentTimeMillis() - dur, dur, pkg, steps);
+            String id = TaskDiagnosticLogStore.upsertGroup(getContext().getApplicationContext(),
+                    groupId, source, goal, ok,
+                    summary, System.currentTimeMillis() - dur, dur, pkg, steps, replaceSteps);
             JSObject ret = new JSObject();
             ret.put("ok", !id.isEmpty());
             ret.put("id", id);

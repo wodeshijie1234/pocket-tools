@@ -78,10 +78,9 @@ public class VoiceAgentForegroundService extends Service {
         long now = System.currentTimeMillis();
         if (now - lastFgsDiagLogMs < 45_000L) return;
         lastFgsDiagLogMs = now;
-        TaskDiagnosticLogStore.record(ctx.getApplicationContext(), "wake", goal, false, detail,
-                now, 0L, "", java.util.Arrays.asList(
-                        "FGS类型=" + activeFgsType,
-                        "启动次数=" + startCount,
+        PhoneAgentPlugin.appendVoiceChainEvent(ctx.getApplicationContext(), goal, false, detail, "",
+                java.util.Arrays.asList(
+                        "FGS类型=" + activeFgsType + " · 启动次数=" + startCount,
                         "异常=" + detail));
     }
 

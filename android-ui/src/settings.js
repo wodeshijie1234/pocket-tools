@@ -412,11 +412,9 @@ function diagnosticsPage() {
       </div>
       <div class="diag-filters" role="group" aria-label="日志筛选">
         <button type="button" data-diag-filter="all" aria-pressed="true">全部</button>
-        <button type="button" data-diag-filter="voice" aria-pressed="false">语音控机</button>
-        <button type="button" data-diag-filter="wake" aria-pressed="false">语音唤醒</button>
-        <button type="button" data-diag-filter="chat" aria-pressed="false">对话控机</button>
+        <button type="button" data-diag-filter="chat" aria-pressed="false">对话链路</button>
+        <button type="button" data-diag-filter="voice" aria-pressed="false">语音唤醒链路</button>
         <button type="button" data-diag-filter="sched" aria-pressed="false">定时任务</button>
-        <button type="button" data-diag-filter="stt" aria-pressed="false">语音识别</button>
         <button type="button" data-diag-filter="fail" aria-pressed="false">仅看失败</button>
       </div>
     </section>`,
@@ -562,11 +560,12 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
         return allLogs.filter(it => {
           if (since > 0 && Number(it.startedAt || 0) < since) return false;
           if (filter === 'fail') return !it.ok;
+          if (filter === 'voice') return it.source === 'voice' || it.source === 'wake' || it.source === 'stt';
           if (filter !== 'all') return it.source === filter;
           return true;
         });
       };
-      const srcLabel = s => s === 'chat' ? '对话控机' : s === 'sched' ? '定时任务' : s === 'stt' ? '语音识别' : s === 'wake' ? '语音唤醒' : '语音控机';
+      const srcLabel = s => s === 'chat' ? '对话链路' : s === 'sched' ? '定时任务' : '语音唤醒链路';
       const fmtTime = ts => {
         if (!ts) return '';
         const dt = new Date(ts);

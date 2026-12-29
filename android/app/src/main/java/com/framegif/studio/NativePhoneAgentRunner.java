@@ -210,6 +210,7 @@ public class NativePhoneAgentRunner {
     private volatile boolean voiceForegroundOnly = false;
     // 聊天入口执行模式：all=智能体自动选择前后台(失败可回落), fg=仅前台, bg=仅后台(不回落前台), auto_bg=智能体选后台(失败可回落前台)
     private volatile String oneShotExecMode = "all";
+    private volatile String activeChatGroupId = "";
     private volatile String ovUrl = "";
     private volatile String ovKey = "";
     private volatile String ovModel = "";
@@ -281,8 +282,10 @@ public class NativePhoneAgentRunner {
         }
         long durMs = Math.max(0L, android.os.SystemClock.elapsedRealtime() - turnStartMs);
         String endPkg = PhoneAgentAccessibilityService.lastLaunchedPackage();
-        TaskDiagnosticLogStore.record(appCtx, "voice", goal == null ? "" : goal, ok,
-                summary == null ? "" : summary, System.currentTimeMillis() - durMs, durMs, endPkg, snap);
+        // 聚合进同一张「语音唤醒链路」卡片（含前面的待命/唤醒/听写 + 本轮控机全部步骤），执行完成后开启下一轮新链路 ID！
+        PhoneAgentPlugin.appendVoiceChainEvent(appCtx, goal == null ? "" : goal, ok,
+                summary == null ? "" : summary, endPkg, snap);
+        PhoneAgentPlugin.resetVoiceChain();
         VoiceTurnListener l = voiceTurnListener;
         if (l == null) return;
         try { l.onVoiceTurn(goal == null ? "" : goal, summary == null ? "" : summary, ok, snap, durMs); } catch (Throwable ignored) {}
@@ -423,15 +426,20 @@ public class NativePhoneAgentRunner {
 
     /** Run a single goal from the chat entry: no continuous mic listening, shows floating pill (user can tap 收起 to collapse to mini-dot). */
     public synchronized void runGoalOneShot(String rawGoal, String request, JSONObject document) {
-        runGoalOneShot(rawGoal, request, document, "all");
+        runGoalOneShot(rawGoal, request, document, "all", "");
     }
 
     public synchronized void runGoalOneShot(String rawGoal, String request, JSONObject document, String execMode) {
+        runGoalOneShot(rawGoal, request, document, execMode, "");
+    }
+
+    public synchronized void runGoalOneShot(String rawGoal, String request, JSONObject document, String execMode, String traceGroupId) {
         wakeStandbyMode = wakeAwake = awaitingReply = false;
         oneShot = true;
         chatSource = true;
         voiceForegroundOnly = false;
         oneShotExecMode = (execMode == null || execMode.trim().isEmpty()) ? "all" : execMode.trim().toLowerCase(Locale.ROOT);
+        activeChatGroupId = traceGroupId == null ? "" : traceGroupId.trim();
         quietMode = false;
         PhoneAgentAccessibilityService.quietOverlay = false;
         preTaskPkg = "";
@@ -462,9 +470,19 @@ public class NativePhoneAgentRunner {
             long durMs = Math.max(0L, android.os.SystemClock.elapsedRealtime() - turnStartMs);
             String src = skipFgsStart ? "sched" : (chatSource ? "chat" : "voice");
             String endPkg = PhoneAgentAccessibilityService.lastLaunchedPackage();
-            TaskDiagnosticLogStore.record(appCtx, src, activeRequestGoal == null ? "" : activeRequestGoal,
-                    ok && !isQuestion, summary == null ? "" : summary,
-                    System.currentTimeMillis() - durMs, durMs, endPkg, diagSnap);
+            if ("chat".equals(src) && !activeChatGroupId.isEmpty()) {
+                TaskDiagnosticLogStore.upsertGroup(appCtx, activeChatGroupId, "chat",
+                        activeRequestGoal == null ? "" : activeRequestGoal,
+                        ok && !isQuestion, summary == null ? "" : summary,
+                        System.currentTimeMillis() - durMs, durMs, endPkg, diagSnap, false);
+            } else if ("voice".equals(src)) {
+                PhoneAgentPlugin.appendVoiceChainEvent(appCtx, activeRequestGoal == null ? "" : activeRequestGoal,
+                        ok && !isQuestion, summary == null ? "" : summary, endPkg, diagSnap);
+            } else {
+                TaskDiagnosticLogStore.record(appCtx, src, activeRequestGoal == null ? "" : activeRequestGoal,
+                        ok && !isQuestion, summary == null ? "" : summary,
+                        System.currentTimeMillis() - durMs, durMs, endPkg, diagSnap);
+            }
         }
         runningTask.set(false);
         awaitingReply = isQuestion;
@@ -649,6 +667,7 @@ public class NativePhoneAgentRunner {
         showOverlay("正在准备麦克风…", "请等候聆听提示", "listening");
         notifyStatus("正在准备麦克风…", "listening");
         if (!alreadyActive) {
+            PhoneAgentPlugin.resetVoiceChain();
             trace("⚡ 语音控机引擎已就绪");
         }
         listener.onRequestListen(true);
@@ -729,9 +748,19 @@ public class NativePhoneAgentRunner {
             long durMs = Math.max(0L, android.os.SystemClock.elapsedRealtime() - turnStartMs);
             String src = skipFgsStart ? "sched" : (chatSource ? "chat" : "voice");
             String endPkg = PhoneAgentAccessibilityService.lastLaunchedPackage();
-            TaskDiagnosticLogStore.record(appCtx, src, activeRequestGoal, false,
-                    "已停止执行（" + (reason == null ? "stopped" : reason) + "）",
-                    System.currentTimeMillis() - durMs, durMs, endPkg, diagSnap);
+            if ("chat".equals(src) && !activeChatGroupId.isEmpty()) {
+                TaskDiagnosticLogStore.upsertGroup(appCtx, activeChatGroupId, "chat", activeRequestGoal, false,
+                        "已停止执行（" + (reason == null ? "stopped" : reason) + "）",
+                        System.currentTimeMillis() - durMs, durMs, endPkg, diagSnap, false);
+            } else if ("voice".equals(src)) {
+                PhoneAgentPlugin.appendVoiceChainEvent(appCtx, activeRequestGoal, false,
+                        "已停止执行（" + (reason == null ? "stopped" : reason) + "）", endPkg, diagSnap);
+                PhoneAgentPlugin.resetVoiceChain();
+            } else {
+                TaskDiagnosticLogStore.record(appCtx, src, activeRequestGoal, false,
+                        "已停止执行（" + (reason == null ? "stopped" : reason) + "）",
+                        System.currentTimeMillis() - durMs, durMs, endPkg, diagSnap);
+            }
         }
         GoalResultListener pendingGoalCb = wasRunning ? goalResultListener : null;
         goalResultListener = null;
@@ -906,15 +935,10 @@ public class NativePhoneAgentRunner {
                             String rawClean = text == null ? "" : text.trim();
                             if (!rawClean.isEmpty()) {
                                 PhoneAgentPlugin.pushWakeTimeline("WAKE_MISS", "未命中唤醒词「" + wakeWordPhrase + "」 原文=「" + rawClean + "」");
-                                java.util.List<String> steps = new ArrayList<>();
-                                steps.add("待命录音 " + recMs + "ms · 听写模型=" + lastSttTag + " · 网络耗时=" + sttCostMs + "ms");
-                                steps.add("识别原文：" + rawClean);
-                                steps.add("配置唤醒词：" + wakeWordPhrase);
-                                steps.addAll(PhoneAgentPlugin.getWakeTimelineTail(8));
-                                TaskDiagnosticLogStore.record(appCtx, "wake", "待命未命中唤醒词", false,
-                                        "听到「" + rawClean + "」（当前唤醒词：" + wakeWordPhrase + "）",
-                                        System.currentTimeMillis() - Math.max(0L, recMs + sttCostMs), Math.max(0L, recMs + sttCostMs), "",
-                                        steps);
+                                PhoneAgentPlugin.appendVoiceChainEvent(appCtx, "语音唤醒待命会话", false,
+                                        "待命听到「" + rawClean + "」（未命中唤醒词「" + wakeWordPhrase + "」）", "",
+                                        java.util.Arrays.asList(
+                                                "🎤 待命未命中 · 录音 " + recMs + "ms · 模型=" + lastSttTag + " · 耗时=" + sttCostMs + "ms · 原文=「" + rawClean + "」 · 配置=「" + wakeWordPhrase + "」"));
                             }
                             return;
                         }
@@ -924,24 +948,19 @@ public class NativePhoneAgentRunner {
                             setQuietMode(false);
                             PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
                             if (svc != null) svc.hapticTick(true);
-                            java.util.List<String> steps = new ArrayList<>();
-                            steps.add("待命录音 " + recMs + "ms · 听写模型=" + lastSttTag + " · 网络耗时=" + sttCostMs + "ms");
-                            steps.add("识别原文：" + text);
-                            steps.add(rest.isEmpty() ? "🔔 唤醒词命中，等待下达指令" : ("🔔 唤醒词命中，直达指令：" + rest));
-                            steps.addAll(PhoneAgentPlugin.getWakeTimelineTail(10));
                             if (rest.isEmpty()) {
-                                TaskDiagnosticLogStore.record(appCtx, "wake", "语音唤醒词命中", true,
-                                        "识别为「" + text + "」，已唤醒等待指令",
-                                        System.currentTimeMillis() - Math.max(0L, recMs + sttCostMs), Math.max(0L, recMs + sttCostMs), "",
-                                        steps);
+                                PhoneAgentPlugin.appendVoiceChainEvent(appCtx, "语音唤醒待命会话", true,
+                                        "识别为「" + text + "」，已唤醒等待指令", "",
+                                        java.util.Arrays.asList(
+                                                "🔔 唤醒词命中 · 录音 " + recMs + "ms · 模型=" + lastSttTag + " · 耗时=" + sttCostMs + "ms · 原文=「" + text + "」 → 等待指令"));
                                 showOverlay("我在听，请说指令…", "已唤醒", "listening");
                                 notifyStatus("已唤醒，请说指令…", "listening");
                                 return;
                             }
-                            TaskDiagnosticLogStore.record(appCtx, "wake", "语音唤醒词命中（直达指令）", true,
-                                    "识别为「" + text + "」→ 执行「" + rest + "」",
-                                    System.currentTimeMillis() - Math.max(0L, recMs + sttCostMs), Math.max(0L, recMs + sttCostMs), "",
-                                    steps);
+                            PhoneAgentPlugin.appendVoiceChainEvent(appCtx, rest, true,
+                                    "唤醒命中并直达执行「" + rest + "」", "",
+                                    java.util.Arrays.asList(
+                                            "🔔 唤醒词命中（直达指令）· 录音 " + recMs + "ms · 模型=" + lastSttTag + " · 耗时=" + sttCostMs + "ms · 原文=「" + text + "」 → 「" + rest + "」"));
                             text = rest;
                         }
                     }
@@ -985,13 +1004,10 @@ public class NativePhoneAgentRunner {
                     if (standby) {
                         PhoneAgentPlugin.pushWakeTimeline("STT_ERR", "模型=" + lastSttTag + " 耗时=" + sttMs + "ms err=" + errMsg);
                     }
-                    java.util.List<String> errSteps = new ArrayList<>();
-                    errSteps.add("录音时长 " + recMs + "ms · 听写模型=" + lastSttTag + " · 网络耗时 " + sttMs + "ms");
-                    errSteps.add("识别失败：" + errMsg);
-                    if (standby) errSteps.addAll(PhoneAgentPlugin.getWakeTimelineTail(8));
-                    TaskDiagnosticLogStore.record(appCtx, standby ? "wake" : "stt",
-                            standby ? "唤醒词听写失败" : "语音识别", false, errMsg,
-                            System.currentTimeMillis() - sttMs, sttMs, "", errSteps);
+                    PhoneAgentPlugin.appendVoiceChainEvent(appCtx, standby ? "语音唤醒待命会话" : "语音控机听写", false,
+                            (standby ? "唤醒听写失败：" : "语音识别失败：") + errMsg, "",
+                            java.util.Arrays.asList(
+                                    "❌ " + (standby ? "待命听写失败" : "语音识别失败") + " · 录音 " + recMs + "ms · 模型=" + lastSttTag + " · 网络=" + sttMs + "ms · 原因=" + errMsg));
                     if (!standby) {
                         trace("语音识别失败(" + errMsg + ")，正在恢复收音");
                         showOverlay("未能识别，请再说一次", errMsg, "listening");
