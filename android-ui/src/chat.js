@@ -99,7 +99,7 @@ if (typeof window !== 'undefined' && !window.__pocketHtmlResizeBound) {
   window.addEventListener('message', ev => {
     const data = ev?.data;
     if (!data || data.type !== 'pocket-html-height' || !data.id) return;
-    const h = Math.max(200, Math.min(520, Math.ceil(Number(data.height) || 0) + 8));
+    const h = Math.max(120, Math.min(560, Math.ceil(Number(data.height) || 0)));
     const frame = document.querySelector(`iframe.md-html-frame[data-frame-id="${CSS.escape(String(data.id))}"]`);
     if (frame) frame.style.height = `${h}px`;
   });
@@ -2011,7 +2011,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           const dlg=document.createElement('dialog');
           dlg.className='html-fullscreen-modal';
           dlg.innerHTML=`<header class="html-fs-head"><strong>HTML 全屏预览</strong><button type="button" class="html-fs-close" aria-label="关闭全屏">关闭</button></header><iframe class="html-fs-frame" sandbox="allow-scripts allow-forms allow-modals allow-popups" referrerpolicy="no-referrer"></iframe>`;
-          dlg.querySelector('iframe').setAttribute('srcdoc', srcdoc);
+          const fsDoc = srcdoc.replace(/<style data-pocket-inline-fit>[\s\S]*?<\/style>/i, '');
+          dlg.querySelector('iframe').setAttribute('srcdoc', fsDoc);
           dlg.querySelector('.html-fs-close').onclick=()=>dlg.close();
           dlg.onclose=()=>dlg.remove();
           document.body.appendChild(dlg);

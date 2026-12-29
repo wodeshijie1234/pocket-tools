@@ -98,29 +98,41 @@ export function createChengkongShell({navigate,showToast,getSummaries,getLifeSum
     const cinInfo=getLatestCinemaSummary();
     void refreshSchedCard();
 
-    // Render WorkBuddy dual bento monitor pulse cards with real live monitor summaries
+    // Render dual bento monitor pulse cards with real live monitor summaries
     const monBento=document.querySelector('#home-mon-bento');
     if(monBento && getSummaries){
       const sums=getSummaries();
-      const aiG=sums?.groups?.ai || {total:0,upCount:0,downCount:0,recentBars:[]};
-      const httpG=sums?.groups?.http || {total:0,upCount:0,downCount:0,recentBars:[]};
-      const fmtIntv=sec=>!sec?'按需巡检':sec<60?`每 ${sec} 秒巡检`:`每 ${Math.round(sec/60)} 分钟巡检`;
+      const aiG=sums?.groups?.ai || {total:0,activeCount:0,upCount:0,downCount:0,redCount:0,bars:[],intervalSec:0};
+      const httpG=sums?.groups?.http || {total:0,activeCount:0,upCount:0,downCount:0,redCount:0,bars:[],intervalSec:0};
+      const fmtIntv=(sec,lbl)=>!sec?'按需巡检':(lbl?`每 ${lbl} 巡检`:(sec<60?`每 ${sec} 秒巡检`:`每 ${Math.round(sec/60)} 分钟巡检`));
       const barsHtml=arr=>{
         const list=(Array.isArray(arr) && arr.length ? arr : Array(8).fill('idle')).slice(-8);
         return list.map(st=>`<i class="${st==='down'?'err':st==='warn'?'warn':st==='up'?'ok':'idle'}"></i>`).join('');
       };
+      const fmtSub=(kind,g,emptyHint)=>{
+        if(!g.total) return emptyHint;
+        const lat=g.latest;
+        if(lat && lat.ok && lat.latencyMs>0){
+          const msTxt=kind==='ai' ? `${(lat.latencyMs/1000).toFixed(2)}s` : `${lat.latencyMs}ms`;
+          return `最新 ${msTxt} · ${fmtIntv(g.intervalSec, g.intervalLabel)}`;
+        }
+        if(lat && !lat.ok) return `最近检测异常 · ${fmtIntv(g.intervalSec, g.intervalLabel)}`;
+        return fmtIntv(g.intervalSec, g.intervalLabel);
+      };
       const mkTile=(kind,ico,cls,title,g,sub)=>{
-        const tagCls=g.total===0?'gray':(g.downCount>0?'err':'ok');
-        const tagTxt=g.total===0?'未配置':(g.downCount>0?`${g.downCount} 项异常`:`${g.upCount}/${g.total} 在线`);
+        const errCnt=g.redCount || g.downCount || 0;
+        const denom=g.activeCount || g.total;
+        const tagCls=g.total===0?'gray':(errCnt>0?'err':(g.warnCount>0?'warn':(g.upCount>0?'ok':'gray')));
+        const tagTxt=g.total===0?'未配置':(!g.activeCount?'已暂停':(errCnt>0?`${errCnt} 项异常`:(g.upCount>0?`${g.upCount}/${denom} 在线`:'待检测')));
         return `<button type="button" class="wb-mon-mini" data-q-tool="monitor" data-q-sub="${kind}">
           <div class="wb-mon-head"><span class="wb-mon-ico ${cls}">${ico}</span><span class="wb-tag ${tagCls}">${tagTxt}</span></div>
           <strong>${title}</strong>
           <small>${esc(sub)}</small>
-          <div class="wb-pulse-bars">${barsHtml(g.recentBars)}</div>
+          <div class="wb-pulse-bars">${barsHtml(g.bars)}</div>
         </button>`;
       };
-      const aiSub=aiG.total ? fmtIntv(data.intervals?.ai) : '添加模型 · 测首字耗时';
-      const httpSub=httpG.total ? fmtIntv(data.intervals?.http) : '添加站点 · 测可用性';
+      const aiSub=fmtSub('ai', aiG, '添加模型 · 测首字耗时');
+      const httpSub=fmtSub('http', httpG, '添加站点 · 测可用性');
       monBento.innerHTML=
         mkTile('ai','⚡','blue','模型服务监控',aiG,aiSub)+
         mkTile('http','🌐','teal','站点状态监控',httpG,httpSub);

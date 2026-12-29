@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.12.0';
+export const APP_VERSION = '5.13.0';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.13.0',
+    date: '2026-12-29',
+    title: '语音胶囊常驻连续聆听 + 0.55s 收音提速 + 通用算术快控 + 首页监控与预览无黑边修复',
+    items: ['融合 PR #6 语音体验升级：句末停顿提速至 0.55 秒、语音控机完结后胶囊常驻并留在当前 App 自动续听（带闲聊过滤）、新增通用算术快控（计算器前台直点验算）、点「停止」后按返回自动回到对话页待命、5 分钟内多轮语音自动合并到同一会话线程；同步修复首页模型/站点监控卡片脉冲数据不刷新与 HTML 内联预览上下黑边问题。']
+  },
   {
     version: '5.12.0',
     date: '2026-12-29',

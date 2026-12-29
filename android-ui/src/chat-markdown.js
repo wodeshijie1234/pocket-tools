@@ -204,15 +204,15 @@ function renderTextBlocks(blockText) {
 let htmlFrameSeq = 0;
 
 function buildHtmlSrcdoc(code, isSvg, frameId) {
-  const resizeScript = `<script>(function(){var id=${JSON.stringify(frameId)};function send(){try{var h=Math.max(document.documentElement?document.documentElement.scrollHeight:0,document.body?document.body.scrollHeight:0);if(h>0)parent.postMessage({type:'pocket-html-height',id:id,height:h},'*');}catch(e){}}window.addEventListener('load',function(){send();setTimeout(send,180);setTimeout(send,600);});if(window.ResizeObserver){try{new ResizeObserver(send).observe(document.documentElement);}catch(e){}}setTimeout(send,80);})();<\/script>`;
+  const resizeScript = `<script>(function(){var id=${JSON.stringify(frameId)};function send(){try{var b=document.body;if(!b)return;var h=Math.ceil(b.getBoundingClientRect().height||0);var ch=b.children;var maxB=0;for(var i=0;i<ch.length;i++){var r=ch[i].getBoundingClientRect();if(r.height>0&&r.bottom>maxB)maxB=r.bottom;}if(maxB>0&&maxB<h)h=Math.ceil(maxB);if(h<=0)h=Math.ceil(b.scrollHeight||0);if(h>0)parent.postMessage({type:'pocket-html-height',id:id,height:h},'*');}catch(e){}}window.addEventListener('load',function(){send();setTimeout(send,180);setTimeout(send,600);});if(window.ResizeObserver){try{new ResizeObserver(send).observe(document.body||document.documentElement);}catch(e){}}setTimeout(send,80);})();<\/script>`;
   const trimmed = String(code || '').trim();
   if (isSvg) {
-    return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:0;width:100%;min-height:180px;display:flex;align-items:center;justify-content:center;background:transparent;overflow:hidden;box-sizing:border-box}svg{width:100%;max-width:100%;height:auto;display:block}</style></head><body>${trimmed}${resizeScript}</body></html>`;
+    return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:0;width:100%;height:auto;min-height:0;background:transparent;overflow:hidden;box-sizing:border-box}svg{width:100%;max-width:100%;height:auto;display:block}</style></head><body>${trimmed}${resizeScript}</body></html>`;
   }
   const hasDocShell = /<!doctype\s+html|<html[\s>]/i.test(trimmed);
   if (hasDocShell) {
     let doc = trimmed;
-    const fitStyle = `<style>html,body{margin:0!important;max-width:100%!important;overflow-x:hidden!important}*,*::before,*::after{box-sizing:border-box}</style>`;
+    const fitStyle = `<style data-pocket-inline-fit>html,body{margin:0!important;padding:0!important;min-height:0!important;height:auto!important;max-width:100%!important;overflow-x:hidden!important}*,*::before,*::after{box-sizing:border-box}</style>`;
     if (!/<meta[^>]+name=["']viewport["']/i.test(doc)) {
       if (/<head[\s>]/i.test(doc)) {
         doc = doc.replace(/<head([^>]*)>/i, `<head$1><meta name="viewport" content="width=device-width,initial-scale=1">${fitStyle}`);
@@ -224,7 +224,7 @@ function buildHtmlSrcdoc(code, isSvg, frameId) {
     }
     return /<\/body>/i.test(doc) ? doc.replace(/<\/body>/i, `${resizeScript}</body>`) : `${doc}${resizeScript}`;
   }
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:0;width:100%;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#0f172a;background:#fff;box-sizing:border-box;overflow-x:hidden}*,*::before,*::after{box-sizing:border-box}</style></head><body>${trimmed}${resizeScript}</body></html>`;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:0;width:100%;height:auto;min-height:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#0f172a;background:#fff;box-sizing:border-box;overflow-x:hidden}*,*::before,*::after{box-sizing:border-box}</style></head><body>${trimmed}${resizeScript}</body></html>`;
 }
 
 function renderHtmlCard(code, isSvg) {
