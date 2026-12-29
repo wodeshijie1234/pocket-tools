@@ -164,10 +164,15 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     }
     private volatile String lastWindowPkg = "";
     private volatile String lastTypeDebug = "";
+    private volatile String lastPeerDiag = "";
     private volatile long lastScreenshotMs = 0L;
 
     public String getLastTypeDebug() {
         return lastTypeDebug == null ? "" : lastTypeDebug;
+    }
+
+    public String getLastPeerDiag() {
+        return lastPeerDiag == null ? "" : lastPeerDiag;
     }
 
     public String getCurrentPackageName() {
@@ -2523,42 +2528,143 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         return typeText(text, tapX, tapY, submit, searching, active, "", "");
     }
 
-    private boolean showsPeer(JSONObject state, String peer) {
-        if (peer.isEmpty()) return true;
-        JSONArray nodes = state.optJSONArray("nodes");
-        int[] sz = getRealScreenSize();
-        String peerTrim = peer.trim();
-        String peerLow = peerTrim.toLowerCase(Locale.ROOT);
+    static String normalizePeerToken(String s) {
+        if (s == null) return "";
+        return s.replaceAll("[\\s\\-_·•()（）\\[\\]【】.,，。!！?？:：;；/\\\\'\"“”「」\\u200B-\\u200D\\uFEFF]+", "")
+                .toLowerCase(Locale.ROOT);
+    }
+
+    static boolean peerLabelMatches(String rawLabel, String rawPeer) {
+        if (rawLabel == null || rawPeer == null) return false;
+        String t = rawLabel.trim();
+        String peerTrim = rawPeer.trim();
+        if (t.isEmpty() || peerTrim.isEmpty()) return false;
         boolean isPhonePeer = peerTrim.matches("[+0-9\\s\\-()]{7,24}");
-        String peerDigits = isPhonePeer ? peerTrim.replaceAll("[^0-9]", "") : "";
-        int maxHeaderY = isPhonePeer
-                ? Math.max(getStatusBarHeight() + dp(160), Math.round(sz[1] * 0.28f))
-                : Math.max(getStatusBarHeight() + dp(110), Math.round(sz[1] * 0.16f));
-        int matches = 0;
-        for (int i = 0; nodes != null && i < nodes.length(); ++i) {
-            JSONObject n = nodes.optJSONObject(i);
-            if (n == null || n.optInt("y") <= 0 || n.optInt("y") > maxHeaderY) continue;
-            // 新建短信页（小米/三星/华为/OPPO/vivo/Google Messages）顶部收信人框本身是可编辑节点，手机号核验允许匹配；
-            // 普通联系人名仍排除输入框，避免把正文草稿误判为标题栏联系人。
-            if (!isPhonePeer && n.has("e")) continue;
-            String t = n.optString("t").trim();
-            if (t.isEmpty()) continue;
-            if (isPhonePeer && peerDigits.length() >= 7) {
+        if (isPhonePeer) {
+            String peerDigits = peerTrim.replaceAll("[^0-9]", "");
+            if (peerDigits.length() >= 7) {
                 String tDigits = t.replaceAll("[^0-9]", "");
                 if (!tDigits.isEmpty() && (tDigits.contains(peerDigits) || (tDigits.length() >= 7 && peerDigits.endsWith(tDigits)))) {
-                    matches++;
-                    continue;
+                    return true;
                 }
             }
-            String tLow = t.toLowerCase(Locale.ROOT);
-            if (tLow.equals(peerLow)
-                    || tLow.startsWith(peerLow + "(")
-                    || tLow.startsWith(peerLow + "（")
-                    || (peerLow.length() >= 2 && tLow.contains(peerLow))) {
-                matches++;
+        }
+        String tLow = t.toLowerCase(Locale.ROOT);
+        String peerLow = peerTrim.toLowerCase(Locale.ROOT);
+        if (tLow.equals(peerLow)
+                || tLow.startsWith(peerLow + "(")
+                || tLow.startsWith(peerLow + "（")
+                || (peerLow.length() >= 2 && tLow.contains(peerLow))) {
+            return true;
+        }
+        // 归一化去除空格/连字符/零宽字符（如语音识别 "c c y e r c o d e尹俊星" 匹配 "cc-YerCode尹聚鑫"）
+        String normT = normalizePeerToken(t);
+        String normP = normalizePeerToken(peerTrim);
+        if (normT.isEmpty() || normP.isEmpty()) return false;
+        if (normT.equals(normP) || (normP.length() >= 2 && normT.contains(normP))) return true;
+        // 共享 >= 4 字符的英文/数字标识段（处理语音把中文名听错但英文 ID 完全一致的情况，如 ccyercode）
+        String asciiP = normP.replaceAll("[^a-z0-9]+", "");
+        String asciiT = normT.replaceAll("[^a-z0-9]+", "");
+        if (asciiP.length() >= 4 && asciiT.length() >= 4
+                && (asciiT.contains(asciiP) || asciiP.contains(asciiT))) {
+            return true;
+        }
+        // 中文联系人名 >= 3 字且仅 1 字语音同音误差（且非系统通用标题）
+        if (normP.length() >= 3 && normT.length() >= 3 && Math.abs(normP.length() - normT.length()) <= 1
+                && !normT.matches("微信|通讯录|发现|聊天信息|消息列表|搜索|更多|返回")) {
+            int same = 0;
+            int minL = Math.min(normP.length(), normT.length());
+            for (int i = 0; i < minL; i++) {
+                if (normP.charAt(i) == normT.charAt(i)) same++;
+            }
+            if (same >= Math.max(normP.length(), normT.length()) - 1) return true;
+        }
+        return false;
+    }
+
+    private boolean showsPeer(JSONObject state, String peer) {
+        if (peer == null || peer.isEmpty()) {
+            lastPeerDiag = "";
+            return true;
+        }
+        JSONArray nodes = state == null ? null : state.optJSONArray("nodes");
+        int[] sz = getRealScreenSize();
+        String peerTrim = peer.trim();
+        boolean isPhonePeer = peerTrim.matches("[+0-9\\s\\-()]{7,24}");
+        // 支持分屏/小窗/折叠屏展开：以当前窗口最小可见 y 作为基准，不再死假设窗口一定从 y=0 开始
+        int minNodeY = Integer.MAX_VALUE;
+        int maxNodeY = 0;
+        for (int i = 0; nodes != null && i < nodes.length(); ++i) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null) continue;
+            int ny = n.optInt("y", 0);
+            if (ny > 0 && ny < minNodeY) minNodeY = ny;
+            if (ny > maxNodeY) maxNodeY = ny;
+        }
+        int baseTopY = (minNodeY < Integer.MAX_VALUE && minNodeY > Math.round(sz[1] * 0.20f)) ? minNodeY : 0;
+        int winH = (maxNodeY > baseTopY + dp(120)) ? (maxNodeY - baseTopY) : sz[1];
+        int headerSpan = isPhonePeer
+                ? Math.max(getStatusBarHeight() + dp(160), Math.round(winH * 0.28f))
+                : Math.max(getStatusBarHeight() + dp(130), Math.round(winH * 0.20f));
+        int maxHeaderY = baseTopY + headerSpan;
+        StringBuilder topHeaders = new StringBuilder();
+        int headerCount = 0;
+        for (int i = 0; nodes != null && i < nodes.length(); ++i) {
+            JSONObject n = nodes.optJSONObject(i);
+            if (n == null) continue;
+            int ny = n.optInt("y", 0);
+            if (ny <= 0 || ny > maxHeaderY) continue;
+            if (!isPhonePeer && n.has("e")) continue;
+            String t = n.optString("t").trim();
+            String d = n.optString("d").trim();
+            if (!t.isEmpty() && headerCount < 8) {
+                if (topHeaders.length() > 0) topHeaders.append('|');
+                topHeaders.append(t).append('@').append(ny);
+                headerCount++;
+            }
+            if (peerLabelMatches(t, peerTrim) || peerLabelMatches(d, peerTrim)) {
+                lastPeerDiag = "matched=" + (!t.isEmpty() ? t : d);
+                return true;
             }
         }
-        return matches >= 1;
+        // 折叠屏平行视界/多窗口兜底：扫描同包名其它 TYPE_APPLICATION 窗口顶部标题栏
+        String pkg = state == null ? "" : state.optString("packageName", "");
+        if (!pkg.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            try {
+                List<AccessibilityWindowInfo> wins = getWindows();
+                if (wins != null) {
+                    for (AccessibilityWindowInfo w : wins) {
+                        if (w == null || w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                        AccessibilityNodeInfo root = w.getRoot();
+                        if (root == null) continue;
+                        try {
+                            if (!pkg.equals(String.valueOf(root.getPackageName()))) continue;
+                            Rect wb = new Rect();
+                            w.getBoundsInScreen(wb);
+                            int wMaxY = wb.top + Math.max(dp(140), Math.round(wb.height() * 0.22f));
+                            JSONArray extra = new JSONArray();
+                            collectNodes(root, extra, sz[0], sz[1], 0);
+                            for (int j = 0; j < extra.length(); j++) {
+                                JSONObject n = extra.optJSONObject(j);
+                                if (n == null || (!isPhonePeer && n.has("e"))) continue;
+                                int ny = n.optInt("y", 0);
+                                if (ny <= 0 || ny > wMaxY) continue;
+                                String t = n.optString("t").trim();
+                                String d = n.optString("d").trim();
+                                if (peerLabelMatches(t, peerTrim) || peerLabelMatches(d, peerTrim)) {
+                                    lastPeerDiag = "matchedWin=" + (!t.isEmpty() ? t : d);
+                                    return true;
+                                }
+                            }
+                        } finally {
+                            try { root.recycle(); } catch (Throwable ignored) {}
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        lastPeerDiag = "peer=" + peerTrim + ",maxY=" + maxHeaderY + ",top=[" + topHeaders + "]";
+        return false;
     }
 
     boolean typeText(String text, float tapX, float tapY, boolean submit, boolean searching,
@@ -3505,19 +3611,54 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 break;
             }
         }
+        // 剥离「手机/系统/自带/内置/本机」等泛化修饰词，防止「打开手机短信/信息应用」被前缀「手机」误匹配成「手机管家」！
+        rest = rest.replaceFirst("^(?:我的)?(?:手机|系统|内置|本机|安卓)?(?:自带的?)?[的\\s]*", "");
         if (rest.isEmpty() || rest.startsWith("我的") || rest.startsWith("这个") || rest.startsWith("那个")
                 || rest.startsWith("第一") || rest.startsWith("第二") || rest.startsWith("全部")
                 || rest.startsWith("更多") || rest.startsWith("上面") || rest.startsWith("下面")) return null;
         try {
             PackageManager pm = ctx.getPackageManager();
             List<InstalledApp> apps = getInstalledApps(ctx, false);
-            // 1) 已安装 App 名称匹配（完整名相等或作为前缀），取最长匹配，避免 "计算器" 被 "计算器xx" 抢走
+            // 0) 拆分斜杠/逗号/空格首段候选词（如 "短信/信息应用" -> ["短信", "信息"]），优先命中同义词与精确包名
+            String headChunk = rest.split("[，,。！？?!\\s]")[0].replaceAll("(?:应用|软件|app)$", "");
+            String[] headTokens = headChunk.split("[/、|]+");
             InstalledApp best = null;
-            for (InstalledApp app : apps) {
-                if (app.lower.length() < 2 || AgentRules.browser(app.pkg)) continue;
-                if ((rest.equals(app.lower) || rest.startsWith(app.lower))
-                        && (best == null || app.lower.length() > best.lower.length())) {
-                    best = app;
+            for (String tok : headTokens) {
+                String tk = tok.trim();
+                if (tk.length() < 2) continue;
+                String known = resolveKnownAppPackage(tk);
+                if (!known.isEmpty()) {
+                    for (InstalledApp app : apps) if (app.pkg.equals(known)) { best = app; break; }
+                    if (best != null) break;
+                    Intent li = pm.getLaunchIntentForPackage(known);
+                    android.content.ComponentName cn = li == null ? null : li.getComponent();
+                    if (cn != null) return new String[]{tk, known, cn.getPackageName() + "/" + cn.getClassName()};
+                }
+                String[] syns = null;
+                if ("短信".equals(tk) || "信息".equals(tk)) syns = new String[]{"短信", "信息"};
+                else if ("相册".equals(tk) || "图库".equals(tk)) syns = new String[]{"相册", "图库"};
+                else if ("闹钟".equals(tk) || "时钟".equals(tk)) syns = new String[]{"闹钟", "时钟"};
+                else if ("电话".equals(tk) || "拨号".equals(tk)) syns = new String[]{"电话", "拨号"};
+                else if ("备忘录".equals(tk) || "笔记".equals(tk) || "便签".equals(tk)) syns = new String[]{"备忘录", "笔记", "便签", "原子笔记", "三星笔记"};
+                else if ("文件管理".equals(tk) || "我的文件".equals(tk)) syns = new String[]{"文件管理", "我的文件"};
+                if (syns != null) {
+                    for (String syn : syns) {
+                        for (InstalledApp app : apps) {
+                            if (app.lower.equals(syn) && !AgentRules.browser(app.pkg)) { best = app; break; }
+                        }
+                        if (best != null) break;
+                    }
+                    if (best != null) break;
+                }
+            }
+            // 1) 已安装 App 名称匹配（完整名相等或作为前缀），取最长匹配，避免 "计算器" 被 "计算器xx" 抢走
+            if (best == null) {
+                for (InstalledApp app : apps) {
+                    if (app.lower.length() < 2 || AgentRules.browser(app.pkg)) continue;
+                    if ((rest.equals(app.lower) || rest.startsWith(app.lower))
+                            && (best == null || app.lower.length() > best.lower.length())) {
+                        best = app;
+                    }
                 }
             }
             // 2) 已知别名（系统设置等）
@@ -3532,10 +3673,11 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     }
                 }
             }
-            // 3) 2~4 字前缀模糊匹配（如 "三角洲" -> "三角洲行动"）
+            // 3) 2~4 字前缀模糊匹配（如 "三角洲" -> "三角洲行动"），排除 "手机/系统/应用/软件" 等泛化前缀
             if (best == null) {
                 for (int len = Math.min(4, rest.length()); len >= 2 && best == null; len--) {
                     String prefix = rest.substring(0, len);
+                    if (prefix.matches("手机|系统|应用|软件|我的|本机|内置|安卓|自带|功能")) continue;
                     for (InstalledApp app : apps) {
                         if (app.lower.length() >= 2 && app.lower.startsWith(prefix) && !AgentRules.browser(app.pkg)) {
                             best = app;

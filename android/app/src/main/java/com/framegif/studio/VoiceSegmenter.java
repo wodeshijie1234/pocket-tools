@@ -29,8 +29,8 @@ final class VoiceSegmenter {
         this.bargeIn = bargeIn;
         this.activeCommand = activeCommand;
         this.endPauseMs = activeCommand ? VoiceCapturePolicy.ACTIVE_END_PAUSE_MS : 640L;
-        // 待命唤醒词最长只录 7 秒，杜绝背景噪声把待命锁死 29 秒导致上传超时！
-        this.maxUtteranceMs = (!activeCommand && !bargeIn) ? 7000L : VoiceCapturePolicy.MAX_UTTERANCE_MS;
+        // 待命唤醒词最长只录 5 秒（够说完唤醒词+短句），大幅缩短上传体积、杜绝嘈杂环境长录超时
+        this.maxUtteranceMs = (!activeCommand && !bargeIn) ? 5000L : VoiceCapturePolicy.MAX_UTTERANCE_MS;
     }
     boolean speaking() { return speaking; }
     double level() { return rms; }
@@ -133,8 +133,8 @@ final class VoiceSegmenter {
         if (!speaking) {
             preRoll.addLast(raw);
             if (preRoll.size() > 8) preRoll.removeFirst();
-            // 主动收音前 2 帧（128ms）先校准环境底噪，避免在嘈杂环境下刚开麦就立刻锁死 30 秒
-            if (activeCommand && warmupFrames < 2) {
+            // 前 2 帧（128ms）校准环境底噪，避免嘈杂环境下刚开麦就立刻把底噪当语音锁死
+            if ((activeCommand || !bargeIn) && warmupFrames < 2) {
                 warmupFrames++;
                 if (rms > floor) floor = Math.min(rms, 600);
                 return becameReady ? Event.READY : Event.NONE;

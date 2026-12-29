@@ -1287,6 +1287,7 @@ public class NativePhoneAgentRunner {
         String lastActionSig = "";
         int repeatCount = 0;
         int prematureFinishRejects = 0;
+        int recipientRejects = 0;
         String lastScreenFp = "";
         int sameScreenStreak = 0;
         int totalScrolls = 0;
@@ -1845,6 +1846,12 @@ public class NativePhoneAgentRunner {
                                 () -> myGen == runGen.get() && sessionActive.get() && (km == null || !km.isKeyguardLocked()),
                                 curPkg, peer);
                         if (!ok && "recipientChanged".equals(svc.getLastTypeDebug())) {
+                            String peerDiag = svc.getLastPeerDiag();
+                            trace("🛡 收件人核对未通过（" + peerDiag + "）");
+                            if (++recipientRejects < 2 && !peer.isEmpty()) {
+                                history.add("#" + turn + " 已拦截发送：当前聊天顶部标题栏未匹配目标收件人「" + peer + "」（" + peerDiag + "）。请先在列表或搜索框点击进入「" + peer + "」的聊天窗口，确认顶部标题显示「" + peer + "」后再输入并发送！");
+                                break;
+                            }
                             failTask(goal, "无法核对当前聊天的收件人，未发送。");
                             return;
                         }
