@@ -1822,6 +1822,37 @@ public class PhoneAgentPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void deleteDeliverable(PluginCall call) {
+        final String name = call.getString("filename", "").trim();
+        if (name.isEmpty() || name.contains("/") || name.contains("\\") || name.contains("..")) {
+            call.reject("无效文件名");
+            return;
+        }
+        IO.execute(() -> {
+            Context ctx = getContext().getApplicationContext();
+            java.io.File file = new java.io.File(new java.io.File(ctx.getCacheDir(), "agent-docs"), name);
+            boolean deletedCache = !file.exists() || file.delete();
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ctx.getContentResolver().delete(
+                            android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                            android.provider.MediaStore.MediaColumns.DISPLAY_NAME + "=? AND "
+                                    + android.provider.MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?",
+                            new String[]{name, "%口袋妖怪%"});
+                } else {
+                    java.io.File dl = new java.io.File(
+                            new java.io.File(android.os.Environment.getExternalStoragePublicDirectory(
+                                    android.os.Environment.DIRECTORY_DOWNLOADS), "口袋妖怪"), name);
+                    if (dl.isFile()) dl.delete();
+                }
+            } catch (Throwable ignored) {}
+            JSObject ret = new JSObject();
+            ret.put("ok", deletedCache);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
     public void appendTaskDiagnosticLog(PluginCall call) {
         final String source = call.getString("source", "chat");
         final String goal = call.getString("goal", "");

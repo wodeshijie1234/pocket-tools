@@ -978,6 +978,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             <div class="codex-file-acts">
               <button type="button" data-open-deliv="${esc(f.name)}">打开</button>
               <button type="button" data-share-deliv="${esc(f.name)}">分享</button>
+              <button type="button" data-del-deliv="${esc(f.name)}" aria-label="删除">删除</button>
             </div>
           </div>`).join('')}</div>`;
         for (const b of filesPanel.querySelectorAll('[data-open-deliv]')) {
@@ -994,6 +995,18 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
               const r=await PhoneAgent.openDeliverable({ filename: b.dataset.shareDeliv, share: true });
               if (!r?.ok) throw new Error(r?.error || '分享失败');
             } catch (err) { showToast(err?.message || '分享失败', true); }
+          };
+        }
+        for (const b of filesPanel.querySelectorAll('[data-del-deliv]')) {
+          b.onclick=async()=>{
+            const fname = b.dataset.delDeliv;
+            if (!await confirmAction('删除该文件？', fname, '删除后无法恢复，将从侧边栏与本地缓存移除。', '删除')) return;
+            try {
+              const r = await PhoneAgent.deleteDeliverable({ filename: fname });
+              if (!r?.ok) throw new Error(r?.error || '删除失败');
+              showToast(`已删除 ${fname}`);
+              await loadDeliverables();
+            } catch (err) { showToast(err?.message || '删除失败', true); }
           };
         }
       } catch {

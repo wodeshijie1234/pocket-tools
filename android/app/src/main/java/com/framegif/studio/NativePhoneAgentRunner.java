@@ -1939,21 +1939,50 @@ public class NativePhoneAgentRunner {
         // 只按"当前前台是不是计算器类 App + 这句话是不是算式"判断，不针对任何具体 App 写死。
         if (tryArithmeticShortcut(svc, g, myGen)) return true;
 
-        if (g.matches("^(回到桌面|返回桌面|回桌面|去桌面|主屏幕)$")) { action = "home"; label = "回到桌面"; }
-        else if (g.matches("^(返回|返回上一页|退回|后退)$")) { action = "back"; label = "返回上一页"; }
-        else if (g.matches("^(打开最近任务|最近任务|切换应用)$")) { action = "recents"; label = "打开最近任务"; }
-        else if (g.matches("^(下拉通知栏|打开通知栏|看通知)$")) { action = "notifications"; label = "打开通知栏"; }
-        else if (g.matches("^(锁屏|熄屏|关屏)$")) { action = "lock_screen"; label = "锁屏"; }
-        else if (g.matches("^(截屏|截图|帮我截屏|帮我截图)$")) { action = "screenshot"; label = "截屏"; }
-        else if (g.matches("^(音量大一点|调大音量|声音大点|大声点|加大音量)$")) { action = "volume_up"; label = "调大音量"; }
-        else if (g.matches("^(音量小一点|调小音量|声音小点|小声点|减小音量)$")) { action = "volume_down"; label = "调小音量"; }
-        else if (g.matches("^(静音|关闭声音|关掉声音)$")) { action = "volume_mute"; label = "静音"; }
-        else if (g.matches("^(往下滑|向下滑|下滑|下一条|下一个|刷下一个|往下翻)$")) { action = "scroll_down"; label = "向下滑动"; }
-        else if (g.matches("^(往上滑|向上滑|上滑|上一条|上一个|往上翻)$")) { action = "scroll_up"; label = "向上滑动"; }
-        else if (g.matches("^(往左滑|向左滑|左滑|下一张)$")) { action = "swipe_left"; label = "向左滑动"; }
-        else if (g.matches("^(往右滑|向右滑|右滑|上一张)$")) { action = "swipe_right"; label = "向右滑动"; }
-        else if (g.matches("^(滑到底|多往下滑一点|多滑一点|快速下滑)$")) { action = "scroll_bottom"; label = "大幅下滑"; }
-        else if (g.matches("^(回到顶部|滑到顶|回到最上面)$")) { action = "scroll_top"; label = "回到顶部"; }
+        // 归一化口语前缀与句末标点（如「帮我往上滑一下。」「再往下滑一下！」），防止漏掉快控落入大模型循环狂滑
+        String gn = g == null ? "" : g.trim()
+                .replaceAll("[。，！？,.!?\\s]+$", "")
+                .replaceAll("^(?:请|帮我|给我|麻烦|再|继续|把屏幕|屏幕)", "");
+
+        // 支持明确次数滑动（如「往下滑两下」「往上滑3次」）：本地精确执行 N 次后立刻结束，不走大模型
+        Matcher nSwipe = Pattern.compile("^(?:往|向)?([上下左右])(?:滑|翻)(?:动)?([1-5一二两三四五])(?:下|次|屏|页)$").matcher(gn);
+        if (nSwipe.matches()) {
+            String dir = nSwipe.group(1);
+            String cntRaw = nSwipe.group(2);
+            int cnt = "一".equals(cntRaw) ? 1 : ("二".equals(cntRaw) || "两".equals(cntRaw)) ? 2
+                    : "三".equals(cntRaw) ? 3 : "四".equals(cntRaw) ? 4 : "五".equals(cntRaw) ? 5
+                    : Integer.parseInt(cntRaw);
+            String sAct = "下".equals(dir) ? "scroll_down" : "上".equals(dir) ? "scroll_up"
+                    : "左".equals(dir) ? "swipe_left" : "swipe_right";
+            String sLbl = "向" + dir + "滑动 " + cnt + " 下";
+            showOverlay("正在" + sLbl + "…", "0ms 直达指令", "running");
+            int[] realSz = svc.getRealScreenSize();
+            boolean allOk = true;
+            for (int k = 0; k < cnt; k++) {
+                if (myGen != runGen.get() || !sessionActive.get()) return true;
+                boolean ok = performNativeAction(svc, sAct, new JSONObject(), 0f, 0f, realSz[0], realSz[1]);
+                if (!ok) allOk = false;
+                if (k + 1 < cnt) sleepQuiet(220L);
+            }
+            finishLocalShortcut(svc, g, sLbl, allOk, myGen, "");
+            return true;
+        }
+
+        if (gn.matches("^(回到桌面|返回桌面|回桌面|去桌面|主屏幕)$")) { action = "home"; label = "回到桌面"; }
+        else if (gn.matches("^(返回|返回上一页|退回|后退|返回一下)$")) { action = "back"; label = "返回上一页"; }
+        else if (gn.matches("^(打开最近任务|最近任务|切换应用)$")) { action = "recents"; label = "打开最近任务"; }
+        else if (gn.matches("^(下拉通知栏|打开通知栏|看通知)$")) { action = "notifications"; label = "打开通知栏"; }
+        else if (gn.matches("^(锁屏|熄屏|关屏)$")) { action = "lock_screen"; label = "锁屏"; }
+        else if (gn.matches("^(截屏|截图|截个屏|截个图)$")) { action = "screenshot"; label = "截屏"; }
+        else if (gn.matches("^(音量大一点|调大音量|声音大点|大声点|加大音量)$")) { action = "volume_up"; label = "调大音量"; }
+        else if (gn.matches("^(音量小一点|调小音量|声音小点|小声点|减小音量)$")) { action = "volume_down"; label = "调小音量"; }
+        else if (gn.matches("^(静音|关闭声音|关掉声音)$")) { action = "volume_mute"; label = "静音"; }
+        else if (gn.matches("^(?:往下滑|向下滑|下滑|往下翻|向下翻|下翻|下一条|下一个|刷下一个|翻下一页|下一页)(?:动)?(?:一下|一屏|一点|一点点|一页|一次|一格|吧|哈)?$")) { action = "scroll_down"; label = "向下滑动"; }
+        else if (gn.matches("^(?:往上滑|向上滑|上滑|往上翻|向上翻|上翻|上一条|上一个|翻上一页|上一页)(?:动)?(?:一下|一屏|一点|一点点|一页|一次|一格|吧|哈)?$")) { action = "scroll_up"; label = "向上滑动"; }
+        else if (gn.matches("^(?:往左滑|向左滑|左滑|下一张)(?:动)?(?:一下|一屏|一点|一次|吧|哈)?$")) { action = "swipe_left"; label = "向左滑动"; }
+        else if (gn.matches("^(?:往右滑|向右滑|右滑|上一张)(?:动)?(?:一下|一屏|一点|一次|吧|哈)?$")) { action = "swipe_right"; label = "向右滑动"; }
+        else if (gn.matches("^(滑到底|多往下滑一点|多滑一点|快速下滑)$")) { action = "scroll_bottom"; label = "大幅下滑"; }
+        else if (gn.matches("^(回到顶部|滑到顶|回到最上面)$")) { action = "scroll_top"; label = "回到顶部"; }
         else if (g.matches("^(点赞|点个赞|双击点赞|双击|点红心)$")) {
             JSONObject screen = svc.captureScreenState(false);
             JSONArray nodes = screen.optJSONArray("nodes");

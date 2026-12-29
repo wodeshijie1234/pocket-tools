@@ -374,8 +374,9 @@ details.chat-reasoning[open]{padding-bottom:2px}
 .codex-file-meta strong {font-size:0.8rem;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .codex-file-meta small {font-size:0.7rem;color:var(--text-2)}
 .codex-file-acts {display:flex;align-items:center;gap:5px;flex:none}
-.codex-file-acts button {min-height:26px;padding:0 9px;border-radius:7px;border:1px solid var(--stroke);background:var(--raise,#f1f3ec);color:var(--text-2);font-size:0.72rem;font-weight:600;cursor:pointer}
+.codex-file-acts button {min-height:26px;padding:0 8px;border-radius:7px;border:1px solid var(--stroke);background:var(--raise,#f1f3ec);color:var(--text-2);font-size:0.72rem;font-weight:600;cursor:pointer}
 .codex-file-acts button[data-open-deliv] {background:var(--blue-soft,rgba(37,99,235,.09));border-color:rgba(37,99,235,.22);color:var(--accent,#2563eb)}
+.codex-file-acts button[data-del-deliv] {background:rgba(239,68,68,.08);border-color:rgba(239,68,68,.22);color:var(--danger,#dc2626)}
 
 /* 回复末尾内联产出文件卡片（一键打开/分享，无需进侧边栏） */
 .chat-deliv-cards {display:flex;flex-direction:column;gap:6px;margin-top:8px}

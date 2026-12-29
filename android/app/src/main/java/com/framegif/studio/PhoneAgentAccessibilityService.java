@@ -2088,14 +2088,54 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         }
     }
 
+    private static boolean matchesLandedText(String expected, String actual) {
+        if (expected == null || actual == null) return false;
+        String exp = expected.trim();
+        String val = actual.trim();
+        if (exp.isEmpty()) return false;
+        if (exp.equals(val)) return true;
+        String cleanVal = val.replaceAll("[\\u200B-\\u200D\\uFEFF]", "").replaceAll("[,，;；\\s]+$", "").trim();
+        if (exp.equals(cleanVal)) return true;
+        // 手机号码/数字输入容错：兼容全品牌短信「收信人」框格式（空格、短横线、括号、+86、逗号、前缀）
+        if (exp.matches("[+0-9\\s\\-()]{5,24}")) {
+            String expDigits = exp.replaceAll("[^0-9]", "");
+            String valDigits = val.replaceAll("[^0-9]", "");
+            if (!expDigits.isEmpty() && !valDigits.isEmpty()) {
+                if (valDigits.equals(expDigits) || valDigits.endsWith(expDigits)) return true;
+                if (valDigits.length() >= 7 && expDigits.endsWith(valDigits)) return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean didTextLand(AccessibilityNodeInfo node, String expected) {
         if (node == null || expected == null || expected.isEmpty()) return false;
         try {
             if (!node.refresh() || node.isPassword() || !node.isVisibleToUser()) return false;
-            return expected.trim().equals(fieldValue(node));
+            return matchesLandedText(expected, fieldValue(node));
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    private boolean screenShowsPhoneChip(String expected) {
+        if (expected == null) return false;
+        String exp = expected.trim();
+        if (!exp.matches("[+0-9\\s\\-]{7,24}")) return false;
+        String expDigits = exp.replaceAll("[^0-9]", "");
+        if (expDigits.length() < 7) return false;
+        try {
+            JSONObject cur = captureScreenState(false);
+            JSONArray nodes = cur.optJSONArray("nodes");
+            if (nodes == null) return false;
+            for (int i = 0; i < nodes.length(); i++) {
+                String t = nodes.optJSONObject(i).optString("t", "");
+                if (t.isEmpty()) continue;
+                String d = t.replaceAll("[^0-9]", "");
+                if (d.contains(expDigits)) return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     private AccessibilityNodeInfo findEditableAcrossWindows(float tapX, float tapY, boolean focusedOnly) {
@@ -2370,14 +2410,29 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         if (peer.isEmpty()) return true;
         JSONArray nodes = state.optJSONArray("nodes");
         int[] sz = getRealScreenSize();
-        int maxHeaderY = Math.max(getStatusBarHeight() + dp(110), Math.round(sz[1] * 0.16f));
-        String peerLow = peer.trim().toLowerCase(Locale.ROOT);
+        String peerTrim = peer.trim();
+        String peerLow = peerTrim.toLowerCase(Locale.ROOT);
+        boolean isPhonePeer = peerTrim.matches("[+0-9\\s\\-()]{7,24}");
+        String peerDigits = isPhonePeer ? peerTrim.replaceAll("[^0-9]", "") : "";
+        int maxHeaderY = isPhonePeer
+                ? Math.max(getStatusBarHeight() + dp(160), Math.round(sz[1] * 0.28f))
+                : Math.max(getStatusBarHeight() + dp(110), Math.round(sz[1] * 0.16f));
         int matches = 0;
         for (int i = 0; nodes != null && i < nodes.length(); ++i) {
             JSONObject n = nodes.optJSONObject(i);
-            if (n == null || n.has("e") || n.optInt("y") <= 0 || n.optInt("y") > maxHeaderY) continue;
+            if (n == null || n.optInt("y") <= 0 || n.optInt("y") > maxHeaderY) continue;
+            // 新建短信页（小米/三星/华为/OPPO/vivo/Google Messages）顶部收信人框本身是可编辑节点，手机号核验允许匹配；
+            // 普通联系人名仍排除输入框，避免把正文草稿误判为标题栏联系人。
+            if (!isPhonePeer && n.has("e")) continue;
             String t = n.optString("t").trim();
             if (t.isEmpty()) continue;
+            if (isPhonePeer && peerDigits.length() >= 7) {
+                String tDigits = t.replaceAll("[^0-9]", "");
+                if (!tDigits.isEmpty() && (tDigits.contains(peerDigits) || (tDigits.length() >= 7 && peerDigits.endsWith(tDigits)))) {
+                    matches++;
+                    continue;
+                }
+            }
             String tLow = t.toLowerCase(Locale.ROOT);
             if (tLow.equals(peerLow)
                     || tLow.startsWith(peerLow + "(")
@@ -2463,7 +2518,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 if (submit && tapX > 0 && tapY > 0 && !needTap &&
                         !bounds.contains(Math.round(tapX), Math.round(tapY))) return false;
                 if (!searching && !fieldValue(target).isEmpty()) {
-                    if (!fieldValue(target).equals(text.trim())) {
+                    if (!matchesLandedText(text, fieldValue(target))) {
                         lastTypeDebug = "draftConflict";
                         return false;
                     }
@@ -2484,10 +2539,34 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     target = findEditableAcrossWindows(tapX, tapY, true);
                 }
                 if (submit) return submitAndVerify(text, pkg, target, action, searching, active, peer);
-                try { Thread.sleep(120); } catch (InterruptedException ignored) {}
+                try { Thread.sleep(150); } catch (InterruptedException ignored) {}
                 boolean landed = target != null && didTextLand(target, text);
-                lastTypeDebug = landed ? "inputVerified" : "inputUnconfirmed";
-                return landed;
+                if (!landed) {
+                    // 三星/OPPO/vivo/Google Messages 在输入收信人时可能动态切换焦点到子输入框，重取当前焦点节点再校验
+                    AccessibilityNodeInfo refocused = findEditableAcrossWindows(tapX, tapY, true);
+                    if (refocused != null) {
+                        if (didTextLand(refocused, text)) {
+                            landed = true;
+                        } else if (target == null) {
+                            target = refocused;
+                        }
+                    }
+                }
+                if (!landed && screenShowsPhoneChip(text)) {
+                    lastTypeDebug = "inputChipVerified";
+                    return true;
+                }
+                if (landed) {
+                    lastTypeDebug = "inputVerified";
+                    return true;
+                }
+                String observed = target != null ? fieldValue(target) : "";
+                if (!observed.isEmpty()) {
+                    lastTypeDebug = "inputUnconfirmed(val=" + (observed.length() > 24 ? observed.substring(0, 24) : observed) + ")";
+                    return false;
+                }
+                // IME 静默未落字（输入框仍为空）：继续回落到 ACTION_SET_TEXT / 剪贴板粘贴兜底，不直接放弃！
+                lastTypeDebug = "imeEmptyFallback";
             }
             if (!active.getAsBoolean()) return false;
             if (target == null) {

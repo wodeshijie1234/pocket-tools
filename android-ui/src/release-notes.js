@@ -1,9 +1,19 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.1';
+export const APP_VERSION = '5.14.2';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.2',
+    date: '2026-12-29',
+    title: '口语滑动 0ms 精准快控 + 全品牌短信收信人输入核验修复 + 侧边栏文件支持删除',
+    items: [
+      '修复「往上滑一下 / 往下滑一下」等口语滑动指令漏掉快控导致不停狂滑的问题：自动归一化口语前缀与标点，支持单次与精确次数（如「往下滑两下」「上滑3次」）0ms 本地直控；',
+      '修复跨全品牌机型（小米、三星 OneUI、华为/荣耀、OPPO/一加、vivo/iQOO、Google Messages）发短信时收信人栏因号码格式化（空格/短横线/括号/+86/收信人胶囊）或动态切换焦点导致的 inputUnconfirmed / recipientChanged 误判，并补齐输入法空落字自动回落粘贴兜底；',
+      '侧边栏「我的文件」新增「删除」按钮，支持二次确认后同步清理缓存与下载目录并即时刷新列表。'
+    ]
+  },
   {
     version: '5.14.1',
     date: '2026-12-29',
