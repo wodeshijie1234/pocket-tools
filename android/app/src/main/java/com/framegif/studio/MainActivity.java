@@ -159,18 +159,23 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void navigateWebViewToChat() {
-        if (!pendingNavigateToChat || bridge == null || bridge.getWebView() == null) return;
+        if (!pendingNavigateToChat) return;
         final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
         final int[] attempts = {0};
         final Runnable[] task = new Runnable[1];
         task[0] = () -> {
-            if (!pendingNavigateToChat || isFinishing() || isDestroyed() || bridge == null || bridge.getWebView() == null) return;
+            if (!pendingNavigateToChat || isFinishing() || isDestroyed()) return;
             attempts[0]++;
+            if (bridge == null || bridge.getWebView() == null) {
+                // WebView 还没挂好（冷启动/进程重建），继续等，别把这次跳转丢了
+                if (attempts[0] < 40) h.postDelayed(task[0], 300L);
+                return;
+            }
             bridge.getWebView().evaluateJavascript(
                 "typeof window.__pocketNavigate==='function' ? (window.__pocketNavigate('chat')===true) : false", value -> {
                     if (value != null && value.contains("true")) {
                         pendingNavigateToChat = false;
-                    } else if (attempts[0] < 25) {
+                    } else if (attempts[0] < 40) {
                         h.postDelayed(task[0], 300L);
                     }
                 });
@@ -215,6 +220,8 @@ public class MainActivity extends BridgeActivity {
 
     @Override public void onResume() {
         super.onResume();
+        // 用户点「停止」后按返回回到本 App（有些机型无障碍拦不到返回键，只是退回本 App）：自动切到语音对话页待命
+        if (PhoneAgentAccessibilityService.consumeBackToChatArm()) pendingNavigateToChat = true;
         if (pendingNavigateToChat) navigateWebViewToChat();
         if (bridge != null) bridge.getWebView().evaluateJavascript(
             "window.dispatchEvent(new Event('frame-resume'))", null);
