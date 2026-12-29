@@ -1971,6 +1971,13 @@ public class NativePhoneAgentRunner {
                 .replaceAll("[。，！？,.!?\\s]+$", "")
                 .replaceAll("^(?:请|帮我|给我|麻烦|再|继续|把屏幕|屏幕)", "")
                 .replaceAll("^(?:缓慢地?|慢慢地?|轻轻地?|快速地?|轻点|快点)(?:的)?", "");
+        String gnApp = gn.replaceAll("(?i)a\\.?\\s*p\\.?\\s*p\\.?", "app").replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
+        if (gnApp.matches("^(?:回到|返回|回|切回|打开|切到)(?:本|我的)?(?:app|应用|软件|口袋妖怪|口袋|助手|对话页?)$")) {
+            showOverlay("正在返回口袋妖怪…", "0ms 直达指令", "running");
+            bringAppToForegroundForChat();
+            finishLocalShortcut(svc, g, "返回口袋妖怪", true, myGen, appCtx.getPackageName());
+            return true;
+        }
 
         // 支持明确次数滑动（如「往下滑两下」「往上滑3次」）：本地精确执行 N 次后立刻结束，不走大模型
         Matcher nSwipe = Pattern.compile("^(?:往|向)?([上下左右])(?:滑|翻)(?:动)?([1-5一二两三四五])(?:下|次|屏|页)$").matcher(gn);

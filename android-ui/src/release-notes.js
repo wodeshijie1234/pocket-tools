@@ -1,9 +1,17 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.5';
+export const APP_VERSION = '5.14.6';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.6',
+    date: '2026-12-29',
+    title: '新增「返回本应用」0ms 语音快控，毫秒级直达回前台',
+    items: [
+      '新增本地 0ms「返回本应用」语音快控，支持口语指令直接拉起口袋妖怪回到前台对话页，避免落入多步规划来回切换。'
+    ]
+  },
   {
     version: '5.14.5',
     date: '2026-12-29',
