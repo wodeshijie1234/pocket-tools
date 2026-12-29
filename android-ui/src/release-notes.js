@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.13.0';
+export const APP_VERSION = '5.13.1';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.13.1',
+    date: '2026-12-29',
+    title: '全量内置工具接入智能体对话（16 工具）+ 修复短信定时任务创建 + 全任务日志诊断无死角留痕',
+    items: ['将跨屏快传码（离线二维码生成）、牌局计分器、离线图片识字（ML Kit）与一键直达任意内置工具全部接入对话，智能体已支持 16 项工具直调；修复「2分钟后用卡1发短信给手机号…」被定时校验误拒的问题（自动剥离重复时间前缀、放宽收件人包含核验）；彻底打通「设置 → 日志诊断」全量留痕，任何对话任务、语音后台任务、定时任务创建与执行均 100% 落盘并支持一键导出分享。']
+  },
   {
     version: '5.13.0',
     date: '2026-12-29',

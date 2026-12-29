@@ -3,11 +3,20 @@ import { downloadAuthedImageDataUrl, probeHttp } from './net-bridge.js';
 import { PLATFORM_LABELS, parseAggregateLink } from './aggregate-parser.js';
 import { searchCinema } from './cinema-api.js';
 import { ZIMAGE_DEFAULT_KEY, ZIMAGE_DEFAULT_URL } from './sticker-engine.js';
+import { encodeQrMatrix, renderQrToCanvas } from './qr-encode.js';
+import { readFile } from './chat-files.js';
 
 const PhoneAgent = registerPlugin('PhoneAgent');
+const OcrPlugin = registerPlugin('Ocr');
 const MONITOR_STORE_KEY = 'frame_monitor_v1';
 const DAYS_KEY = 'frame_days_v1';
+const SCORE_KEY = 'frame_score_v1';
 const STICKER_CFG_KEY = 'pocket.stickerai.zimage.v1';
+
+function hasNativeOcr() {
+  const headers = window.Capacitor?.PluginHeaders;
+  return Array.isArray(headers) && headers.some(p => p.name === 'Ocr');
+}
 
 function hasNativePhoneAgent() {
   const headers = window.Capacitor?.PluginHeaders;
@@ -47,7 +56,11 @@ export const CHAT_TOOL_META = {
   manage_countdown: { label: '纪念日与倒计时', icon: '📅' },
   control_phone: { label: '跨应用手机操控', icon: '📱' },
   schedule_task: { label: '定时任务', icon: '⏰' },
-  save_file: { label: '保存文件到手机', icon: '💾' }
+  save_file: { label: '保存文件到手机', icon: '💾' },
+  generate_qrcode: { label: '生成二维码', icon: '🔳' },
+  manage_scoreboard: { label: '牌局计分器', icon: '🏆' },
+  ocr_image: { label: '离线图片识字', icon: '🔍' },
+  open_app_tool: { label: '打开内置工具', icon: '🧰' }
 };
 
 export const CHAT_TOOL_SCHEMAS = [
@@ -220,13 +233,77 @@ export const CHAT_TOOL_SCHEMAS = [
         required: ['filename', 'content']
       }
     }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'generate_qrcode',
+      description: '调用内置「跨屏快传码」引擎离线生成高清二维码图片，支持普通文本/网址，或 Wi-Fi 快捷连接二维码。',
+      parameters: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: '要编码进二维码的文字或链接（普通二维码必填）' },
+          wifiSsid: { type: 'string', description: '可选：Wi-Fi 名称（生成 Wi-Fi 连接码时填写）' },
+          wifiPass: { type: 'string', description: '可选：Wi-Fi 密码' },
+          wifiEnc: { type: 'string', enum: ['WPA', 'WEP', 'nopass'], description: '可选：Wi-Fi 加密方式，默认 WPA' }
+        }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'manage_scoreboard',
+      description: '操作内置「牌局计分器」（麻将/斗地主/桌游）：查看当前比分、给玩家加减分、设置玩家名单、撤销上一笔或清零重置。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['list', 'add_score', 'set_players', 'undo', 'reset'], description: 'list 查看比分，add_score 加减分，set_players 重设玩家名单，undo 撤销上一笔，reset 全部清零' },
+          player: { type: 'string', description: '玩家名称（add_score 时填写，支持模糊匹配）' },
+          delta: { type: 'number', description: '加减分值，如 10 或 -20（add_score 时填写）' },
+          players: { type: 'array', items: { type: 'string' }, description: '玩家名数组，如 ["张三","李四","王五"]（set_players 时填写）' }
+        },
+        required: ['action']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'ocr_image',
+      description: '调用本机离线 ML Kit「图片识字」提取用户本轮或最近发送的图片中的文字（不联网、不传图、零费用）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          imageIndex: { type: 'number', description: '可选：识别第几张图片（从 0 开始，默认 0）' }
+        }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'open_app_tool',
+      description: '直接跳转到本 App 内置的任意工具或设置页面：动图工坊(gif)、AI表情包(stickerai)、全网去水印(douyin)、文档转换(docstudio)、图片识字(ocrtool)、定时任务(schedtask)、口袋影院(cinema)、GitHub AI热榜(aihot)、服务监控(monitor)、纪念与倒数日(days)、牌局计分器(score)、跨屏快传码(qrflow)、加密暗盒(vault)、日志诊断(diagnostics)、授权管理(auth)。',
+      parameters: {
+        type: 'object',
+        properties: {
+          tool: {
+            type: 'string',
+            enum: ['gif', 'stickerai', 'douyin', 'docstudio', 'ocrtool', 'schedtask', 'cinema', 'aihot', 'monitor', 'days', 'score', 'qrflow', 'vault', 'diagnostics', 'auth'],
+            description: '内置工具标识'
+          }
+        },
+        required: ['tool']
+      }
+    }
   }
 ];
 
 export const FALLBACK_TOOL_PROMPT = [
-  '【可用工具协议】当需要实时信息、网页读取、去水印解析、影院搜片、AI生图、查监控、管理倒计时、保存文件到手机或操控手机时，可输出工具调用块（可输出多个）：',
+  '【可用工具协议】当需要实时信息、网页读取、去水印解析、影院搜片、AI生图、查监控、管理倒计时、生成二维码、牌局计分、离线图片识字、打开内置工具、保存文件到手机或操控手机时，可输出工具调用块（可输出多个）：',
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
-  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal)、schedule_task(goal,time,delayMinutes,type,repeat)。',
+  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、ocr_image(imageIndex)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal)、schedule_task(goal,time,delayMinutes,type,repeat)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。'
 ].join('\n');
 
@@ -1118,6 +1195,150 @@ async function runSaveFile(args) {
   }
 }
 
+function runGenerateQrcode(args) {
+  const ssid = String(args?.wifiSsid || '').trim();
+  const escWifi = s => String(s || '').replace(/([\\;,:"])/g, '\\$1');
+  let payload = String(args?.text || '').trim();
+  let title = payload;
+  if (ssid) {
+    const enc = String(args?.wifiEnc || 'WPA').trim() || 'WPA';
+    const pass = String(args?.wifiPass || '');
+    payload = enc === 'nopass' || !pass ? `WIFI:T:nopass;S:${escWifi(ssid)};;` : `WIFI:T:${enc};S:${escWifi(ssid)};P:${escWifi(pass)};;`;
+    title = `Wi-Fi：${ssid}`;
+  }
+  if (!payload) return { ok: false, summary: '请提供要生成二维码的文字、链接或 Wi-Fi 名称', result: { error: 'missing text' } };
+  try {
+    const matrix = encodeQrMatrix(payload, 'M');
+    const canvas = document.createElement('canvas');
+    renderQrToCanvas(canvas, matrix, { theme: 'classic', pixelSize: 640 });
+    const dataUrl = canvas.toDataURL('image/png');
+    return {
+      ok: true,
+      summary: `已离线生成二维码（${matrix.size}×${matrix.size}）`,
+      result: { ok: true, content: title, size: matrix.size, version: matrix.version },
+      card: { kind: 'image', dataUrl, prompt: `二维码 · ${title.slice(0, 60)}` }
+    };
+  } catch (e) {
+    return { ok: false, summary: `二维码生成失败：${e?.message || '内容过长'}`, result: { error: String(e?.message || e) } };
+  }
+}
+
+function runManageScoreboard(args) {
+  const action = String(args?.action || 'list').trim().toLowerCase();
+  let state;
+  try {
+    state = JSON.parse(localStorage.getItem(SCORE_KEY) || 'null');
+  } catch { state = null; }
+  if (!state || !Array.isArray(state.players) || state.players.length < 2) {
+    state = {
+      players: [
+        { id: 'p1', name: '东家', score: 0 },
+        { id: 'p2', name: '南家', score: 0 },
+        { id: 'p3', name: '西家', score: 0 },
+        { id: 'p4', name: '北家', score: 0 }
+      ],
+      logs: []
+    };
+  }
+  if (!Array.isArray(state.logs)) state.logs = [];
+  const save = () => { try { localStorage.setItem(SCORE_KEY, JSON.stringify(state)); } catch {} };
+  const toCard = heading => ({
+    kind: 'kv',
+    title: heading,
+    rows: state.players.map(p => ({
+      title: p.name,
+      sub: state.logs.length ? `累计 ${state.logs.length} 笔流水` : '尚未计分',
+      badge: p.score > 0 ? `+${p.score}` : String(p.score),
+      ok: p.score >= 0
+    }))
+  });
+
+  if (action === 'set_players') {
+    const names = Array.isArray(args?.players) ? args.players.map(x => String(x || '').trim()).filter(Boolean).slice(0, 8) : [];
+    if (names.length < 2) return { ok: false, summary: '至少需要 2 名玩家', result: { error: 'need >= 2 players' } };
+    state.players = names.map((name, i) => ({ id: `p_${Date.now().toString(36)}_${i}`, name, score: 0 }));
+    state.logs = [];
+    save();
+    return { ok: true, summary: `已设置 ${names.length} 名玩家并清零`, result: state, card: toCard('🏆 牌局计分器 · 新开局') };
+  }
+  if (action === 'reset') {
+    state.players = state.players.map(p => ({ ...p, score: 0 }));
+    state.logs = [];
+    save();
+    return { ok: true, summary: '已将所有玩家分数清零', result: state, card: toCard('🏆 牌局计分器 · 已重置') };
+  }
+  if (action === 'undo') {
+    const last = state.logs.pop();
+    if (!last) return { ok: false, summary: '当前没有可撤销的计分记录', result: state };
+    const target = state.players.find(p => p.id === last.playerId || p.name === last.name);
+    if (target) target.score -= Number(last.delta || 0);
+    save();
+    return { ok: true, summary: `已撤销 ${last.name} ${last.delta > 0 ? '+' : ''}${last.delta} 分`, result: state, card: toCard('🏆 牌局计分器 · 已撤销') };
+  }
+  if (action === 'add_score') {
+    const name = String(args?.player || '').trim();
+    const delta = Number(args?.delta);
+    if (!name || !Number.isFinite(delta) || delta === 0) {
+      return { ok: false, summary: '请指明玩家名称与非零分值', result: { error: 'invalid player or delta' } };
+    }
+    let p = state.players.find(x => x.name === name) || state.players.find(x => x.name.includes(name) || name.includes(x.name));
+    if (!p && state.players.length < 8) {
+      p = { id: `p_${Date.now().toString(36)}`, name, score: 0 };
+      state.players.push(p);
+    }
+    if (!p) return { ok: false, summary: `未找到玩家「${name}」（最多 8 人）`, result: state };
+    p.score += delta;
+    state.logs.push({ id: `l_${Date.now().toString(36)}`, playerId: p.id, name: p.name, delta, ts: Date.now() });
+    save();
+    return {
+      ok: true,
+      summary: `${p.name} ${delta > 0 ? '+' : ''}${delta} 分（当前 ${p.score > 0 ? '+' : ''}${p.score} 分）`,
+      result: state,
+      card: toCard('🏆 牌局计分器 · 最新比分')
+    };
+  }
+  return { ok: true, summary: state.players.map(p => `${p.name}:${p.score}`).join('，'), result: state, card: toCard('🏆 牌局计分器 · 当前比分') };
+}
+
+async function runOcrImage(args, abortHook) {
+  if (!hasNativeOcr()) {
+    return { ok: false, summary: '离线图片识字仅在手机 App 内可用', result: { error: 'native OCR only' } };
+  }
+  const files = Array.isArray(abortHook?.imageFiles) ? abortHook.imageFiles : [];
+  const idx = Math.max(0, Number(args?.imageIndex) || 0);
+  const meta = files[idx] || files[0];
+  if (!meta?.id) {
+    return { ok: false, summary: '请先在对话框点「+」附带一张图片，再让我识别文字', result: { error: 'no image attached' } };
+  }
+  const rec = await readFile(meta.id).catch(() => null);
+  const raw = String(rec?.dataUrl || '');
+  const b64 = raw.includes(',') ? raw.split(',')[1] : raw;
+  if (!b64) return { ok: false, summary: '图片读取失败，请重新附带图片', result: { error: 'empty image' } };
+  const res = await OcrPlugin.recognizeText({ imageBase64: b64 });
+  if (!res?.ok) return { ok: false, summary: `识字失败：${res?.error || '未知错误'}`, result: { error: res?.error || 'ocr failed' } };
+  const text = String(res.text || '').trim();
+  return {
+    ok: true,
+    summary: text ? `离线识别出 ${text.length} 字` : '未识别出文字',
+    result: { ok: true, text, blocks: res.blocks || 0, filename: meta.name || '图片' }
+  };
+}
+
+function runOpenAppTool(args) {
+  const TOOL_LABELS = {
+    gif: '动图工坊', stickerai: 'AI 表情包', douyin: '全网去水印', docstudio: '文档转换',
+    ocrtool: '图片识字', schedtask: '定时任务', cinema: '口袋影院', aihot: 'GitHub AI 热榜',
+    monitor: '服务监控', days: '纪念与倒数日', score: '牌局计分器', qrflow: '跨屏快传码',
+    vault: '加密暗盒', diagnostics: '日志诊断', auth: '系统与授权管理'
+  };
+  const tool = String(args?.tool || '').trim();
+  if (!TOOL_LABELS[tool]) return { ok: false, summary: `未找到内置工具：${tool}`, result: { error: 'unknown tool' } };
+  if (typeof window.__pocketNavigate === 'function') {
+    setTimeout(() => { try { window.__pocketNavigate(tool); } catch {} }, 120);
+  }
+  return { ok: true, summary: `已为你打开「${TOOL_LABELS[tool]}」`, result: { ok: true, tool, label: TOOL_LABELS[tool] } };
+}
+
 export async function executeChatTool(name, rawArgs, request='', abortHook) {
   const args = parseToolArguments(rawArgs);
   if (typeof window.__mockChatTool === 'function') {
@@ -1153,6 +1374,10 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
       case 'manage_countdown': return runManageCountdown(args);
       case 'control_phone': return await runControlPhone(args.goal || args.command || args.instruction || args.action || args.text, abortHook, request);
       case 'schedule_task': return await runScheduleTask(args, request);
+      case 'generate_qrcode': return runGenerateQrcode(args);
+      case 'manage_scoreboard': return runManageScoreboard(args);
+      case 'ocr_image': return await runOcrImage(args, abortHook);
+      case 'open_app_tool': return runOpenAppTool(args);
       case 'save_file': {
         const intent = String(request).replace(/\s+/g,'');
         if (!/(导出|保存|下载到|(?:制作|生成|整理|做|给我|发我|要|写|转|输出|存|把(?:这个|这份|上面|该)|将(?:这个|这份|上面|该)).{0,80}(?:文档|表格|文件|excel|word|xlsx|docx|markdown|md|csv|txt|html|svg|json|pdf))/i.test(intent)

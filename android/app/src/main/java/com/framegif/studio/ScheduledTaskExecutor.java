@@ -151,6 +151,8 @@ public final class ScheduledTaskExecutor {
             res = new RunResult(false, "执行异常：" + msg, 0L, null);
         } finally {
             ScheduledTaskStore.completeOrReschedule(ctx, taskId, res.ok, res.summary, res.durationMs, res.traces);
+            TaskDiagnosticLogStore.record(ctx.getApplicationContext(), "sched", task.optString("goal", "定时任务"),
+                    res.ok, res.summary, System.currentTimeMillis() - Math.max(0L, res.durationMs), res.durationMs, "", res.traces);
         }
     }
 

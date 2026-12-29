@@ -32,9 +32,12 @@ public class ScheduledTaskPlugin extends Plugin {
         try {
             JSONObject data = call.getData();
             String request = data.optString("request", "");
+            if (!"notify".equals(type)) {
+                goal = FileDelivery.stripLeadingWhen(goal);
+            }
             if ("chat".equals(source) && !request.isEmpty()) {
                 if (!FileDelivery.validSchedule(request, goal, "notify".equals(type)))
-                    throw new IllegalArgumentException("未能核对定时指令、目标或收件人，未创建任务");
+                    throw new IllegalArgumentException("未能核对定时指令、目标或收件人（request=" + request + " / goal=" + goal + "），未创建任务");
                 repeat = request.matches("(?s).*(每天|每日).*") ? "daily" : "once";
             }
             long triggerAt = TaskTime.resolve(data.optString("time", ""), data.optDouble("delayMinutes", 0),
@@ -49,9 +52,13 @@ public class ScheduledTaskPlugin extends Plugin {
             ret.put("exactAllowed", exactAllowed());
             call.resolve(ret);
         } catch (Throwable t) {
+            String errMsg = t.getMessage() == null ? "创建失败" : t.getMessage();
+            TaskDiagnosticLogStore.record(getContext().getApplicationContext(), "sched", goal, false, errMsg,
+                    System.currentTimeMillis(), 0L, "",
+                    java.util.Arrays.asList("来源=" + source + " 类型=" + type, "参数=" + String.valueOf(call.getData()), "错误=" + errMsg));
             JSObject err = new JSObject();
             err.put("ok", false);
-            err.put("error", t.getMessage() == null ? "创建失败" : t.getMessage());
+            err.put("error", errMsg);
             call.resolve(err);
         }
     }

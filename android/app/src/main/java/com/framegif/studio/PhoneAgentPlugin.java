@@ -1775,6 +1775,33 @@ public class PhoneAgentPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void appendTaskDiagnosticLog(PluginCall call) {
+        final String source = call.getString("source", "chat");
+        final String goal = call.getString("goal", "");
+        final boolean ok = !Boolean.FALSE.equals(call.getBoolean("ok", true));
+        final String summary = call.getString("summary", "");
+        final long durationMs = call.getLong("durationMs", 0L);
+        final String pkg = call.getString("pkg", "");
+        final com.getcapacitor.JSArray stepsArr = call.getArray("steps");
+        IO.execute(() -> {
+            java.util.List<String> steps = new java.util.ArrayList<>();
+            if (stepsArr != null) {
+                for (int i = 0; i < stepsArr.length(); i++) {
+                    String s = stepsArr.optString(i, "");
+                    if (!s.isEmpty()) steps.add(s);
+                }
+            }
+            long dur = Math.max(0L, durationMs);
+            String id = TaskDiagnosticLogStore.record(getContext().getApplicationContext(), source, goal, ok,
+                    summary, System.currentTimeMillis() - dur, dur, pkg, steps);
+            JSObject ret = new JSObject();
+            ret.put("ok", !id.isEmpty());
+            ret.put("id", id);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
     public void getTaskDiagnosticLogs(PluginCall call) {
         IO.execute(() -> {
             try {

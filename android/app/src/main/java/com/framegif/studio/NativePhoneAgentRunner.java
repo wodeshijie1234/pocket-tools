@@ -272,8 +272,6 @@ public class NativePhoneAgentRunner {
 
     private synchronized void fireVoiceTurn(String goal, String summary, boolean ok) {
         if (staleWorker() || oneShot || chatSource) return;
-        VoiceTurnListener l = voiceTurnListener;
-        if (l == null) return;
         List<String> snap;
         synchronized (currentTurnTraces) {
             snap = new ArrayList<>(currentTurnTraces);
@@ -281,6 +279,8 @@ public class NativePhoneAgentRunner {
         long durMs = Math.max(0L, android.os.SystemClock.elapsedRealtime() - turnStartMs);
         TaskDiagnosticLogStore.record(appCtx, "voice", goal == null ? "" : goal, ok,
                 summary == null ? "" : summary, System.currentTimeMillis() - durMs, durMs, "", snap);
+        VoiceTurnListener l = voiceTurnListener;
+        if (l == null) return;
         try { l.onVoiceTurn(goal == null ? "" : goal, summary == null ? "" : summary, ok, snap, durMs); } catch (Throwable ignored) {}
     }
 

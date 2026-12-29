@@ -87,6 +87,18 @@ final class FileDelivery {
         return s.matches(".*(?:再|然后|接着|顺便|并|之后|完了|完成后)(?:设置|设|定|加|添加|创建|新建|帮我设).{0,16}(?:闹钟|提醒|定时).*");
     }
 
+    /** Strip an accidentally echoed leading time phrase (e.g. "2分钟后...") from a scheduled task goal. */
+    static String stripLeadingWhen(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        Matcher m = WHEN.matcher(s);
+        if (m.find() && m.start() <= 4) {
+            String rest = s.substring(m.end()).replaceAll("^[\\s，,。：:、]+", "").trim();
+            if (!rest.isEmpty()) return rest;
+        }
+        return s;
+    }
+
     /** Compare the future operation with the original request. Never use a proposed recipient alone. */
     static boolean validSchedule(String request, String goal, boolean notify) {
         if (!scheduled(request) || goal == null || goal.trim().isEmpty()) return false;
@@ -95,7 +107,10 @@ final class FileDelivery {
         if (scheduled(goal) || managesSchedule(goal) || previous(goal) || previous(request)) return false;
         if (AgentRules.messageRequested(goal)) {
             String originalPeer = AgentRules.messagePeer(request);
-            if (!originalPeer.isEmpty() && !originalPeer.equals(AgentRules.messagePeer(goal))) return false;
+            if (!originalPeer.isEmpty()) {
+                String goalPeer = AgentRules.messagePeer(goal);
+                if (!originalPeer.equals(goalPeer) && !goal.contains(originalPeer)) return false;
+            }
             if (request.contains("微信") && !goal.contains("微信")) return false;
             if (request.toLowerCase(Locale.ROOT).contains("qq") && !goal.toLowerCase(Locale.ROOT).contains("qq")) return false;
         }

@@ -1639,6 +1639,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           run.delivering=delivery;
           run.phone=delivery || fnName==='control_phone';
           if (visible(st,t)) controls(getRoot(),st,t);
+          const recentImages = (t?.messages || []).slice().reverse().find(m => m.role === 'user' && Array.isArray(m.files) && m.files.some(f => f?.kind === 'image'))?.files?.filter(f => f?.kind === 'image') || [];
+          hook.imageFiles = recentImages;
           const execution = executeChatTool(fnName, fnArgs, instruction, hook);
           if (firstTool && round === 0) onQueued?.(true);
           const execRes = await run.wait(execution);
@@ -1729,6 +1731,26 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           reply.doneAt ||= clockTime(Date.now());
           save();
           if (visible(st,t)) updateReply(getRoot(),reply);
+          // 任何对话任务（纯问答、工具调用、控机、报错、手动停止）全部自动写入「设置 → 日志诊断」
+          if (hasPhoneAgent() && typeof PhoneAgent.appendTaskDiagnosticLog === 'function') {
+            const diagSteps = [
+              `模式=${chatExecMode()} · 模型=${reply.model || model} · HTTP=${reply.status || '-'} · 首字=${reply.ttftMs || 0}ms · 总耗时=${reply.totalMs || 0}ms`
+            ];
+            for (const lg of (reply.toolLogs || [])) {
+              diagSteps.push(`[工具 ${lg.name}] ${lg.state === 'err' ? '失败' : '成功'} · ${lg.summary || ''}`);
+            }
+            if (reply.error) diagSteps.push(`错误：${reply.error}`);
+            if (reply.stopped) diagSteps.push('用户手动停止');
+            if (reply.content) diagSteps.push(`回复摘要：${String(reply.content).slice(0, 180)}`);
+            PhoneAgent.appendTaskDiagnosticLog({
+              source: 'chat',
+              goal: String(instruction || '').slice(0, 120),
+              ok: !reply.error && !reply.stopped && !(reply.toolLogs || []).some(l => l.state === 'err'),
+              summary: reply.error || (reply.stopped ? '已停止' : String(reply.content || '').slice(0, 140)),
+              durationMs: reply.totalMs || 0,
+              steps: diagSteps
+            }).catch(() => {});
+          }
         }
         if (visible(st,t)) controls(getRoot(),st,t);
       }
