@@ -832,7 +832,6 @@ export function createDocStudioController({ showToast }) {
           return;
         }
       } catch { /* 落回在线方案 */ }
-      finally { if (ocrBtn) ocrBtn.disabled = false; }
     }
     const station = getActiveRelayStation();
     if (!station) {

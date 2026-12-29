@@ -64,34 +64,31 @@ export function createChengkongShell({navigate,showToast,getSummaries,getLifeSum
     if (request!==scheduleRevision) return;
     if(cntEl) cntEl.textContent=list.length ? `全部 ${list.length} 个` : '新建';
     if(!list.length){
-      card.innerHTML=`<button type="button" class="sd-next is-empty" data-q-tool="schedtask"><span class="sd-l"><small>定时任务</small><b>--:--</b></span><span class="sd-r"><strong>暂无待执行任务</strong><span>点击新建定时控机或提醒，清后台也能触发</span></span><span class="tg">新建</span></button>`;
+      card.innerHTML=`<button type="button" class="wb-sched-row is-empty" data-q-tool="schedtask"><span class="wb-sched-tm">--:--</span><span class="wb-sched-meta"><strong>暂无待执行任务</strong><small>点击新建定时控机或提醒，清后台也能触发</small></span><span class="wb-tag blue">新建</span></button>`;
       bind(card);
       return;
     }
-    const pending=list.filter(x=>['pending','executing'].includes(x.status)).sort((a,b)=>(a.triggerAt||0)-(b.triggerAt||0));
+    const pending=list.filter(x=>['pending','executing','paused'].includes(x.status)).sort((a,b)=>(a.triggerAt||0)-(b.triggerAt||0));
     const done=list.filter(x=>['done','failed'].includes(x.status)).sort((a,b)=>(b.triggerAt||0)-(a.triggerAt||0));
-    const first=pending[0] || done[0];
-    if(!first) return;
-    const statusText=t=>({done:'已执行',failed:'执行失败',executing:'执行中'})[t.status] || (t.lastFailed?'上次失败':'');
-    const badge=(t,tp)=> t.status==='done' ? `<span class="tg-done">${icon(Check)}已执行</span>`
-      : `<span class="tg">${statusText(t)||tp}</span>`;
-    const rest=[...pending.slice(pending[0]?1:0), ...done.slice(pending[0]?0:1)].slice(0,2);
-    const firstType=first.type==='notify'?'提醒':'执行';
-    const firstSub=`${repeatLabel(first.repeat)} · ${firstType} · ${first.status==='pending'?relCountdown(first.triggerAt):statusText(first)}`;
-    const nextHtml=`<button type="button" class="sd-next" data-q-tool="schedtask">
-      <span class="sd-l"><small>${['done','failed'].includes(first.status)?'最近':first.status==='executing'?'当前':'下一条'}</small><b>${clock(first.triggerAt||Date.now())}</b></span>
-      <span class="sd-r"><strong>${esc(first.goal||'定时任务')}</strong><span>${esc(firstSub)}</span></span>
-      ${badge(first,firstType)}
-    </button>`;
-    const rowsHtml=rest.map(r=>{
+    const shown=[...pending, ...done].slice(0,3);
+    const tagHtml=t=>{
+      if(t.status==='failed' || t.lastFailed) return '<span class="wb-tag err">执行失败</span>';
+      if(t.status==='paused') return '<span class="wb-tag warn">已暂停</span>';
+      if(t.status==='executing') return '<span class="wb-tag blue">执行中</span>';
+      if(t.status==='done') return '<span class="wb-tag gray">已执行</span>';
+      return t.type==='notify' ? '<span class="wb-tag blue">提醒</span>' : '<span class="wb-tag teal">执行</span>';
+    };
+    card.innerHTML=shown.map(r=>{
       const tp=r.type==='notify'?'提醒':'执行';
-      return `<button type="button" class="sd-row" data-q-tool="schedtask">
-        <span class="tm">${clock(r.triggerAt||Date.now())}</span>
-        <span class="sc"><strong>${esc(r.goal||'定时任务')}</strong><small>${repeatLabel(r.repeat)} · ${tp}</small></span>
-        ${badge(r,tp)}
+      const sub=r.status==='failed'
+        ? (r.lastSummary || '上次失败 · 点进去看详细日志')
+        : (r.status==='pending' ? `${repeatLabel(r.repeat)} · ${relCountdown(r.triggerAt)}` : `${repeatLabel(r.repeat)} · ${tp}`);
+      return `<button type="button" class="wb-sched-row" data-q-tool="schedtask">
+        <span class="wb-sched-tm">${clock(r.triggerAt||Date.now())}</span>
+        <span class="wb-sched-meta"><strong>${esc(r.goal||'定时任务')}</strong><small>${esc(sub)}</small></span>
+        ${tagHtml(r)}
       </button>`;
     }).join('');
-    card.innerHTML=nextHtml+rowsHtml;
     bind(card);
   }
 
@@ -100,6 +97,35 @@ export function createChengkongShell({navigate,showToast,getSummaries,getLifeSum
     const info=getLifeSummaries();
     const cinInfo=getLatestCinemaSummary();
     void refreshSchedCard();
+
+    // Render WorkBuddy dual bento monitor pulse cards with real live monitor summaries
+    const monBento=document.querySelector('#home-mon-bento');
+    if(monBento && getSummaries){
+      const sums=getSummaries();
+      const aiG=sums?.groups?.ai || {total:0,upCount:0,downCount:0,recentBars:[]};
+      const httpG=sums?.groups?.http || {total:0,upCount:0,downCount:0,recentBars:[]};
+      const fmtIntv=sec=>!sec?'按需巡检':sec<60?`每 ${sec} 秒巡检`:`每 ${Math.round(sec/60)} 分钟巡检`;
+      const barsHtml=arr=>{
+        const list=(Array.isArray(arr) && arr.length ? arr : Array(8).fill('idle')).slice(-8);
+        return list.map(st=>`<i class="${st==='down'?'err':st==='warn'?'warn':st==='up'?'ok':'idle'}"></i>`).join('');
+      };
+      const mkTile=(kind,ico,cls,title,g,sub)=>{
+        const tagCls=g.total===0?'gray':(g.downCount>0?'err':'ok');
+        const tagTxt=g.total===0?'未配置':(g.downCount>0?`${g.downCount} 项异常`:`${g.upCount}/${g.total} 在线`);
+        return `<button type="button" class="wb-mon-mini" data-q-tool="monitor" data-q-sub="${kind}">
+          <div class="wb-mon-head"><span class="wb-mon-ico ${cls}">${ico}</span><span class="wb-tag ${tagCls}">${tagTxt}</span></div>
+          <strong>${title}</strong>
+          <small>${esc(sub)}</small>
+          <div class="wb-pulse-bars">${barsHtml(g.recentBars)}</div>
+        </button>`;
+      };
+      const aiSub=aiG.total ? fmtIntv(data.intervals?.ai) : '添加模型 · 测首字耗时';
+      const httpSub=httpG.total ? fmtIntv(data.intervals?.http) : '添加站点 · 测可用性';
+      monBento.innerHTML=
+        mkTile('ai','⚡','blue','模型服务监控',aiG,aiSub)+
+        mkTile('http','🌐','teal','站点状态监控',httpG,httpSub);
+      bind(monBento);
+    }
 
     if(loadAiHotPreview && !aiHotLoaded && !aiHotFetching){
       aiHotFetching=true;
@@ -205,8 +231,11 @@ export function createChengkongShell({navigate,showToast,getSummaries,getLifeSum
       const query=search.value.trim().toLowerCase();
       const matches=tools.filter(t=>(activeToolsFilter==='全部' || t[5]===activeToolsFilter) && [t[2],t[3],t[5]].join(' ').toLowerCase().includes(query));
       directory.innerHTML=matches.map(([id,glyph,title,desc,tn])=>{
-        const lbl=title==='GitHub AI 热榜'?'GitHub<br>AI 热榜':esc(title);
-        return `<button type="button" class="tt" data-q-tool="${id}" title="${esc(desc)}"><span class="tsym ${tn}">${icon(glyph)}</span><strong>${lbl}</strong></button>`;
+        return `<button type="button" class="wb-tool-tile" data-q-tool="${id}">
+          <span class="tsym ${tn}">${icon(glyph)}</span>
+          <strong>${esc(title)}</strong>
+          <small>${esc(desc)}</small>
+        </button>`;
       }).join('');
       root.querySelector('#tool-no-results').hidden=matches.length>0;
       bind(directory);

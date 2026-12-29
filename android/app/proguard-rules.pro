@@ -19,3 +19,11 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Keep ML Kit on-device OCR reflection & JNI classes when R8 minifyEnabled=true
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.libraries.vision.** { *; }
+-keep class com.google.android.gms.internal.mlkit_** { *; }
+-keep class com.framegif.studio.OcrPlugin { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.libraries.vision.**

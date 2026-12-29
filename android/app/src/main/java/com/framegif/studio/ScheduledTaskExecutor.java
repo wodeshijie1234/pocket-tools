@@ -120,7 +120,7 @@ public final class ScheduledTaskExecutor {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return new RunResult(false, "任务被中断", android.os.SystemClock.elapsedRealtime() - t0, new java.util.ArrayList<>(traces));
-        } catch (RuntimeException error) {
+        } catch (Throwable error) {
             Log.e(TAG, "定时任务启动失败", error);
             String msg = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
             return new RunResult(false, "启动失败：" + msg, android.os.SystemClock.elapsedRealtime() - t0, new java.util.ArrayList<>(traces));
@@ -146,6 +146,9 @@ public final class ScheduledTaskExecutor {
             } else {
                 res = runDetailed(ctx, task.optString("goal", ""));
             }
+        } catch (Throwable t) {
+            String msg = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+            res = new RunResult(false, "执行异常：" + msg, 0L, null);
         } finally {
             ScheduledTaskStore.completeOrReschedule(ctx, taskId, res.ok, res.summary, res.durationMs, res.traces);
         }

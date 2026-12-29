@@ -1165,7 +1165,7 @@ public class PhoneAgentPlugin extends Plugin {
                     }
                     if (!missingInput && captureSeq.get() == mySeq && !discardAudio.get())
                         accepted = audio.finish(!recordingAudio.get(), playback.blocked(audio.speaking()));
-                } catch (RuntimeException failure) {
+                } catch (Throwable failure) {
                     missingInput = true;
                     accepted = null;
                 } finally {
@@ -1187,7 +1187,8 @@ public class PhoneAgentPlugin extends Plugin {
                     route.failed(usedSource);
                     captureState(nativeCapture, captureId, "no_signal");
                 }
-                byte[] wav = VoicePcm.toWav(accepted);
+                byte[] wav = null;
+                try { wav = VoicePcm.toWav(accepted); } catch (Throwable ignored) {}
                 if (captureSeq.get() != mySeq) return;
                 if (nativeCapture) {
                     synchronized (nativeRunner) {
@@ -1202,7 +1203,12 @@ public class PhoneAgentPlugin extends Plugin {
                 evt.put("missingInput", missingInput);
                 evt.put("durationMs", elapsedMs);
                 evt.put("bytes", wav == null ? 0 : wav.length);
-                if (wav != null) evt.put("base64", Base64.encodeToString(wav, Base64.NO_WRAP));
+                try {
+                    if (wav != null) evt.put("base64", Base64.encodeToString(wav, Base64.NO_WRAP));
+                } catch (Throwable ignored) {
+                    evt.put("empty", true);
+                    evt.put("bytes", 0);
+                }
                 notifyListeners("audioCaptured", evt);
             }, "PocketAudioCapture");
             audioThread.start();
