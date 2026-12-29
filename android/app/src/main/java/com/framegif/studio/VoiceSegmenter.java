@@ -21,7 +21,7 @@ final class VoiceSegmenter {
     private static final double INITIAL_FLOOR = 14;
     private int voiced, warmupFrames;
     private long silenceMs, speechMs, zeroMs, onsetGapMs, onsetSpanMs;
-    private double floor = INITIAL_FLOOR, peak, max, sum, rms;
+    private double floor = INITIAL_FLOOR, peak, max, sum, rms, lastZcr;
     private boolean lastBroadband;
     private int totalFrames, nonZeroFrames;
     private String lastRejectReason = "";
@@ -37,6 +37,10 @@ final class VoiceSegmenter {
     boolean speaking() { return speaking; }
     double level() { return rms; }
     double floorLevel() { return floor; }
+    double maxLevel() { return max; }
+    double avgLevel() { return voiced <= 0 ? 0 : (sum / voiced); }
+    double lastZcr() { return lastZcr; }
+    long speechDurationMs() { return speechMs; }
     float nonZeroRatio() { return totalFrames <= 0 ? 0f : (float) nonZeroFrames / (float) totalFrames; }
     String lastRejectReason() { return lastRejectReason; }
     long duration() { return pcm.size() * 500L / SAMPLE_RATE; }
@@ -112,6 +116,7 @@ final class VoiceSegmenter {
             if ((frame[i]>=mean)!=(frame[i-1]>=mean)) crossings++;
         }
         double zcr = (double)crossings/Math.max(1,n-1);
+        lastZcr = zcr;
         boolean voiceBand = activeCommand ? (zcr >= .005 && zcr <= .48) : (zcr >= .009 && zcr <= .42);
         // At mic startup the room itself can be louder than the default floor.
         // Learn steady broadband noise from consecutive similar frames, without

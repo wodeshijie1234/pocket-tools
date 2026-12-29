@@ -240,6 +240,7 @@ public class VoiceAgentForegroundService extends Service {
                     startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
                     activeFgsType = "microphone";
                     lastFgsError = "";
+                    PhoneAgentPlugin.pushWakeTimeline("FGS", "启动成功 type=microphone starts=" + startCount);
                 } catch (SecurityException se) {
                     // Android 14/15/17 background start restriction: fall back to SPECIAL_USE instead of crashing,
                     // AND log so diagnostics show microphone FGS was downgraded!
@@ -251,6 +252,7 @@ public class VoiceAgentForegroundService extends Service {
                         startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
                         activeFgsType = "dataSync";
                     }
+                    PhoneAgentPlugin.pushWakeTimeline("FGS_WARN", "MICROPHONE被拒，降级为" + activeFgsType + " err=" + lastFgsError);
                     logFgsFailure(this, "唤醒麦克风前台服务被系统降级",
                             "系统拒绝后台 MICROPHONE 前台服务，已降级为 " + activeFgsType + "（锁屏/后台可能收不到麦，建议回 App 开启唤醒）");
                 }
@@ -314,6 +316,7 @@ public class VoiceAgentForegroundService extends Service {
         stopScheduledPolling();
         running = false;
         activeFgsType = "stopped";
+        PhoneAgentPlugin.pushWakeTimeline("FGS", "前台服务已销毁 onDestroy");
         if (runningInstance == this) runningInstance = null;
         super.onDestroy();
     }

@@ -175,6 +175,9 @@ html[data-mode=dark] #tool-stage .monitor-settings summary{color:var(--text)}
 .diag-wake-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;font-size:0.74rem;color:var(--text-2);line-height:1.45}
 .diag-wake-grid b{color:var(--text);font-weight:700}
 .diag-wake-note{margin:0;font-size:0.73rem;color:var(--text-2);line-height:1.45;padding-top:4px;border-top:1px dashed var(--stroke)}
+.diag-wake-tl{margin-top:2px;font-size:0.74rem;color:var(--text-2)}
+.diag-wake-tl summary{cursor:pointer;font-weight:600;color:var(--accent);padding:4px 0}
+.diag-wake-tl pre{margin-top:6px;max-height:220px;overflow:auto}
 .diag-empty{padding:28px 16px;text-align:center;font-size:0.82rem;color:var(--text-2);background:var(--paper);border:1px dashed var(--stroke-2);border-radius:16px;line-height:1.6}
 .diag-card{background:var(--paper);border:1px solid var(--stroke);border-radius:16px;padding:12px 14px;box-shadow:var(--card-shadow)}
 .diag-card.is-err{border-color:rgba(239,68,68,.28)}

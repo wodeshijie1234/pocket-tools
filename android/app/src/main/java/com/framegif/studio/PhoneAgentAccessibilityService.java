@@ -1753,9 +1753,20 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         boolean scrollable = node.isScrollable();
 
         if (validBounds && interactive) {
-            // Merge descendant text into clickable/editable container so WeChat/Douyin/Taobao buttons carry their real label!
+            // Merge descendant text into clickable/editable container AND preserve both ownDesc and child text
+            // (fixes Flutter/Compose/Hybrid list rows where contentDescription="查看账单详情：xxx" previously hid child amounts/dates!)
             String merged = collectSubtreeLabel(node, 0);
-            String label = !ownText.isEmpty() ? ownText : (!ownDesc.isEmpty() ? ownDesc : merged);
+            String label;
+            if (!ownText.isEmpty()) {
+                label = (!merged.isEmpty() && !merged.contains(ownText) && !ownText.contains(merged))
+                        ? (ownText + " " + merged) : ownText;
+            } else if (!ownDesc.isEmpty()) {
+                if (merged.isEmpty() || ownDesc.contains(merged)) label = ownDesc;
+                else if (merged.contains(ownDesc)) label = merged;
+                else label = ownDesc + " | " + merged;
+            } else {
+                label = merged;
+            }
             // Also keep unlabeled clickable icons (magnifying glass, +, close X, heart, back arrow) for Set-of-Mark vision!
             boolean isIconBtn = label.isEmpty() && !editable && !scrollable
                     && r.width() >= dp(14) && r.height() >= dp(14)
@@ -1766,13 +1777,13 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     item.put("id", out.length() + 1);
                     item.put("x", Math.max(0, Math.min(sw, (r.left + r.right) / 2)));
                     item.put("y", Math.max(0, Math.min(sh, (r.top + r.bottom) / 2)));
-                    if (!label.isEmpty()) item.put("t", label.length() > 96 ? label.substring(0, 96) : label);
+                    if (!label.isEmpty()) item.put("t", label.length() > 140 ? label.substring(0, 140) : label);
                     else if (isIconBtn) {
                         item.put("t", "图标");
                         item.put("ico", 1);
                     }
                     // 文本与无障碍描述不一致时额外带上描述（如计算器按键 text="×" desc="乘法"）
-                    if (!ownDesc.isEmpty() && !ownDesc.equals(label)) item.put("d", ownDesc.length() > 24 ? ownDesc.substring(0, 24) : ownDesc);
+                    if (!ownDesc.isEmpty() && !ownDesc.equals(label)) item.put("d", ownDesc.length() > 32 ? ownDesc.substring(0, 32) : ownDesc);
                     item.put("w",r.width());
                     item.put("h",r.height());
                     if (node.isChecked() || node.isSelected()) item.put("selected",true);
@@ -1784,9 +1795,9 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     if (scrollable) item.put("s", 1);
                     out.put(item);
                 } catch (Throwable ignored) {}
-                // Only stop recursing into a clickable container when it has NO interactive children (e.g. don't hide search EditTexts, cart +, or heart buttons!)
+                // Only stop recursing into a clickable container when it has NO interactive children AND its full child text fit in label!
                 if (!scrollable && !editable && r.width() < sw * 0.92f && r.height() < sh * 0.35f
-                        && !hasInteractiveDescendant(node, 0)) {
+                        && label.length() < 136 && !hasInteractiveDescendant(node, 0)) {
                     return;
                 }
             }
@@ -1797,7 +1808,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 item.put("id", out.length() + 1);
                 item.put("x", Math.max(0, Math.min(sw, (r.left + r.right) / 2)));
                 item.put("y", Math.max(0, Math.min(sh, (r.top + r.bottom) / 2)));
-                item.put("t", label.length() > 96 ? label.substring(0, 96) : label);
+                item.put("t", label.length() > 140 ? label.substring(0, 140) : label);
                 out.put(item);
             } catch (Throwable ignored) {}
         }
@@ -1818,7 +1829,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         if (node == null || depth > 4) return "";
         StringBuilder sb = new StringBuilder();
         int count = node.getChildCount();
-        for (int i = 0; i < count && sb.length() < 96; i++) {
+        for (int i = 0; i < count && sb.length() < 140; i++) {
             AccessibilityNodeInfo c = null;
             try {
                 c = node.getChild(i);
@@ -3762,8 +3773,9 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 break;
             }
         }
-        // 剥离「手机/系统/自带/内置/本机」等泛化修饰词，防止「打开手机短信/信息应用」被前缀「手机」误匹配成「手机管家」！
-        rest = rest.replaceFirst("^(?:我的)?(?:手机|系统|内置|本机|安卓)?(?:自带的?)?[的\\s]*", "");
+        // 剥离「手机/系统/自带/内置/本机」等泛化修饰词以及中英文引号，防止「打开「用钱计划」App」匹配不到应用！
+        rest = rest.replaceFirst("^(?:我的)?(?:手机上?的?|系统|内置|本机|安卓)?(?:自带的?)?[的\\s「」『』“”\"'《》【】]*", "");
+        rest = rest.replaceAll("[「」『』“”\"'《》【】]", "").trim();
         if (rest.isEmpty() || rest.startsWith("我的") || rest.startsWith("这个") || rest.startsWith("那个")
                 || rest.startsWith("第一") || rest.startsWith("第二") || rest.startsWith("全部")
                 || rest.startsWith("更多") || rest.startsWith("上面") || rest.startsWith("下面")) return null;

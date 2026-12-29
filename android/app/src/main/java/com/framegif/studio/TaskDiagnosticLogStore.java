@@ -20,7 +20,7 @@ import java.util.Locale;
 public final class TaskDiagnosticLogStore {
     private static final String FILE_NAME = "task_diagnostic_logs_v1.json";
     private static final int MAX_RECORDS = 80;
-    private static final int MAX_STEPS_PER_RECORD = 120;
+    private static final int MAX_STEPS_PER_RECORD = 240;
     private static final Object LOCK = new Object();
 
     private TaskDiagnosticLogStore() {}
@@ -106,7 +106,15 @@ public final class TaskDiagnosticLogStore {
           .append(" / Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
         String wakeSnap = PhoneAgentPlugin.formatWakeDiagnosticsSummary(ctx);
         if (wakeSnap != null && !wakeSnap.isEmpty()) {
-            sb.append("\n## 语音唤醒链路快照\n").append(wakeSnap).append("\n");
+            sb.append("\n## 语音唤醒链路快照\n").append(wakeSnap);
+            java.util.List<String> wakeTimeline = PhoneAgentPlugin.getWakeTimelineSnapshot();
+            if (wakeTimeline != null && !wakeTimeline.isEmpty()) {
+                sb.append("- 最近底层链路追踪（").append(wakeTimeline.size()).append(" 条）：\n");
+                for (int i = 0; i < wakeTimeline.size(); i++) {
+                    sb.append("  ").append(i + 1).append(". ").append(wakeTimeline.get(i)).append("\n");
+                }
+            }
+            sb.append("\n");
         }
         sb.append("\n");
 

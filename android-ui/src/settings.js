@@ -661,6 +661,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
           : w.captureAlive ? '待命健康' : '采集未就绪';
         const sensTxt = w.sensitivity === 0 ? '灵敏' : w.sensitivity === 2 ? '强抗干扰' : '均衡';
         const lastHitTxt = w.lastHitAt ? fmtTime(w.lastHitAt) : '暂无';
+        const timeline = Array.isArray(w.timeline) ? w.timeline : [];
         el.innerHTML = `<div class="diag-wake-head">
             <strong>语音唤醒链路实时体检</strong>
             <span class="diag-pill ${ok ? 'is-ok' : 'is-err'}">${escAttr(badgeTxt)}</span>
@@ -673,7 +674,8 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
             <span>命中/过滤/无声：<b>${Number(w.hitCount || 0)}</b> / <b>${Number(w.rejectCount || 0)}</b> / <b>${Number(w.silentCount || 0)}</b></span>
             <span>最近命中：<b>${escAttr(lastHitTxt)}</b></span>
           </div>
-          ${w.lastEvent || w.fgsLastError ? `<p class="diag-wake-note">最新状态：${escAttr(w.lastEvent || '')}${w.fgsLastError ? ` · FGS异常：${escAttr(w.fgsLastError)}` : ''}</p>` : ''}`;
+          ${w.lastEvent || w.fgsLastError ? `<p class="diag-wake-note">最新状态：${escAttr(w.lastEvent || '')}${w.fgsLastError ? ` · FGS异常：${escAttr(w.fgsLastError)}` : ''}</p>` : ''}
+          ${timeline.length ? `<details class="diag-wake-tl"><summary>查看底层链路追踪（最近 ${timeline.length} 条）</summary><pre class="diag-steps">${escAttr(timeline.join('\n'))}</pre></details>` : ''}`;
       };
       const loadDiag = async () => {
         if (!nativeVoice() || typeof PhoneAgent.getTaskDiagnosticLogs !== 'function') {
