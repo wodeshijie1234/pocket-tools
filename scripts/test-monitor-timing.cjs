@@ -62,9 +62,10 @@ async function main(){
   const context={};vm.createContext(context);vm.runInContext(helpers+';this.average=timingAverage;this.label=timingLabel;',context);
   const ai={kind:'ai'};
   const history=[{ok:true,latencyMs:400,measurement:'ttft'},{ok:true,latencyMs:800,measurement:'ttft'},
-    {ok:false,latencyMs:20000,measurement:'ttft'},{ok:true,latencyMs:9000,measurement:'response'}];
-  assert.equal(context.average(ai,history),600);
-  assert.equal(context.average(ai,history.slice(2)),null);
+    {ok:false,latencyMs:20000,measurement:'ttft'},{ok:true,latencyMs:900,measurement:'response'}];
+  assert.equal(context.average(ai,history),700);
+  assert.equal(context.average(ai,history.slice(2)),900);
+  assert.equal(context.label(ai,{ok:true,latencyMs:900,measurement:'response'}),'响应');
   assert.equal(context.label(ai,{ok:false,latencyMs:20000,measurement:'ttft'}),'耗时');
   assert.equal(context.label(ai,{ok:false,timingVersion:2,measurement:'ttft',firstOutputKind:'reasoning'}),'思考首字');
   const matching=source.slice(source.indexOf('function modelEndpoint'),source.indexOf('function defaultRelayState'));

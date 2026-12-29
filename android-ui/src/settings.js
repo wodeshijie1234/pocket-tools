@@ -357,7 +357,7 @@ function capabilitiesPage() {
         </div>
       </div>
       <div class="cap-fb-btns">
-        <button type="button" class="sys-hero-btn" data-cap-fb="feature">💡 功能建议</button>
+        <button type="button" class="sys-hero-btn is-primary" data-cap-fb="feature">💡 功能建议</button>
         <button type="button" class="sys-hero-btn is-primary" data-cap-fb="bug">🐛 Bug 反馈（带日志）</button>
       </div>
       <div class="diag-filters" role="group" aria-label="能力筛选">

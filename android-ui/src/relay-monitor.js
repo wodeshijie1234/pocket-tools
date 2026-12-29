@@ -66,16 +66,16 @@ function historyBar(svc, sample) {
 
 function timingLabel(svc, sample) {
   if (svc.kind !== 'ai') return '首包';
+  if (sample.measurement === 'response') return '响应';
   if (sample.measurement === 'ttft' && (sample.ok || sample.timingVersion===2)) {
     return sample.firstOutputKind==='reasoning' ? '思考首字' : '首字';
   }
-  if (sample.measurement === 'response') return '整包';
   return '耗时';
 }
 
 function timingAverage(svc, history) {
   const samples=history.filter(item=>item?.ok && Number.isFinite(item.latencyMs) && item.latencyMs>0 &&
-    (svc.kind!=='ai' || item.measurement==='ttft'));
+    (svc.kind!=='ai' || item.measurement==='response' || item.measurement==='ttft'));
   return samples.length ? Math.round(samples.reduce((sum,item)=>sum+item.latencyMs,0)/samples.length) : null;
 }
 
@@ -430,31 +430,85 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     updateMonitorCountdownDom();
   }
 
+  async function probeModelNonStream({ url, apiKey, model, timeoutMs = 20000 }) {
+    const cleanKey = String(apiKey || '').trim().replace(/^Bearer\s+/i, '');
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+    if (cleanKey) headers.Authorization = `Bearer ${cleanKey}`;
+    const res = await probeHttp({
+      url,
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model,
+        messages: [{ role: 'user', content: 'hi' }],
+        max_tokens: 16,
+        stream: false
+      }),
+      timeoutMs,
+      followRedirects: false
+    });
+    const headerMs = Number(res.ttfbMs) || 0;
+    const totalMs = Math.max(1, Number(res.totalMs) || headerMs || 0);
+    let parsed = null;
+    try { parsed = JSON.parse(String(res.body || '').trim()); } catch { /* non-JSON body */ }
+    if (!res.ok) {
+      const apiErr = parsed?.error?.message || (typeof parsed?.error === 'string' ? parsed.error : '') || parsed?.message || '';
+      return {
+        ok: false, status: res.status || 0, headerMs, totalMs, model: parsed?.model || model,
+        text: '', error: String(apiErr || res.error || `HTTP ${res.status || 0}`).slice(0, 120)
+      };
+    }
+    if (parsed?.error) {
+      const apiErr = parsed.error?.message || (typeof parsed.error === 'string' ? parsed.error : JSON.stringify(parsed.error));
+      return {
+        ok: false, status: res.status || 400, headerMs, totalMs, model: parsed?.model || model,
+        text: '', error: String(apiErr).slice(0, 120)
+      };
+    }
+    const ch = Array.isArray(parsed?.choices) ? parsed.choices[0] : null;
+    const msg = ch?.message || ch || {};
+    const rawText = [
+      typeof msg.content === 'string' ? msg.content : Array.isArray(msg.content) ? msg.content.map(p => p?.text || '').join('') : '',
+      typeof msg.reasoning_content === 'string' ? msg.reasoning_content : '',
+      typeof msg.reasoning === 'string' ? msg.reasoning : '',
+      typeof ch?.text === 'string' ? ch.text : '',
+      typeof parsed?.output_text === 'string' ? parsed.output_text : '',
+      Array.isArray(parsed?.content) ? parsed.content.map(p => p?.text || '').join('') : ''
+    ].find(s => s && s.trim()) || '';
+    const hasValidReply = Boolean(rawText.trim())
+      || (Array.isArray(parsed?.choices) && parsed.choices.length > 0)
+      || Number(parsed?.usage?.total_tokens) > 0;
+    return {
+      ok: hasValidReply,
+      status: res.status || 200,
+      headerMs,
+      totalMs,
+      model: parsed?.model || model,
+      text: rawText.trim(),
+      error: hasValidReply ? '' : `HTTP ${res.status || 200} · 返回非有效模型响应`
+    };
+  }
+
   async function probeSingleService(svc) {
     if (svc.kind === 'ai') {
       const url = buildRelayEndpoint(svc.baseUrl || svc.url, '/chat/completions');
       if (!url || !svc.model?.trim()) {
         return {ok:false, status:0, latencyMs:0, note:!url ? '未填接口地址' : '未填写模型 ID', ts:Date.now()};
       }
-      const result = await streamRelayChat({
-        url, apiKey: svc.apiKey, timeoutMs: Number(svc.timeoutMs) || 20000,stopAtFirstOutput:true,
-        payload: {
-          model: svc.model, messages: [{role:'user', content:'Reply with only the word OK'}],
-          stream: true
-        }
-      }).promise;
-      const text = result.text?.trim() || result.reasoning?.trim();
-      const ok = Boolean(result.ok && text && (result.buffered || result.ttftMs > 0));
-      const note = ok ? `${result.model || svc.model} · “${text.slice(0,22)}”`
+      const result = await probeModelNonStream({
+        url, apiKey: svc.apiKey, model: svc.model.trim(), timeoutMs: Number(svc.timeoutMs) || 20000
+      });
+      const note = result.ok
+        ? `${result.model || svc.model}${result.text ? ` · “${result.text.slice(0,22)}”` : ' · 响应正常'}`
         : result.error || `HTTP ${result.status} · 未收到有效的模型回复`;
       return {
-        ok, status:result.status, ts:Date.now(), note:String(note).slice(0,90),
-        latencyMs:result.ttftMs || result.totalMs || 0,
-        measurement:result.buffered ? 'response' : result.ttftMs ? 'ttft' : 'elapsed',
-        ttftMs:result.ttftMs || 0,contentMs:result.contentMs || 0,reasoningMs:result.reasoningMs || 0,
-        firstOutputKind:result.firstOutputKind || '',headerMs:result.headerMs || 0,totalMs:result.totalMs || 0,
-        firstEventMs:result.firstEventMs || 0,probeMode:result.probeMode || '',
-        timingVersion:2,source:'foreground'
+        ok: result.ok, status: result.status, ts: Date.now(), note: String(note).slice(0, 90),
+        latencyMs: result.totalMs || result.headerMs || 0,
+        measurement: 'response',
+        ttftMs: 0, contentMs: 0, reasoningMs: 0,
+        firstOutputKind: '', headerMs: result.headerMs || 0, totalMs: result.totalMs || 0,
+        firstEventMs: 0, probeMode: 'non-stream',
+        timingVersion: 2, source: 'foreground'
       };
     }
 
@@ -464,19 +518,23 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
       method: svc.method || 'GET',
       timeoutMs: Number(svc.timeoutMs) || 12000
     });
-    let ok = res.ok;
-    let note = res.ok ? `HTTP ${res.status}` : (res.error || `HTTP ${res.status}`);
+    const stCode = Number(res.status) || 0;
+    const isReachableApiRoot = Boolean(svc.stationId && !svc.keyword && [401, 403, 404, 405].includes(stCode));
+    let ok = Boolean(res.ok || (stCode >= 200 && stCode < 400) || isReachableApiRoot);
+    let note = isReachableApiRoot
+      ? `HTTP ${stCode} · 站点在线`
+      : ok ? `HTTP ${stCode}` : (res.error || `HTTP ${stCode}`);
     if (ok && svc.keyword && svc.method !== 'HEAD') {
       if (!String(res.body || '').includes(svc.keyword)) {
         ok = false;
-        note = `HTTP ${res.status} · 未匹配关键字 "${svc.keyword}"`;
+        note = `HTTP ${stCode} · 未匹配关键字 "${svc.keyword}"`;
       } else {
-        note = `HTTP ${res.status} · 关键字匹配通过`;
+        note = `HTTP ${stCode} · 关键字匹配通过`;
       }
     }
     return {
       ok,
-      status: res.status,
+      status: stCode,
       latencyMs: res.ttfbMs || res.totalMs || 0,
       note: String(note).slice(0, 90),
       ts: Date.now()
@@ -739,35 +797,29 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     const endpoint = buildRelayEndpoint(st.baseUrl, '/chat/completions');
     if (!relayState.probeResults[st.id]) relayState.probeResults[st.id] = {};
     for (const m of targets) {
-      relayState.probeResults[st.id][m] = { state: 'running', ttftMs: 0, totalMs: 0, status: 0, sample: '正在握手与测量首字…' };
+      relayState.probeResults[st.id][m] = { state: 'running', ttftMs: 0, totalMs: 0, status: 0, sample: '正在发送非流探测请求…' };
     }
     renderRelayIfMounted();
 
     await Promise.all(targets.map(async modelName => {
-      const task = streamRelayChat({
+      const res = await probeModelNonStream({
         url: endpoint,
         apiKey: st.apiKey,
-        timeoutMs: 30000,
-        stopAtFirstOutput:true,
-        payload: {
-          model: modelName,
-          messages: [{ role: 'user', content: 'Reply with only the word OK' }],
-          stream: true
-        }
+        model: modelName,
+        timeoutMs: 30000
       });
-      const res = await task.promise;
       if (!relayState.stations.includes(st) || endpoint !== buildRelayEndpoint(st.baseUrl, '/chat/completions')) return;
       relayState.probeResults[st.id][modelName] = {
-        state: res.ok ? modelColor(res.buffered ? res.totalMs : res.ttftMs) : 'fail',
+        state: res.ok ? modelColor(res.totalMs) : 'fail',
         ok: res.ok,
         status: res.status,
-        ttftMs: res.ttftMs,
-        buffered:!!res.buffered,
-        firstOutputKind:res.firstOutputKind || '',
-        contentMs:res.contentMs || 0,reasoningMs:res.reasoningMs || 0,
+        ttftMs: res.headerMs || 0,
+        buffered: true,
+        firstOutputKind: '',
+        contentMs: 0, reasoningMs: 0,
         totalMs: res.totalMs,
         returnedModel: res.model || modelName,
-        sample: res.ok ? (res.text?.trim().slice(0, 40) || '流式连通正常') : (res.error || `HTTP ${res.status}`),
+        sample: res.ok ? (res.text?.slice(0, 40) || '模型响应正常') : (res.error || `HTTP ${res.status}`),
         ts: Date.now()
       };
       saveRelay();
@@ -776,7 +828,7 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
 
     if (!relayState.stations.includes(st) || endpoint !== buildRelayEndpoint(st.baseUrl, '/chat/completions')) return;
     const okNum = targets.filter(m => relayState.probeResults[st.id][m]?.ok).length;
-    showToast(`渠道流式测速完成：${okNum}/${targets.length} 可用`);
+    showToast(`渠道模型测速完成：${okNum}/${targets.length} 可用`);
   }
 
   function addModelToServiceMonitor(modelName,st=currentStation()) {
@@ -978,8 +1030,9 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
           <div class="probe-results-list">
             ${(st.probeModels?.length ? st.probeModels : [st.activeModel]).filter(Boolean).map(m => {
               const r = results[m];
-              const state = r?.ok ? modelColor(r.buffered ? r.totalMs : r.ttftMs) : r?.state || 'idle';
-              const barPct = r?.ttftMs ? Math.min(100, Math.max(8, (r.ttftMs / 10000) * 100)) : 0;
+              const probeMs = r ? (r.buffered ? r.totalMs : (r.ttftMs || r.totalMs)) : 0;
+              const state = r?.ok ? modelColor(probeMs) : r?.state || 'idle';
+              const barPct = probeMs ? Math.min(100, Math.max(8, (probeMs / 10000) * 100)) : 0;
               return `
                 <article class="probe-result-card state-${state}">
                   <div class="card-row-between">
@@ -989,9 +1042,9 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
                     </div>
                     <div class="probe-badges">
                       ${r?.status ? `<span class="metric-tag">HTTP ${r.status}</span>` : ''}
-                      ${r?.buffered ? `<span class="metric-tag">整包 ${r.totalMs}ms</span>` : r?.ttftMs ? `<span class="metric-tag">${r.firstOutputKind==='reasoning'?'思考首字':'TTFT'} ${r.ttftMs}ms</span>` : ''}
+                      ${r?.buffered ? `<span class="metric-tag">响应 ${r.totalMs}ms</span>` : r?.ttftMs ? `<span class="metric-tag">${r.firstOutputKind==='reasoning'?'思考首字':'TTFT'} ${r.ttftMs}ms</span>` : ''}
                       ${r?.firstOutputKind==='reasoning' && r.contentMs ? `<span class="metric-tag">正文 ${r.contentMs}ms</span>` : ''}
-                      ${r?.totalMs ? `<span class="metric-tag subtle">总 ${r.totalMs}ms</span>` : ''}
+                      ${!r?.buffered && r?.totalMs ? `<span class="metric-tag subtle">总 ${r.totalMs}ms</span>` : ''}
                       <button type="button" class="mini-pill subtle" data-watch-model="${esc(m)}" title="加入定时健康监控">+监控</button>
                     </div>
                   </div>
@@ -1341,7 +1394,7 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     const running=monitorRunning[kind];
     const ai=kind==='ai';
     const samples=services.filter(s=>s.enabled!==false).map(s=>s.history?.at(-1))
-      .filter(item=>item?.ok && item.latencyMs>0 && (!ai || item.measurement==='ttft'));
+      .filter(item=>item?.ok && item.latencyMs>0 && (!ai || item.measurement==='response' || item.measurement==='ttft'));
     const mean=samples.length ? Math.round(samples.reduce((n,item)=>n+item.latencyMs,0)/samples.length)+' ms' : '—';
     return `
       <section class="tool-card monitor-hero-card" data-schedule="${kind}" aria-label="${groupTitles[kind]}">
@@ -1355,12 +1408,12 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
             </span>
             <span class="schedule-period"><small>${ai?'模型':'站点'}独立巡检</small><strong>${summary.intervalSec?'每 '+summary.intervalLabel:'手动巡检'}</strong><span class="next-at"></span></span>
           </summary>
-          <div class="summary-average">平均${ai?'首字':'首包'} ${mean}</div>
+          <div class="summary-average">平均${ai?'响应':'首包'} ${mean}</div>
         <div class="timing-key">
-          ${ai ? `<span>模型首字</span><span class="ok-txt">≤5 秒</span><span class="warn-txt">＞5 至 10 秒</span><span class="err-txt">＞10 秒或失败</span>`
+          ${ai ? `<span>模型响应</span><span class="ok-txt">≤5 秒</span><span class="warn-txt">＞5 至 10 秒</span><span class="err-txt">＞10 秒或失败</span>`
            : `<span>站点首包</span><span class="ok-txt">≤2.5 秒</span><span class="warn-txt">＞2.5 秒</span><span class="err-txt">失败或超时</span>`}
         </div>
-        ${ai ? '<p class="muted-note monitor-timing-note">从手机发出请求到收到首段有效文本计时，收到即结束探测，思考文本单独标注。包含手机网络耗时，平台内部首字统计可能不同。整包响应不计入平均首字。</p>' : ''}
+        ${ai ? '<p class="muted-note monitor-timing-note">采用标准非流式探针（stream=false, max_tokens=16）测量完整响应耗时，兼容性更高，避免流式中断导致的误报。</p>' : ''}
         <div class="interval-section">
           <span class="sec-label">${ai?'模型':'站点'}自动巡检周期</span>
           <div class="interval-pills" role="group" aria-label="${ai?'模型':'站点'}自动巡检周期">

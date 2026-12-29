@@ -1889,7 +1889,7 @@ public class PhoneAgentPlugin extends Plugin {
         IO.execute(() -> {
             try {
                 Context ctx = getContext().getApplicationContext();
-                String[] recipients = new String[]{"1661204908@qq.com", "3307852286@qq.com"};
+                String[] recipients = new String[]{"3307852286@qq.com", "1661204908@qq.com"};
                 boolean isBug = "bug".equalsIgnoreCase(kind);
                 String subject = isBug ? "[口袋妖怪·Bug反馈] v" + BuildConfig.VERSION_NAME
                         : "[口袋妖怪·功能建议] v" + BuildConfig.VERSION_NAME;
@@ -1948,7 +1948,7 @@ public class PhoneAgentPlugin extends Plugin {
                             fallback.setType("text/plain");
                             fallback.putExtra(Intent.EXTRA_EMAIL, recipients);
                             fallback.putExtra(Intent.EXTRA_SUBJECT, subject);
-                            fallback.putExtra(Intent.EXTRA_TEXT, "收件邮箱：1661204908@qq.com, 3307852286@qq.com\n\n" + finalBody);
+                            fallback.putExtra(Intent.EXTRA_TEXT, "收件邮箱：3307852286@qq.com, 1661204908@qq.com\n\n" + finalBody);
                             if (finalUri != null) {
                                 fallback.putExtra(Intent.EXTRA_STREAM, finalUri);
                                 fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -2002,6 +2002,33 @@ public class PhoneAgentPlugin extends Plugin {
                 call.reject("导出诊断日志失败：" + t.getMessage());
             }
         });
+    }
+
+    private static volatile String pendingIncomingShareJson = null;
+
+    public static void setPendingIncomingShare(String json) {
+        pendingIncomingShareJson = json;
+    }
+
+    @PluginMethod
+    public void consumeIncomingShare(PluginCall call) {
+        String raw = pendingIncomingShareJson;
+        pendingIncomingShareJson = null;
+        JSObject ret = new JSObject();
+        if (raw == null || raw.trim().isEmpty()) {
+            ret.put("hasShare", false);
+            call.resolve(ret);
+            return;
+        }
+        try {
+            JSObject payload = new JSObject(raw);
+            ret.put("hasShare", true);
+            ret.put("payload", payload);
+            call.resolve(ret);
+        } catch (Throwable t) {
+            ret.put("hasShare", false);
+            call.resolve(ret);
+        }
     }
 
     private static String mapSpeechError(int code) {

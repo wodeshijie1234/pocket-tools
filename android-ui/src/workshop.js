@@ -166,6 +166,30 @@ export function initWorkshop(showToast) {
       return false;
     } catch { return false; }
   };
+  // 系统分享接收（微信/QQ/文件管理/相册转发到本 App）→ 自动切到智能体对话页，新开话题并将文件作为附件。
+  window.__pocketReceiveShare = payload => {
+    try {
+      if (!payload || typeof payload !== 'object') return false;
+      const hasFiles = Array.isArray(payload.files) && payload.files.length > 0;
+      const hasText = Boolean(String(payload.text || '').trim());
+      if (!hasFiles && !hasText) return false;
+      window.__pendingPocketShare = payload;
+      openRoute('relay', null, 'chat');
+      window.dispatchEvent(new CustomEvent('pocket-incoming-share', { detail: payload }));
+      return true;
+    } catch { return false; }
+  };
+  // 冷启动兜底：主动拉取一次原生层缓存的待处理系统分享。
+  setTimeout(() => {
+    try {
+      const pa = window.Capacitor?.Plugins?.PhoneAgent;
+      if (pa && typeof pa.consumeIncomingShare === 'function') {
+        pa.consumeIncomingShare().then(res => {
+          if (res?.hasShare && res.payload) window.__pocketReceiveShare(res.payload);
+        }).catch(() => {});
+      }
+    } catch { /* ignore */ }
+  }, 450);
 
   function open(tile, trigger = tile, routeSub = '') {
     opener = trigger;

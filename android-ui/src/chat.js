@@ -1,5 +1,5 @@
 import {createElement, Images, Camera, Paperclip, Plus, X, Trash2, Pencil, List, Sparkles, Settings, FileText, MessageSquarePlus, MessageSquare, Mic, Clock, Search, ArrowUp, Check, Folder, ChevronLeft, ChevronRight, Copy, Square, RotateCcw, ChevronDown, Settings2, Wrench} from 'lucide';
-import {registerPlugin} from '@capacitor/core';
+import {Capacitor, registerPlugin} from '@capacitor/core';
 import {buildRelayEndpoint} from './net-bridge.js';
 import {streamConversation, chatFailure} from './chat-stream.js';
 import {confirmAction} from './tool-dialogs.js';
@@ -456,10 +456,101 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       }
     };
     const handle = hasPhoneAgent() ? Promise.resolve(PhoneAgent.addListener('agentChatSubmit', onSubmit)).catch(()=>null) : null;
+    const handledShares = new Set();
+    const onIncomingShare = async evt => {
+      const payload = evt?.detail || evt;
+      if (!payload || typeof payload !== 'object') return;
+      const sid = String(payload.id || '');
+      if (sid && handledShares.has(sid)) return;
+      if (sid) {
+        handledShares.add(sid);
+        if (handledShares.size > 32) handledShares.delete(handledShares.values().next().value);
+      }
+      if (window.__pendingPocketShare === payload || (sid && window.__pendingPocketShare?.id === sid)) {
+        window.__pendingPocketShare = null;
+      }
+      const st = station();
+      if (!st) {
+        showToast('已收到分享内容，请先配置模型接口', true);
+        return;
+      }
+      ensureThreads(st);
+      const cur = current(st);
+      const curDraft = cur ? drafts.get(cur.id) : null;
+      const needNew = !cur || cur.messages.length > 0 || pending.has(cur.id)
+        || Boolean(curDraft?.files?.length) || Boolean(String(curDraft?.text || '').trim());
+      let target = cur;
+      if (needNew) {
+        target = newThread();
+        st.threads.push(target);
+        st.chatId = target.id;
+        save();
+      }
+      const d = draft(target);
+      const rawFiles = Array.isArray(payload.files) ? payload.files : [];
+      const sharedText = String(payload.text || '').trim();
+      const jsFiles = [];
+      for (const f of rawFiles) {
+        try {
+          const name = String(f?.name || '分享文件');
+          const mime = String(f?.mime || '');
+          let blob = null;
+          if (f?.path) {
+            const url = Capacitor.convertFileSrc(f.path);
+            const res = await fetch(url);
+            if (res.ok) blob = await res.blob();
+          } else if (f?.dataUrl) {
+            const res = await fetch(f.dataUrl);
+            if (res.ok) blob = await res.blob();
+          } else if (typeof f?.content === 'string') {
+            blob = new Blob([f.content], { type: mime || 'text/plain;charset=utf-8' });
+          }
+          if (blob && blob.size > 0) {
+            jsFiles.push(new File([blob], name, { type: mime || blob.type || 'application/octet-stream' }));
+          }
+        } catch { /* skip unreadable item */ }
+      }
+      const beforeCount = d.files.length;
+      if (jsFiles.length) {
+        d.loading = true;
+        if (getRoot() && state.subTab === 'chat') render();
+        await appendFiles(jsFiles, d.files, msg => showToast(msg, true));
+        d.loading = false;
+      }
+      const addedCount = d.files.length - beforeCount;
+      if (sharedText) {
+        d.text = d.text ? `${d.text}\n${sharedText}` : sharedText;
+      }
+      if (getRoot() && state.subTab === 'chat') {
+        render();
+        const r = getRoot();
+        const inp = r?.querySelector('#relay-chat-input');
+        if (inp) {
+          inp.value = d.text;
+          inp.style.height = 'auto';
+          inp.style.height = Math.min(108, inp.scrollHeight + 2) + 'px';
+          setTimeout(() => { try { inp.focus(); } catch {} }, 80);
+        }
+        tray(r, st, target);
+        controls(r, st, target);
+      }
+      if (addedCount > 0) {
+        const extra = payload.skippedTooLarge > 0 ? `（另有 ${payload.skippedTooLarge} 个超大文件已跳过）` : '';
+        showToast(`已新开话题并添加 ${addedCount} 个分享附件，输入需求即可发送${extra}`);
+      } else if (sharedText) {
+        showToast('已新开话题并填入分享内容，可直接编辑或发送');
+      }
+    };
+    window.addEventListener('pocket-incoming-share', onIncomingShare);
+    if (window.__pendingPocketShare) {
+      const pendingPayload = window.__pendingPocketShare;
+      setTimeout(() => void onIncomingShare({ detail: pendingPayload }), 60);
+    }
     window.__pocketVoiceThreadCleanup = () => {
       disposed = true;
       handle?.then(h=>h?.remove()).catch(()=>{});
       window.removeEventListener('pocket-voice-thread', onVoiceThread);
+      window.removeEventListener('pocket-incoming-share', onIncomingShare);
     };
   }
   for (const st of state.stations) {

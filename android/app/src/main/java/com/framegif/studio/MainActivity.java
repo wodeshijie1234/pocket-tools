@@ -140,15 +140,184 @@ public class MainActivity extends BridgeActivity {
         MonitorJobService.setForeground(true);
         guard.started();
         handleNavigateIntent(getIntent());
+        handleShareIntent(getIntent());
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
         handleNavigateIntent(intent);
+        handleShareIntent(intent);
     }
 
     private volatile boolean pendingNavigateToChat = false;
+    private volatile String pendingShareDeliverJson = null;
+
+    // Receive system ACTION_SEND / ACTION_SEND_MULTIPLE shares from File Manager, WeChat, QQ, Gallery, etc.
+    private void handleShareIntent(Intent intent) {
+        if (intent == null) return;
+        final String action = intent.getAction();
+        if (!Intent.ACTION_SEND.equals(action) && !Intent.ACTION_SEND_MULTIPLE.equals(action)) return;
+
+        final String rawText = intent.getStringExtra(Intent.EXTRA_TEXT);
+        final String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+        final String intentMime = intent.getType() != null ? intent.getType() : "*/*";
+
+        final ArrayList<Uri> uris = new ArrayList<>();
+        if (Intent.ACTION_SEND.equals(action)) {
+            Uri single = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (single != null) uris.add(single);
+        } else {
+            ArrayList<Uri> multi = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (multi != null) {
+                for (Uri u : multi) if (u != null && !uris.contains(u)) uris.add(u);
+            }
+        }
+        android.content.ClipData clip = intent.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri u = clip.getItemAt(i).getUri();
+                if (u != null && !uris.contains(u)) uris.add(u);
+            }
+        }
+
+        // Clear action so onStart / config change won't replay the same share twice.
+        try {
+            intent.setAction(Intent.ACTION_MAIN);
+            intent.removeExtra(Intent.EXTRA_STREAM);
+            intent.removeExtra(Intent.EXTRA_TEXT);
+            intent.removeExtra(Intent.EXTRA_SUBJECT);
+            intent.setClipData(null);
+        } catch (Throwable ignored) {}
+
+        final String sharedText = (rawText != null && !rawText.trim().isEmpty())
+                ? rawText.trim()
+                : (subject != null ? subject.trim() : "");
+        if (uris.isEmpty() && sharedText.isEmpty()) return;
+
+        // Copy shared content:// URIs immediately while temporary read permission is active.
+        new Thread(() -> {
+            org.json.JSONArray filesArr = new org.json.JSONArray();
+            int skippedTooLarge = 0;
+            File dir = new File(getCacheDir(), "incoming_share");
+            if (!dir.isDirectory()) dir.mkdirs();
+            File[] oldFiles = dir.listFiles();
+            long cutoff = System.currentTimeMillis() - 2L * 3600L * 1000L;
+            if (oldFiles != null) {
+                for (File f : oldFiles) {
+                    if (f.lastModified() < cutoff) try { f.delete(); } catch (Throwable ignored) {}
+                }
+            }
+            int limit = Math.min(uris.size(), 6);
+            for (int i = 0; i < limit; i++) {
+                Uri uri = uris.get(i);
+                try {
+                    String mime = getContentResolver().getType(uri);
+                    if (mime == null || mime.trim().isEmpty() || "*/*".equals(mime)) mime = intentMime;
+                    String displayName = resolveShareDisplayName(uri, mime, i);
+                    File outFile = new File(dir, System.currentTimeMillis() + "_" + i + "_" + sanitizeShareFilename(displayName));
+                    long copied = 0L;
+                    final long maxBytes = 24L * 1024L * 1024L;
+                    boolean tooLarge = false;
+                    try (java.io.InputStream in = getContentResolver().openInputStream(uri);
+                         java.io.FileOutputStream out = new java.io.FileOutputStream(outFile)) {
+                        if (in == null) continue;
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            copied += n;
+                            if (copied > maxBytes) { tooLarge = true; break; }
+                            out.write(buf, 0, n);
+                        }
+                        out.flush();
+                    }
+                    if (tooLarge || copied <= 0L) {
+                        try { outFile.delete(); } catch (Throwable ignored) {}
+                        if (tooLarge) skippedTooLarge++;
+                        continue;
+                    }
+                    org.json.JSONObject fo = new org.json.JSONObject();
+                    fo.put("name", displayName);
+                    fo.put("mime", mime != null ? mime : "application/octet-stream");
+                    fo.put("size", copied);
+                    fo.put("path", outFile.getAbsolutePath());
+                    filesArr.put(fo);
+                } catch (Throwable ignored) {}
+            }
+            if (filesArr.length() == 0 && sharedText.isEmpty()) return;
+            try {
+                org.json.JSONObject payload = new org.json.JSONObject();
+                payload.put("id", java.util.UUID.randomUUID().toString());
+                payload.put("text", sharedText);
+                payload.put("files", filesArr);
+                payload.put("skippedTooLarge", skippedTooLarge);
+                payload.put("totalShared", uris.size());
+                String json = payload.toString();
+                PhoneAgentPlugin.setPendingIncomingShare(json);
+                pendingShareDeliverJson = json;
+                runOnUiThread(this::deliverIncomingShare);
+            } catch (Throwable ignored) {}
+        }, "PocketShareCopy").start();
+    }
+
+    private String resolveShareDisplayName(Uri uri, String mime, int idx) {
+        String name = null;
+        try (Cursor c = getContentResolver().query(uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) name = c.getString(0);
+        } catch (Throwable ignored) {}
+        if (name == null || name.trim().isEmpty()) {
+            String seg = uri.getLastPathSegment();
+            if (seg != null && !seg.trim().isEmpty()) {
+                int slash = seg.lastIndexOf('/');
+                name = slash >= 0 ? seg.substring(slash + 1) : seg;
+            }
+        }
+        if (name == null || name.trim().isEmpty()) name = "分享文件_" + (idx + 1);
+        name = name.trim();
+        if (!name.contains(".") && mime != null && !mime.contains("*")) {
+            String ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime);
+            if (ext != null && !ext.isEmpty()) name = name + "." + ext;
+        }
+        return name;
+    }
+
+    private static String sanitizeShareFilename(String name) {
+        String s = name == null ? "file" : name.replaceAll("[\\\\/:*?\"<>|\\s]+", "_");
+        if (s.length() > 80) {
+            int dot = s.lastIndexOf('.');
+            String ext = (dot > 0 && s.length() - dot <= 10) ? s.substring(dot) : "";
+            s = s.substring(0, 68) + ext;
+        }
+        return s.isEmpty() ? "file" : s;
+    }
+
+    private void deliverIncomingShare() {
+        final String json = pendingShareDeliverJson;
+        if (json == null || json.isEmpty()) return;
+        final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        final int[] attempts = {0};
+        final Runnable[] task = new Runnable[1];
+        task[0] = () -> {
+            if (pendingShareDeliverJson == null || isFinishing() || isDestroyed()) return;
+            attempts[0]++;
+            if (bridge == null || bridge.getWebView() == null) {
+                if (attempts[0] < 50) h.postDelayed(task[0], 300L);
+                return;
+            }
+            String jsArg = org.json.JSONObject.quote(pendingShareDeliverJson);
+            bridge.getWebView().evaluateJavascript(
+                "typeof window.__pocketReceiveShare==='function' ? (window.__pocketReceiveShare(JSON.parse(" + jsArg + "))===true) : false",
+                value -> {
+                    if (value != null && value.contains("true")) {
+                        pendingShareDeliverJson = null;
+                        PhoneAgentPlugin.setPendingIncomingShare(null);
+                    } else if (attempts[0] < 50) {
+                        h.postDelayed(task[0], 300L);
+                    }
+                });
+        };
+        h.post(task[0]);
+    }
 
     // Status-bar chip tap -> reopen the chat control screen (deep link into the WebView SPA).
     private void handleNavigateIntent(Intent intent) {
@@ -223,6 +392,7 @@ public class MainActivity extends BridgeActivity {
         // 用户点「停止」后按返回回到本 App（有些机型无障碍拦不到返回键，只是退回本 App）：自动切到语音对话页待命
         if (PhoneAgentAccessibilityService.consumeBackToChatArm()) pendingNavigateToChat = true;
         if (pendingNavigateToChat) navigateWebViewToChat();
+        if (pendingShareDeliverJson != null) deliverIncomingShare();
         if (bridge != null) bridge.getWebView().evaluateJavascript(
             "window.dispatchEvent(new Event('frame-resume'))", null);
         // 前台轮询兜底：App 打开期间每 8 秒检查到期定时任务（alarm 分发可能有窗口延迟）。

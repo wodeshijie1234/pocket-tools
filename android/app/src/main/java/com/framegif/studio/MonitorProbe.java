@@ -69,10 +69,11 @@ final class MonitorProbe {
                 if (key.isEmpty() || service.optString("model").trim().isEmpty()) throw new IllegalArgumentException();
                 connection.setRequestProperty("Authorization", "Bearer " + key);
                 connection.setRequestProperty("Content-Type", "application/json");
-                connection.setRequestProperty("Accept", "text/event-stream");
+                connection.setRequestProperty("Accept", "application/json");
                 byte[] body = new JSONObject().put("model", service.optString("model"))
-                    .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "Reply with only the word OK")))
-                    .put("stream", true).toString().getBytes(StandardCharsets.UTF_8);
+                    .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "hi")))
+                    .put("max_tokens", 16)
+                    .put("stream", false).toString().getBytes(StandardCharsets.UTF_8);
                 connection.setDoOutput(true);
                 connection.setFixedLengthStreamingMode(body.length);
                 try (OutputStream out = connection.getOutputStream()) { operation.check(); out.write(body); }
@@ -81,59 +82,36 @@ final class MonitorProbe {
             status = connection.getResponseCode();
             latency = elapsed(start);
             timing.headerMs = latency;
-            if (status < 200 || status >= 300) return sample(false, status, latency, "HTTP " + status, measurement, timing, start);
             if (!model) {
                 String keyword = service.optString("keyword");
-                boolean ok = true;
+                boolean isApiStation = !service.optString("stationId").isEmpty() && keyword.isEmpty();
+                boolean reachableApi = isApiStation && (status == 401 || status == 403 || status == 404 || status == 405);
+                boolean ok = (status >= 200 && status < 400) || reachableApi;
+                if (!ok) return sample(false, status, latency, "HTTP " + status, measurement, timing, start);
                 if (!keyword.isEmpty() && !"HEAD".equals(method)) {
                     try (InputStream in = connection.getInputStream()) {
                         ok = read(in, operation, 524288).contains(keyword);
                     }
                 }
                 operation.check();
-                return sample(ok, status, latency, "HTTP " + status + (ok ? "" : " · 未匹配关键字"), measurement, timing, start);
+                String note = reachableApi ? ("HTTP " + status + " · 站点在线") : ("HTTP " + status + (ok ? "" : " · 未匹配关键字"));
+                return sample(ok, status, latency, note, measurement, timing, start);
             }
-            boolean output = false;
-            ModelStream.Events events = new ModelStream.Events();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    operation.check();
-                    String data = events.line(line);
-                    if (data != null && !data.isEmpty()) {
-                        if ("[DONE]".equals(data)) break;
-                        JSONObject chunk = new JSONObject(data);
-                        if (chunk.has("error") || "error".equals(chunk.optString("type"))) {
-                            return sample(false, status, timing.firstMs > 0 ? timing.firstMs : elapsed(start), "模型返回错误",
-                                timing.firstMs > 0 ? "ttft" : "elapsed", timing, start);
-                        }
-                        timing.accept(chunk, elapsed(start));
-                        if (timing.firstMs > 0) {
-                            operation.check();
-                            return sample(true, status, timing.firstMs, "模型首字响应正常", "ttft", timing, start);
-                        }
-                    }
-                }
+            if (status < 200 || status >= 300) return sample(false, status, latency, "HTTP " + status, "response", timing, start);
+            String rawBody;
+            try (InputStream in = connection.getInputStream()) {
+                rawBody = read(in, operation, 262144);
             }
-            String tail = events.finish();
-            if (tail != null && !tail.isEmpty() && !"[DONE]".equals(tail)) {
-                JSONObject chunk = new JSONObject(tail);
-                if (chunk.has("error") || "error".equals(chunk.optString("type"))) {
-                    return sample(false, status, timing.firstMs > 0 ? timing.firstMs : elapsed(start), "模型返回错误",
-                        timing.firstMs > 0 ? "ttft" : "elapsed", timing, start);
-                }
-                timing.accept(chunk, elapsed(start));
+            long totalLatency = elapsed(start);
+            JSONObject response = new JSONObject(rawBody.trim());
+            if (response.has("error") && !response.isNull("error")) {
+                return sample(false, status, totalLatency, "模型返回错误", "response", timing, start);
             }
-            output = timing.firstMs > 0;
-            latency = output ? timing.firstMs : elapsed(start);
-            measurement = output ? "ttft" : "elapsed";
-            if (!events.sawData && events.fallback.length() > 0) {
-                JSONObject response = new JSONObject(events.fallback.toString());
-                output = !response.has("error") && hasOutput(response);
-                latency = elapsed(start); measurement = "response";
-            }
+            boolean output = hasOutput(response)
+                || (response.optJSONArray("choices") != null && response.optJSONArray("choices").length() > 0)
+                || (response.optJSONObject("usage") != null && response.optJSONObject("usage").optInt("total_tokens", 0) > 0);
             operation.check();
-            return sample(output, status, output ? latency : elapsed(start), output ? "模型响应正常" : "未收到有效的模型回复", measurement, timing, start);
+            return sample(output, status, totalLatency, output ? "模型响应正常" : "未收到有效的模型回复", "response", timing, start);
         } catch (Exception error) {
             if (operation.cancelled || Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Cancelled");
             boolean timedOut = operation.expired || error instanceof java.net.SocketTimeoutException;
@@ -166,7 +144,7 @@ final class MonitorProbe {
         ModelStream.Timing timing, long start) throws Exception {
         return timing.addTo(new JSONObject().put("ok", ok).put("status", status).put("latencyMs", latency)
             .put("timingVersion", 2).put("totalMs", elapsed(start)).put("note", note).put("measurement", measurement)
-            .put("probeMode", "first-output")
+            .put("probeMode", "non-stream")
             .put("ts", System.currentTimeMillis()).put("source", "background"));
     }
 }

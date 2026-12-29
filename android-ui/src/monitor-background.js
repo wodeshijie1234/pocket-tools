@@ -13,6 +13,7 @@ function target(service) {
     model:service.kind==='ai' ? service.model || '' : '',
     method:service.kind==='ai' ? 'POST' : service.method || 'GET',
     keyword:service.kind==='ai' ? '' : service.keyword || '',
+    stationId:service.stationId || '',
     timeoutMs:Number(service.timeoutMs) || (service.kind==='ai' ? 20000 : 12000),
     enabled:service.enabled!==false
   };

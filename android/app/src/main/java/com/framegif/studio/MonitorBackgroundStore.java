@@ -16,7 +16,7 @@ import java.util.TreeMap;
 final class MonitorBackgroundStore {
     static final String PREFS = "monitor_background_v1";
     static final String[] KINDS = {"ai", "http"};
-    private static final String[] TARGET_FIELDS = {"kind", "url", "apiKey", "model", "method", "keyword", "timeoutMs"};
+    private static final String[] TARGET_FIELDS = {"kind", "url", "apiKey", "model", "method", "keyword", "timeoutMs", "stationId"};
 
     private static JSONObject read(Context context) throws Exception {
         return migrateAlerts(new JSONObject(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("state", "{}")));

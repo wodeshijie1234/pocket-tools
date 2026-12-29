@@ -1221,6 +1221,7 @@ public class NativePhoneAgentRunner {
         boolean userConfirmedSensitive = false;
         String lastActionSig = "";
         int repeatCount = 0;
+        int prematureFinishRejects = 0;
         String lastScreenFp = "";
         int sameScreenStreak = 0;
         int totalScrolls = 0;
@@ -1545,6 +1546,7 @@ public class NativePhoneAgentRunner {
                         summary = lastThought == null || lastThought.trim().isEmpty()
                                 ? "已完成（详情见执行过程）" : lastThought.trim();
                     }
+                    trace("💬 #" + turn + " 模型输出 " + action + " [" + (curPkg == null ? "" : curPkg) + "]：" + (summary.length() > 90 ? summary.substring(0, 90) + "…" : summary));
                     boolean isFinish = "finish".equals(action);
                     if (isFinish && !scheduleReceipt.isEmpty()) {
                         summary = scheduleOnly ? scheduleReceipt
@@ -1557,6 +1559,11 @@ public class NativePhoneAgentRunner {
                     } else if (isFinish && fileAllowed && generated == null && !fileOpened) {
                         failTask(goal, "未能生成并保存请求的文件。");
                         return;
+                    } else if (isFinish && !actionFailed && !actionSucceeded && AgentRules.requiresAction(request) && prematureFinishRejects < 2) {
+                        prematureFinishRejects++;
+                        trace("🛡 #" + turn + " 尚未执行任何实际操作就试图 finish，已驳回要求继续执行（第 " + prematureFinishRejects + " 次）");
+                        history.add("#" + turn + " 驳回：你尚未执行任何实际手机操作（如 open_app / click / type），严禁直接 finish！请立即调用 open_app 打开目标应用（如短信/微信）并完成任务：「" + goal + "」");
+                        break;
                     } else if (isFinish && (actionFailed || (!actionSucceeded && AgentRules.requiresAction(request)))) {
                         failTask(goal, "未核实操作结果，请检查当前页面。");
                         return;

@@ -1,7 +1,7 @@
 // Single source of truth for Agent capabilities displayed in "设置 -> Agent 能力清单与反馈".
 // Maintained per `.agent/rules/agent-capabilities.md`: update this list whenever an Agent capability is added or removed.
 
-export const FEEDBACK_EMAILS = ['1661204908@qq.com', '3307852286@qq.com'];
+export const FEEDBACK_EMAILS = ['3307852286@qq.com', '1661204908@qq.com'];
 
 export const AGENT_CAPABILITY_GROUPS = [
   {
@@ -36,7 +36,8 @@ export const AGENT_CAPABILITY_GROUPS = [
       { name: '文档与交互动画生成导出', status: 'ready', desc: '生成可预览 HTML/SVG 动画，或真实导出 Excel / Word / PDF / Markdown 到下载目录并一键分享', example: '「用 HTML+SVG 画个日落动画并保存」' },
       { name: '口袋影院搜片 & 全网去水印', status: 'ready', desc: '对话里直接搜剧播放，或粘贴抖音/小红书/B站口令解析无水印视频播放与存相册', example: '粘贴抖音分享口令直接发送' },
       { name: 'AI 绘图 & 表情包生成', status: 'ready', desc: '直接按中文描述生成高清图或表情包展示在对话里', example: '「画一张赛博朋克风格的小猫」' },
-      { name: '实用随身工具联动', status: 'ready', desc: 'GitHub AI 热榜、服务/站点健康巡检、倒计时日程、二维码/Wi-Fi 码生成、牌局计分、一键跳转任意内置工具', example: '「给我的 Wi-Fi 生成二维码」「张三+20分」' }
+      { name: '实用随身工具联动', status: 'ready', desc: 'GitHub AI 热榜、服务/站点健康巡检、倒计时日程、二维码/Wi-Fi 码生成、牌局计分、一键跳转任意内置工具', example: '「给我的 Wi-Fi 生成二维码」「张三+20分」' },
+      { name: '系统分享直达新话题', status: 'ready', desc: '从微信、QQ、文件管理或相册「转发/分享」选中口袋妖怪，自动新开对话并将文件设为附件，输入需求即可发送执行', example: '微信长按文件 → 转发/用其他应用打开 → 口袋妖怪' }
     ]
   },
   {
