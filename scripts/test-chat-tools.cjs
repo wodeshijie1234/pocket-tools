@@ -101,9 +101,15 @@ async function main() {
     assert.ok(Array.isArray(seenPayloads[0].tools) && seenPayloads[0].tools.length === 10);
     assert.ok(seenPayloads[1].messages.some(m => m.role === 'tool' && m.tool_call_id === 'call_cin_2'));
 
-    // Toggle tools OFF and verify state persists
+    // 扳手按钮改为执行方式弹窗：保留全工具，新增前台执行/后台执行
     await page.locator('#chat-tools-btn').click();
-    assert.equal(await page.locator('#chat-tools-btn').getAttribute('aria-pressed'), 'false');
+    assert.equal(await page.locator('#chat-mode-dialog').isVisible(), true);
+    assert.equal(await page.locator('#chat-mode-dialog [data-mode]').count(), 3);
+    await page.locator('#chat-mode-dialog [data-mode=bg]').click();
+    assert.equal(await page.evaluate(() => localStorage.getItem('pocket.chat.exec_mode.v1')), 'bg');
+    await page.locator('#chat-tools-btn').click();
+    await page.locator('#chat-mode-dialog [data-mode=all]').click();
+    assert.equal(await page.evaluate(() => localStorage.getItem('pocket.chat.exec_mode.v1')), 'all');
     assert.equal(errors.length, 0);
     console.log('Full chat tool-calling chain (10 tools, SSE tool_calls, visual cinema card, toggle) passed!');
   } finally {
