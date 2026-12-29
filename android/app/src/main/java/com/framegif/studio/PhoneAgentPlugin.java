@@ -1136,6 +1136,10 @@ public class PhoneAgentPlugin extends Plugin {
             int source = route.preferred();
             AudioRecord opened = openAudioRecord(source, sampleRate, bufBytes);
             if (opened == null) {
+                try { Thread.sleep(150L); } catch (InterruptedException ignored) {}
+                opened = openAudioRecord(source, sampleRate, bufBytes);
+            }
+            if (opened == null) {
                 source = route.other(source);
                 opened = openAudioRecord(source, sampleRate, bufBytes);
             }
@@ -1386,8 +1390,8 @@ public class PhoneAgentPlugin extends Plugin {
             if (discard) audioThread = null;
             recToStop = activeAudioRecord.getAndSet(null);
         }
-        // Unblock any stalled AudioRecord.read() immediately before joining!
-        if (recToStop != null) {
+        // 仅在丢弃录音时强行 stop() 立即打断；用户点「完成」正常收尾时让 audioThread 在 64ms 内自然退出并触发 audio.finish()，绝不误丢语音！
+        if (discard && recToStop != null) {
             try { recToStop.stop(); } catch (Throwable ignored) {}
         }
         boolean isMain = Looper.myLooper() == Looper.getMainLooper();
@@ -1763,6 +1767,68 @@ public class PhoneAgentPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("ok", ok);
             call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void getTaskDiagnosticLogs(PluginCall call) {
+        IO.execute(() -> {
+            try {
+                org.json.JSONArray arr = TaskDiagnosticLogStore.list(getContext().getApplicationContext());
+                com.getcapacitor.JSArray out = new com.getcapacitor.JSArray();
+                for (int i = 0; i < arr.length(); i++) {
+                    org.json.JSONObject o = arr.optJSONObject(i);
+                    if (o != null) out.put(JSObject.fromJSONObject(o));
+                }
+                JSObject ret = new JSObject();
+                ret.put("logs", out);
+                call.resolve(ret);
+            } catch (Throwable t) {
+                JSObject ret = new JSObject();
+                ret.put("logs", new com.getcapacitor.JSArray());
+                call.resolve(ret);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void clearTaskDiagnosticLogs(PluginCall call) {
+        IO.execute(() -> {
+            TaskDiagnosticLogStore.clear(getContext().getApplicationContext());
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void exportTaskDiagnosticLogs(PluginCall call) {
+        final String onlyId = call.getString("id", "").trim();
+        final boolean share = !Boolean.FALSE.equals(call.getBoolean("share", true));
+        IO.execute(() -> {
+            try {
+                Context ctx = getContext().getApplicationContext();
+                String report = TaskDiagnosticLogStore.formatReport(ctx, onlyId);
+                String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.CHINA).format(new java.util.Date());
+                String filename = "口袋妖怪-日志诊断-" + ts + ".txt";
+                java.io.File dir = new java.io.File(ctx.getCacheDir(), "agent-docs");
+                if (!dir.exists()) dir.mkdirs();
+                java.io.File outFile = new java.io.File(dir, filename);
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile, false)) {
+                    fos.write(report.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    fos.flush();
+                }
+                if (share) {
+                    mainHandler.post(() -> SimpleDocWriter.showChooser(ctx, null, outFile, "text/plain", true));
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("filename", filename);
+                ret.put("text", report);
+                call.resolve(ret);
+            } catch (Throwable t) {
+                call.reject("导出诊断日志失败：" + t.getMessage());
+            }
         });
     }
 

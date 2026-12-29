@@ -873,7 +873,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     public void onDestroy() {
         boolean wasActive = sessionActive;
         sessionActive = false;
-        schedPollHandler.removeCallbacksAndMessages(null);
+        if (schedPollHandler != null) schedPollHandler.removeCallbacksAndMessages(null);
         schedPollRunnable = null;
         if (wm != null) {
             if (overlayView != null) {
@@ -1372,8 +1372,8 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     private boolean isPointNearOverlay(float x, float y) {
         if (overlayView == null || !overlayView.isAttachedToWindow()) return false;
         Rect r = overlayScreenRect;
-        if (r != null && !r.isEmpty() && r.contains(Math.round(x), Math.round(y))) return true;
-        // 兜底：顶部胶囊区域（含折叠屏分栏顶栏搜索/加号图标）一律视为需要穿透
+        if (r != null && !r.isEmpty()) return r.contains(Math.round(x), Math.round(y));
+        // 仅当 overlayScreenRect 尚未完成首次布局测量时，兜底保护顶栏区域
         return y <= getStatusBarHeight() + dp(135);
     }
 
@@ -1407,10 +1407,11 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     /** 尝试通过无障碍节点直接 ACTION_CLICK 命中 (x, y) 处的紧凑按钮（绕过顶部胶囊/状态栏遮挡）。 */
     private boolean tryDirectNodeClickAt(float x, float y) {
         try {
-            AccessibilityNodeInfo root = getRootInActiveWindow();
+            AccessibilityNodeInfo root = findPrimaryAppRoot();
+            if (root == null) root = getRootInActiveWindow();
             if (root == null) return false;
             int ix = Math.round(x), iy = Math.round(y);
-            int sw = getResources().getDisplayMetrics().widthPixels;
+            int sw = getRealScreenSize()[0];
             int maxW = Math.max(dp(180), sw / 3);
             int maxH = dp(96);
             AccessibilityNodeInfo best = findSmallestClickableAt(root, ix, iy, maxW, maxH);
@@ -2314,13 +2315,24 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     private boolean showsPeer(JSONObject state, String peer) {
         if (peer.isEmpty()) return true;
         JSONArray nodes = state.optJSONArray("nodes");
+        int[] sz = getRealScreenSize();
+        int maxHeaderY = Math.max(getStatusBarHeight() + dp(110), Math.round(sz[1] * 0.16f));
+        String peerLow = peer.trim().toLowerCase(Locale.ROOT);
         int matches = 0;
         for (int i = 0; nodes != null && i < nodes.length(); ++i) {
             JSONObject n = nodes.optJSONObject(i);
-            if (n == null || n.has("e") || n.optInt("y") <= 0 || n.optInt("y") > dp(104)) continue;
-            if (peer.equals(n.optString("t").trim())) matches++;
+            if (n == null || n.has("e") || n.optInt("y") <= 0 || n.optInt("y") > maxHeaderY) continue;
+            String t = n.optString("t").trim();
+            if (t.isEmpty()) continue;
+            String tLow = t.toLowerCase(Locale.ROOT);
+            if (tLow.equals(peerLow)
+                    || tLow.startsWith(peerLow + "(")
+                    || tLow.startsWith(peerLow + "（")
+                    || (peerLow.length() >= 2 && tLow.contains(peerLow))) {
+                matches++;
+            }
         }
-        return matches == 1;
+        return matches >= 1;
     }
 
     boolean typeText(String text, float tapX, float tapY, boolean submit, boolean searching,
@@ -2546,10 +2558,13 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
 
     private static int occurrenceCount(JSONArray nodes, String text) {
         String prefix = text.trim().substring(0, Math.min(48, text.trim().length()));
+        if (prefix.isEmpty()) return 0;
         int hits = 0;
         for (int i = 0; nodes != null && i < nodes.length(); i++) {
             JSONObject n = nodes.optJSONObject(i);
-            if (n != null && !n.has("e") && prefix.equals(n.optString("t"))) hits++;
+            if (n == null || n.has("e")) continue;
+            String t = n.optString("t");
+            if (prefix.equals(t) || (prefix.length() >= 2 && t.contains(prefix))) hits++;
         }
         return hits;
     }
@@ -2681,7 +2696,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
             JSONObject n = nodes.optJSONObject(i);
             if (n == null) continue;
             int d = AgentRules.submitDistance(search, n.optString("t"), !n.has("disabled"),
-                    n.optInt("c") == 1, n.optInt("x"), n.optInt("y"), y, dp(72));
+                    n.optInt("c") == 1, n.optInt("x"), n.optInt("y"), y, dp(120));
             if (d < 0 || d > distance) continue;
             if (d == distance) { best = null; continue; }
             distance = d;

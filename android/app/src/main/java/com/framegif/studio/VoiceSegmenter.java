@@ -18,7 +18,7 @@ final class VoiceSegmenter {
     private static final int FRAME_MS = 64;
     private static final int MAX_ONSET_GAP_MS = 128;
     private static final double INITIAL_FLOOR = 14;
-    private int voiced;
+    private int voiced, warmupFrames;
     private long silenceMs, speechMs, zeroMs, onsetGapMs, onsetSpanMs;
     private double floor = INITIAL_FLOOR, peak, max, sum, rms;
     private boolean lastBroadband;
@@ -48,6 +48,7 @@ final class VoiceSegmenter {
     private void reset() {
         speaking = false;
         silenceMs = zeroMs = 0;
+        warmupFrames = 0;
         rms = 0;
         lastBroadband = false;
         floor = INITIAL_FLOOR;
@@ -129,6 +130,12 @@ final class VoiceSegmenter {
         if (!speaking) {
             preRoll.addLast(raw);
             if (preRoll.size() > 8) preRoll.removeFirst();
+            // 主动收音前 2 帧（128ms）先校准环境底噪，避免在嘈杂环境下刚开麦就立刻锁死 30 秒
+            if (activeCommand && warmupFrames < 2) {
+                warmupFrames++;
+                if (rms > floor) floor = Math.min(rms, 600);
+                return becameReady ? Event.READY : Event.NONE;
+            }
             double threshold = activeCommand
                     ? Math.max(18, Math.min(gate.maxOnset * .65, floor * 1.40))
                     : Math.max(gate.minOnset + (bargeIn ? 80 : 0), Math.min(gate.maxOnset, floor*gate.onsetRatio));

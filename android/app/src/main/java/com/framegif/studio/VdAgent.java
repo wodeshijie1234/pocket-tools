@@ -846,11 +846,24 @@ public class VdAgent {
 
     /** 写系统剪贴板（供虚拟屏输入框粘贴中文用）。App 不在前台没有输入焦点时会被系统拒绝，返回 false。 */
     private boolean setClipboardText(String text) {
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicBoolean ok = new java.util.concurrent.atomic.AtomicBoolean(false);
         try {
-            ClipboardManager cm = (ClipboardManager) appCtx.getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm == null) return false;
-            cm.setPrimaryClip(ClipData.newPlainText("vd_input", text));
-            return true;
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) appCtx.getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("vd_input", text));
+                        ok.set(true);
+                    }
+                } catch (Throwable t) {
+                    Log.i(TAG, "CLIPBOARD_FAIL " + t);
+                } finally {
+                    latch.countDown();
+                }
+            });
+            latch.await(1500L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            return ok.get();
         } catch (Throwable t) {
             Log.i(TAG, "CLIPBOARD_FAIL " + t);
             return false;

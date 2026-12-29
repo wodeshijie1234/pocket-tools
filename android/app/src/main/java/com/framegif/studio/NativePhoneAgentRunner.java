@@ -271,7 +271,10 @@ public class NativePhoneAgentRunner {
         synchronized (currentTurnTraces) {
             snap = new ArrayList<>(currentTurnTraces);
         }
-        try { l.onVoiceTurn(goal == null ? "" : goal, summary == null ? "" : summary, ok, snap, android.os.SystemClock.elapsedRealtime() - turnStartMs); } catch (Throwable ignored) {}
+        long durMs = Math.max(0L, android.os.SystemClock.elapsedRealtime() - turnStartMs);
+        TaskDiagnosticLogStore.record(appCtx, "voice", goal == null ? "" : goal, ok,
+                summary == null ? "" : summary, System.currentTimeMillis() - durMs, durMs, "", snap);
+        try { l.onVoiceTurn(goal == null ? "" : goal, summary == null ? "" : summary, ok, snap, durMs); } catch (Throwable ignored) {}
     }
 
     private volatile String activeRequestGoal = "";
@@ -433,6 +436,15 @@ public class NativePhoneAgentRunner {
     /** ok=false/true 终止；isQuestion=true 表示模型在反问；keepForegroundApp=true 表示已打开外部阅读器，不拉回本 App。 */
     private synchronized void fireGoalResult(String summary, boolean ok, boolean isQuestion, boolean keepForegroundApp) {
         if (staleWorker()) return;
+        {
+            List<String> diagSnap;
+            synchronized (currentTurnTraces) { diagSnap = new ArrayList<>(currentTurnTraces); }
+            long durMs = Math.max(0L, android.os.SystemClock.elapsedRealtime() - turnStartMs);
+            String src = skipFgsStart ? "sched" : (chatSource ? "chat" : "voice");
+            TaskDiagnosticLogStore.record(appCtx, src, activeRequestGoal == null ? "" : activeRequestGoal,
+                    ok && !isQuestion, summary == null ? "" : summary,
+                    System.currentTimeMillis() - durMs, durMs, "", diagSnap);
+        }
         runningTask.set(false);
         awaitingReply = isQuestion;
         lastQuestion = isQuestion ? summary : "";
@@ -873,6 +885,9 @@ public class NativePhoneAgentRunner {
                     String errMsg = error.getMessage() == null ? "网络异常" : error.getMessage().trim();
                     if (errMsg.length() > 36) errMsg = errMsg.substring(0, 36) + "…";
                     trace("语音识别失败(" + errMsg + ")，正在恢复收音");
+                    TaskDiagnosticLogStore.record(appCtx, "stt", "语音识别", false, errMsg,
+                            System.currentTimeMillis() - Math.max(0L, recMs), Math.max(0L, recMs), "",
+                            java.util.Arrays.asList("录音时长 " + recMs + "ms", "识别失败：" + errMsg));
                     showOverlay("未能识别，请再说一次", errMsg, "listening");
                     notifyStatus("语音识别失败：" + errMsg, "listening");
                 }
@@ -1045,7 +1060,15 @@ public class NativePhoneAgentRunner {
             if (staleWorker() || myGen != runGen.get() || !sessionActive.get()) return;
             if (res.ok) {
                 recordRecentTurn(goal, res.summary, "");
-                fireGoalResult(res.summary, true);
+                if (oneShot) {
+                    fireGoalResult(res.summary, true);
+                } else {
+                    fireVoiceTurn(goal, res.summary, true);
+                    PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+                    if (svc != null) { svc.hideOverlay(); svc.hideMiniDot(); }
+                    bringAppToForegroundForChat();
+                    endVoiceTask();
+                }
                 return;
             }
             failReason = res.summary == null || res.summary.trim().isEmpty() ? "虚拟屏任务未完成" : res.summary;
@@ -1511,7 +1534,7 @@ public class NativePhoneAgentRunner {
                         showOverlay("✓ " + summary, "任务已完成 · 即将自动收起", "done");
                         notifyStatus(summary, "done");
                         worker.execute(() -> {
-                            sleepQuiet(1600L);
+                            sleepQuiet(4000L);
                             synchronized (NativePhoneAgentRunner.this) {
                                 if (doneGen == runGen.get() && sessionActive.get() && !runningTask.get() && !transcribing.get()) {
                                     closeAndRestoreWake("task_done");
@@ -2887,7 +2910,8 @@ public class NativePhoneAgentRunner {
             if (!seen.add(key)) continue;
             String kind = isE ? "输入" : (isC ? "可点" : (isS ? "滚" : "文"));
             String line = "[" + id + "]" + (label.isEmpty() ? "输入框" : label) + "(" + kind + "@" + nx + "," + ny + ")";
-            boolean isKeyAction = isE || label.equals("发送") || label.equals("搜索") || label.contains("切换到键盘") || label.contains("按住");
+            boolean isKeyAction = isE || ny < 140 || ny > 860
+                    || label.equals("发送") || label.equals("搜索") || label.contains("切换到键盘") || label.contains("按住");
             if (isKeyAction) {
                 priority.add(line);
             } else if (isC) {
@@ -2958,12 +2982,28 @@ public class NativePhoneAgentRunner {
                 || screen.optInt("screenWidth") != fresh.optInt("screenWidth")
                 || screen.optInt("screenHeight") != fresh.optInt("screenHeight")) return false;
         JSONArray before = screen.optJSONArray("nodes"), after = fresh.optJSONArray("nodes");
-        if (id <= 0) return computeNodesFingerprint(before).equals(computeNodesFingerprint(after));
+        if (id <= 0) return true;
         JSONObject a = findNodeById(before, id), b = findNodeById(after, id);
-        return a != null && b != null && b.optInt("disabled")==0 && a.optString("t").equals(b.optString("t"))
-                && a.optInt("e")==b.optInt("e") && a.optInt("c")==b.optInt("c")
-                && a.optBoolean("selected")==b.optBoolean("selected")
-                && Math.abs(a.optInt("x")-b.optInt("x"))<=4 && Math.abs(a.optInt("y")-b.optInt("y"))<=4;
+        if (a == null) return false;
+        if (b != null && b.optInt("disabled") == 0 && a.optString("t").equals(b.optString("t"))
+                && a.optInt("e") == b.optInt("e") && a.optInt("c") == b.optInt("c")
+                && Math.abs(a.optInt("x") - b.optInt("x")) <= 24 && Math.abs(a.optInt("y") - b.optInt("y")) <= 24) {
+            return true;
+        }
+        // 页面有动态元素导致 DFS 编号偏移 ±1 时，按坐标+文案在 ±24px 内兜底匹配
+        if (after != null) {
+            String at = a.optString("t");
+            int ax = a.optInt("x"), ay = a.optInt("y"), ae = a.optInt("e"), ac = a.optInt("c");
+            for (int i = 0; i < after.length(); i++) {
+                JSONObject cand = after.optJSONObject(i);
+                if (cand == null || cand.optInt("disabled") != 0) continue;
+                if (at.equals(cand.optString("t")) && ae == cand.optInt("e") && ac == cand.optInt("c")
+                        && Math.abs(ax - cand.optInt("x")) <= 24 && Math.abs(ay - cand.optInt("y")) <= 24) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static JSONObject findFirstEditableNode(JSONArray nodes) {

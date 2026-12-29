@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.11.2';
+export const APP_VERSION = '5.12.0';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.12.0',
+    date: '2026-12-29',
+    title: '新增「设置 → 日志诊断」全任务记录与导出分享 + 语音控机 8 项 P0 级硬伤全面根治',
+    items: ['设置页新增「日志诊断」：自动持久化记录每次语音控机、对话控机、定时任务与语音识别的完整毫秒级操作日志（保留最近 80 条），支持按类型/失败筛选、单条或全部复制及导出 `.txt` 文件一键分享排障；深度体检并根治 8 项语音控机核心硬伤：修复折叠屏分栏微信/群聊/高状态栏误报收件人变化、放宽发送按钮与多行发送核验防误报失败、修复动态页面 `sameTarget` 误拦截点击与滑动、修复语音点「完成」强停麦克风导致整句丢失、修复后台虚拟屏语音任务完成后悬浮条永久卡死、补齐主动收音 2 帧底噪校准与顶栏图标优先保留。']
+  },
   {
     version: '5.11.2',
     date: '2026-12-29',

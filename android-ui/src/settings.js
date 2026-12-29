@@ -106,7 +106,7 @@ function displayVoiceLevel(pane,level) {
 }
 
 export const settingsTitles={settings:'设置',auth:'系统与授权管理',appearance:'外观与显示',notices:'通知管理',background:'后台与巡检',
-  privacy:'隐私与安全',storage:'存储与备份',general:'通用设置',about:'Contributions 与关于'};
+  privacy:'隐私与安全',storage:'存储与备份',diagnostics:'日志诊断',general:'通用设置',about:'Contributions 与关于'};
 const version=APP_VERSION;
 const icon=shape=>createElement(shape,{'aria-hidden':'true','stroke-width':1.7}).outerHTML;
 const bytes=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(1)+' KB':n+' B';
@@ -149,6 +149,7 @@ const home=(p,alerts)=>{
       categories('appearance',Palette,'violet',`${choices.theme[p.theme]}配色 · ${choices.mode[p.mode]} · ${choices.font[p.font]}字号`)+
       categories('notices',Bell,'ochre',`模型${state(alerts.ai)} · 站点${state(alerts.http)}`)),
     section('安全、数据与关于',
+      categories('diagnostics',FileText,'teal','记录每次任务完整操作日志，支持一键导出与分享排障')+
       categories('privacy',ShieldCheck,'blue','应用锁、防截屏与首页预览保护')+
       categories('storage',Database,'rose','空间统计、清缓存与加密备份')+
       categories('about',Sparkles,'violet','Contributions 贡献者 · 应用信息与使用说明'))
@@ -312,6 +313,33 @@ async function storageSummary(container,data) {
   const target=container.querySelector('[data-sys=cache] .sys-value');
   if(target)target.textContent=cache.value?bytes(cache.value.bytes):'重新统计';
 }
+function diagnosticsPage() {
+  return [
+    `<section class="diag-toolbar">
+      <div class="diag-toolbar-top">
+        <div>
+          <strong>任务操作日志诊断</strong>
+          <small id="diag-count">正在读取本地日志…</small>
+        </div>
+        <button type="button" class="auth-refresh-btn" data-diag-refresh>${icon(RefreshCw)}<span>刷新</span></button>
+      </div>
+      <div class="diag-actions">
+        <button type="button" class="sys-hero-btn is-primary" data-diag-export>${icon(ArrowUpFromLine)}<span>导出分享</span></button>
+        <button type="button" class="sys-hero-btn" data-diag-copy-all>${icon(FileText)}<span>复制全部</span></button>
+        <button type="button" class="sys-hero-btn" data-diag-clear>${icon(Trash2)}<span>清空</span></button>
+      </div>
+      <div class="diag-filters" role="group" aria-label="日志筛选">
+        <button type="button" data-diag-filter="all" aria-pressed="true">全部</button>
+        <button type="button" data-diag-filter="voice" aria-pressed="false">语音控机</button>
+        <button type="button" data-diag-filter="chat" aria-pressed="false">对话控机</button>
+        <button type="button" data-diag-filter="sched" aria-pressed="false">定时任务</button>
+        <button type="button" data-diag-filter="stt" aria-pressed="false">语音识别</button>
+        <button type="button" data-diag-filter="fail" aria-pressed="false">仅看失败</button>
+      </div>
+    </section>`,
+    `<div class="diag-list" id="diag-list"><div class="diag-empty">正在加载日志…</div></div>`
+  ].join('');
+}
 export function createSettings({net,life,showToast,navigate,refresh,openGallery}) {
   const pages={};
   const render=(root,name,keep=false)=>{
@@ -320,7 +348,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
     const draw=(d,status)=>({
       settings:()=>home(p,data.alerts),auth:()=>authPage(d,p),appearance:()=>appearance(p),general:()=>general(p),
       privacy:()=>privacy(p,d),notices:()=>notices(p,data.alerts,status,net.notices.native()),
-      background:()=>background(net.getBentoSummaries().groups,d),about,storage
+      background:()=>background(net.getBentoSummaries().groups,d),diagnostics:()=>diagnosticsPage(d),about,storage
     })[name]();
     const pane=document.createElement('div');
     pane.className='tool-pane sys-pane sys-'+name;
@@ -334,6 +362,135 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
       PhoneAgent.getWakeWordConfig().then(cfg=>{
         if(active() && revision===voiceRevision) displayVoiceLevel(pane,cfg?.antiInterferenceLevel);
       }).catch(()=>{});
+    }
+    if (name === 'diagnostics') {
+      let allLogs = [];
+      let filter = 'all';
+      const srcLabel = s => s === 'chat' ? '对话控机' : s === 'sched' ? '定时任务' : s === 'stt' ? '语音识别' : '语音控机';
+      const fmtTime = ts => {
+        if (!ts) return '';
+        const dt = new Date(ts);
+        const pad = n => String(n).padStart(2, '0');
+        return `${dt.getMonth()+1}/${dt.getDate()} ${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
+      };
+      const fmtDur = ms => ms >= 1000 ? `${(ms/1000).toFixed(2)}s` : `${Math.max(0, Math.round(ms||0))}ms`;
+      const formatOneText = it => {
+        const steps = Array.isArray(it.steps) ? it.steps : [];
+        return [
+          `[${it.ok ? '成功' : '失败'}] [${srcLabel(it.source)}] ${it.goal || '(无标题)'}`,
+          `时间：${fmtTime(it.startedAt)} · 耗时：${fmtDur(it.durationMs)}${it.appVersion ? ' · v' + it.appVersion : ''}`,
+          it.device ? `设备：${it.device}` : '',
+          it.summary ? `结果：${it.summary}` : '',
+          steps.length ? `操作日志（${steps.length} 条）：\n` + steps.map((s, idx) => `  ${idx+1}. ${s}`).join('\n') : ''
+        ].filter(Boolean).join('\n');
+      };
+      const paintDiag = () => {
+        if (!active()) return;
+        const list = allLogs.filter(it => {
+          if (filter === 'fail') return !it.ok;
+          if (filter !== 'all') return it.source === filter;
+          return true;
+        });
+        const listEl = pane.querySelector('#diag-list');
+        const cntEl = pane.querySelector('#diag-count');
+        if (cntEl) cntEl.textContent = `共记录 ${allLogs.length} 条任务（当前显示 ${list.length} 条）`;
+        for (const b of pane.querySelectorAll('[data-diag-filter]')) {
+          b.setAttribute('aria-pressed', String(b.dataset.diagFilter === filter));
+        }
+        if (!listEl) return;
+        if (!list.length) {
+          listEl.innerHTML = `<div class="diag-empty">${allLogs.length ? '当前筛选条件下暂无日志' : '还没有任务操作日志。执行一次语音控机、对话控机或定时任务后会自动记录在这里。'}</div>`;
+          return;
+        }
+        listEl.innerHTML = list.map(it => {
+          const steps = Array.isArray(it.steps) ? it.steps : [];
+          return `<details class="diag-card ${it.ok ? 'is-ok' : 'is-err'}">
+            <summary>
+              <div class="diag-head">
+                <span class="diag-pill ${it.ok ? 'is-ok' : 'is-err'}">${it.ok ? '成功' : '失败'}</span>
+                <span class="diag-src">${escAttr(srcLabel(it.source))}</span>
+                <span class="diag-meta">${escAttr(fmtTime(it.startedAt))} · ${escAttr(fmtDur(it.durationMs))}</span>
+              </div>
+              <strong class="diag-goal">${escAttr(it.goal || '(无标题)')}</strong>
+              ${it.summary ? `<p class="diag-sum">${escAttr(it.summary)}</p>` : ''}
+            </summary>
+            <div class="diag-body">
+              ${steps.length ? `<pre class="diag-steps">${escAttr(steps.map((s, i) => `${i+1}. ${s}`).join('\n'))}</pre>` : '<div class="diag-no-step">（本条无分步日志）</div>'}
+              <div class="diag-row-acts">
+                <button type="button" class="diag-act-btn" data-diag-copy="${escAttr(it.id)}">复制此条</button>
+                <button type="button" class="diag-act-btn is-primary" data-diag-share="${escAttr(it.id)}">导出分享</button>
+              </div>
+            </div>
+          </details>`;
+        }).join('');
+        for (const b of listEl.querySelectorAll('[data-diag-copy]')) {
+          b.onclick = async () => {
+            const it = allLogs.find(x => x.id === b.dataset.diagCopy);
+            if (!it) return;
+            try { await navigator.clipboard.writeText(formatOneText(it)); showToast('已复制该条诊断日志'); }
+            catch { showToast('复制失败', true); }
+          };
+        }
+        for (const b of listEl.querySelectorAll('[data-diag-share]')) {
+          b.onclick = async () => {
+            const id = b.dataset.diagShare;
+            if (nativeVoice() && typeof PhoneAgent.exportTaskDiagnosticLogs === 'function') {
+              try {
+                await PhoneAgent.exportTaskDiagnosticLogs({ id, share: true });
+              } catch (e) { fail(e); }
+            } else {
+              const it = allLogs.find(x => x.id === id);
+              if (it) { await navigator.clipboard.writeText(formatOneText(it)).catch(() => {}); showToast('已复制诊断日志（手机端可直接分享文件）'); }
+            }
+          };
+        }
+      };
+      const loadDiag = async () => {
+        if (!nativeVoice() || typeof PhoneAgent.getTaskDiagnosticLogs !== 'function') {
+          allLogs = [];
+          paintDiag();
+          return;
+        }
+        try {
+          const r = await PhoneAgent.getTaskDiagnosticLogs();
+          allLogs = Array.isArray(r?.logs) ? r.logs : [];
+        } catch { allLogs = []; }
+        paintDiag();
+      };
+      for (const b of pane.querySelectorAll('[data-diag-filter]')) {
+        b.onclick = () => { filter = b.dataset.diagFilter; paintDiag(); };
+      }
+      pane.querySelector('[data-diag-refresh]')?.addEventListener('click', () => void loadDiag());
+      pane.querySelector('[data-diag-export]')?.addEventListener('click', async () => {
+        if (!allLogs.length) { showToast('暂无可导出的日志'); return; }
+        if (nativeVoice() && typeof PhoneAgent.exportTaskDiagnosticLogs === 'function') {
+          try {
+            const res = await PhoneAgent.exportTaskDiagnosticLogs({ share: true });
+            showToast(res?.filename ? `已导出 ${res.filename}` : '已调起分享');
+          } catch (e) { fail(e); }
+        } else {
+          const txt = allLogs.map(formatOneText).join('\n\n---\n\n');
+          await navigator.clipboard.writeText(txt).catch(() => {});
+          showToast('已复制全部诊断日志');
+        }
+      });
+      pane.querySelector('[data-diag-copy-all]')?.addEventListener('click', async () => {
+        if (!allLogs.length) { showToast('暂无日志可复制'); return; }
+        const txt = allLogs.map(formatOneText).join('\n\n---\n\n');
+        try { await navigator.clipboard.writeText(txt); showToast(`已复制全部 ${allLogs.length} 条日志`); }
+        catch { showToast('复制失败', true); }
+      });
+      pane.querySelector('[data-diag-clear]')?.addEventListener('click', async () => {
+        if (!allLogs.length) { showToast('当前没有日志'); return; }
+        if (!await confirmAction({ title: '清空所有诊断日志？', message: '清空后无法恢复，仅影响本地排障记录，不会删除对话记录。', confirmText: '清空', danger: true })) return;
+        if (nativeVoice() && typeof PhoneAgent.clearTaskDiagnosticLogs === 'function') {
+          await PhoneAgent.clearTaskDiagnosticLogs().catch(() => {});
+        }
+        allLogs = [];
+        paintDiag();
+        showToast('已清空诊断日志');
+      });
+      void loadDiag();
     }
     if(name==='about') {
       void loadRepoContributors(pane);

@@ -150,7 +150,9 @@ final class AgentRules {
     }
 
     static boolean sendLabel(String label) {
-        return normalized(label).matches("发送|发送消息|send|sendmessage");
+        String s = normalized(label);
+        if (s.matches(".*(发送文件|发送位置|发送图片|发送视频|发送名片|发送语音).*")) return false;
+        return s.matches("^(发送|发送短信|发送消息|send|sendmessage)(\\([^)]*\\)|（[^）]*）)?$");
     }
 
     static boolean submissionVisible(boolean refreshed, String draft, int previousMatches, int currentMatches) {

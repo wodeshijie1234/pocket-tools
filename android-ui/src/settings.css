@@ -135,6 +135,35 @@ html[data-mode=dark] #tool-stage .monitor-settings summary{color:var(--text)}
 .auth-badge.is-ok{background:rgba(16,185,129,.14);color:#047857}
 .auth-badge.is-off{background:rgba(245,158,11,.16);color:#b45309}
 .auth-badge.is-wait{background:var(--raise);color:var(--text-2)}
+/* 日志诊断页面 */
+.diag-toolbar{display:flex;flex-direction:column;gap:10px;padding:14px;border-radius:18px;background:var(--paper);border:1px solid var(--stroke);box-shadow:var(--card-shadow)}
+.diag-toolbar-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.diag-toolbar-top strong{font-size:0.95rem;color:var(--text)}
+.diag-toolbar-top small{display:block;font-size:0.74rem;color:var(--text-2);margin-top:2px}
+.diag-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.diag-filters{display:flex;gap:6px;flex-wrap:wrap}
+.diag-filters button{min-height:30px;padding:0 11px;border-radius:999px;border:1px solid var(--stroke);background:var(--raise);color:var(--text-2);font-size:0.75rem;font-weight:600;cursor:pointer}
+.diag-filters button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+.diag-list{display:flex;flex-direction:column;gap:10px}
+.diag-empty{padding:28px 16px;text-align:center;font-size:0.82rem;color:var(--text-2);background:var(--paper);border:1px dashed var(--stroke-2);border-radius:16px;line-height:1.6}
+.diag-card{background:var(--paper);border:1px solid var(--stroke);border-radius:16px;padding:12px 14px;box-shadow:var(--card-shadow)}
+.diag-card.is-err{border-color:rgba(239,68,68,.28)}
+.diag-card summary{list-style:none;cursor:pointer;display:flex;flex-direction:column;gap:5px}
+.diag-card summary::-webkit-details-marker{display:none}
+.diag-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:0.72rem}
+.diag-pill{padding:2px 8px;border-radius:999px;font-weight:700}
+.diag-pill.is-ok{background:rgba(16,185,129,.12);color:#10b981}
+.diag-pill.is-err{background:rgba(239,68,68,.12);color:#ef4444}
+.diag-src{padding:2px 7px;border-radius:999px;background:var(--blue-soft);color:var(--accent);font-weight:600}
+.diag-meta{margin-left:auto;color:var(--text-3);font-family:var(--mono)}
+.diag-goal{font-size:0.88rem;font-weight:650;color:var(--text);line-height:1.4;word-break:break-word}
+.diag-sum{margin:0;font-size:0.76rem;color:var(--text-2);line-height:1.45;word-break:break-word}
+.diag-body{margin-top:10px;padding-top:10px;border-top:1px solid var(--stroke);display:flex;flex-direction:column;gap:8px}
+.diag-steps{margin:0;padding:10px;border-radius:10px;background:var(--raise);border:1px solid var(--stroke);font-family:var(--mono);font-size:0.72rem;line-height:1.55;color:var(--text);white-space:pre-wrap;word-break:break-word;max-height:260px;overflow:auto}
+.diag-no-step{font-size:0.75rem;color:var(--text-3)}
+.diag-row-acts{display:flex;justify-content:flex-end;gap:8px}
+.diag-act-btn{min-height:30px;padding:0 12px;border-radius:9px;border:1px solid var(--stroke);background:var(--raise);color:var(--text);font-size:0.75rem;font-weight:600;cursor:pointer}
+.diag-act-btn.is-primary{background:var(--accent);border-color:var(--accent);color:#fff}
 .backup-dialog p{margin:10px 0}
 .backup-dialog input{width:100%;font-size:1rem;border:1px solid var(--stroke);padding:12px;border-radius:12px;margin:5px 0}
 .backup-dialog small{color:var(--danger);font-size:0.8rem}
