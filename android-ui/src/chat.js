@@ -584,7 +584,22 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     return d.toDateString()===new Date().toDateString()?time:`${d.getMonth()+1}月${d.getDate()}日 ${time}`;
   }
 
-  function showThreads(root,st) {
+  function closeDrawer(dialog) {
+    if (!dialog || !dialog.open) return;
+    dialog.classList.remove('is-dragging', 'is-open');
+    dialog.style.transform = '';
+    const finish = () => {
+      if (dialog.open && !dialog.classList.contains('is-open')) {
+        try { dialog.close(); } catch {}
+      }
+    };
+    let done = false;
+    const onEnd = () => { if (!done) { done = true; dialog.removeEventListener('transitionend', onEnd); finish(); } };
+    dialog.addEventListener('transitionend', onEnd);
+    setTimeout(onEnd, 280);
+  }
+
+  function showThreads(root,st,startDragging=false) {
     const dialog=root.querySelector('#chat-sheet');
     let selectMode=false;
     let schedOpen=false;
@@ -903,11 +918,65 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         if (filesOpen) loadDeliverables();
       };
     }
-    dialog.onclick=e=>{ if (e.target===dialog) dialog.close(); };
-    dialog.querySelector('[data-close]').onclick=()=>dialog.close();
-    newBtn.onclick=()=>openThread(st);
+    dialog.onclick=e=>{ if (e.target===dialog) closeDrawer(dialog); };
+    dialog.oncancel=e=>{ e.preventDefault(); closeDrawer(dialog); };
+    dialog.querySelector('[data-close]').onclick=()=>closeDrawer(dialog);
+    newBtn.onclick=()=>{ closeDrawer(dialog); openThread(st); };
     redraw();
-    dialog.showModal();
+
+    // 抽屉内向左拖动跟手关闭
+    let dragStartX = 0, dragStartY = 0, dragStartT = 0, dragDx = 0, dragging = false, decided = false;
+    dialog.ontouchstart = e => {
+      if (!dialog.open || e.touches.length !== 1) return;
+      const tc = e.touches[0];
+      dragStartX = tc.clientX;
+      dragStartY = tc.clientY;
+      dragStartT = performance.now();
+      dragDx = 0;
+      dragging = false;
+      decided = false;
+    };
+    dialog.ontouchmove = e => {
+      if (!dialog.open || e.touches.length !== 1) return;
+      const tc = e.touches[0];
+      const dx = tc.clientX - dragStartX;
+      const dy = tc.clientY - dragStartY;
+      if (!decided) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        decided = true;
+        dragging = dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.15;
+        if (dragging) dialog.classList.add('is-dragging');
+      }
+      if (!dragging) return;
+      e.preventDefault();
+      dragDx = Math.min(0, dx);
+      dialog.style.transform = `translateX(${dragDx}px)`;
+    };
+    dialog.ontouchend = dialog.ontouchcancel = () => {
+      if (!dragging) return;
+      dragging = false;
+      dialog.classList.remove('is-dragging');
+      const w = dialog.getBoundingClientRect().width || 300;
+      const dt = Math.max(16, performance.now() - dragStartT);
+      const velocity = dragDx / dt; // negative = left flick
+      dialog.style.transform = '';
+      if (dragDx < -w * 0.26 || velocity < -0.35) {
+        closeDrawer(dialog);
+      } else {
+        dialog.classList.add('is-open');
+      }
+    };
+
+    if (!dialog.open) dialog.showModal();
+    if (startDragging) {
+      dialog.classList.remove('is-open');
+      dialog.classList.add('is-dragging');
+    } else {
+      dialog.classList.remove('is-dragging', 'is-open');
+      dialog.style.transform = '';
+      void dialog.getBoundingClientRect();
+      requestAnimationFrame(() => dialog.classList.add('is-open'));
+    }
   }
 
   function chips(files,edit=false) {
@@ -1049,8 +1118,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       }
       if (card.kind === 'media') {
         const directUrl = card.videoUrl || card.audioUrl || card.images?.[0] || '';
-        const mediaPreview = card.mediaType === 'video' && card.videoUrl
-          ? `<video class="chat-tool-video" src="${esc(card.videoUrl)}" ${card.cover ? `poster="${esc(card.cover)}"` : ''} controls playsinline preload="metadata"></video>`
+        const videoSrc = card.playUrl || card.videoUrl;
+        const mediaPreview = card.mediaType === 'video' && videoSrc
+          ? `<video class="chat-tool-video" src="${esc(videoSrc)}" ${card.cover ? `poster="${esc(card.cover)}"` : ''} controls playsinline preload="metadata"></video>`
           : (card.mediaType === 'images' && Array.isArray(card.images) && card.images.length
             ? `<div class="chat-tool-gallery">${card.images.slice(0, 9).map(u => `<img src="${esc(u)}" alt="${esc(card.title || '图集')}" class="chat-tool-img" loading="lazy" />`).join('')}</div>`
             : (card.mediaType === 'audio' && card.audioUrl
@@ -1060,7 +1130,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           <div class="chat-tool-card-head">🎬 ${esc(card.title || '无水印解析结果')}</div>
           ${card.subtitle ? `<small class="chat-tool-card-sub">${esc(card.subtitle)}</small>` : ''}
           ${mediaPreview}
-          ${directUrl ? `<div class="chat-tool-media-actions"><button type="button" class="chat-tool-copy-link" data-copy-url="${esc(directUrl)}">复制无水印直链</button></div>` : ''}
+          ${directUrl ? `<div class="chat-tool-media-actions">${card.mediaType === 'video' && card.videoUrl ? `<button type="button" class="chat-tool-copy-link" data-save-video-url="${esc(card.videoUrl)}" data-save-video-title="${esc(card.title || '无水印视频')}" data-save-video-ref="${esc(card.referer || '')}" data-save-video-ua="${esc(card.ua || '')}">保存到相册</button>` : ''}<button type="button" class="chat-tool-copy-link" data-copy-url="${esc(directUrl)}">复制无水印直链</button></div>` : ''}
         </div>`;
       }
       if (card.kind === 'countdown' && Array.isArray(card.items) && card.items.length) {
@@ -1631,7 +1701,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           }
           const thinkMs = Math.max(0, Math.round(performance.now() - roundStart));
           const execStart = performance.now();
-          const logEntry = { id: tc.id, name: fnName, state: 'running', ok: true, summary: '', thinkMs, execMs: 0 };
+          const logEntry = { id: tc.id, name: fnName, state: 'running', ok: true, summary: '', args: '', resultDetail: '', thinkMs, execMs: 0 };
+          try {
+            const rawArgStr = typeof fnArgs === 'string' ? fnArgs : JSON.stringify(fnArgs || {});
+            logEntry.args = rawArgStr.length > 260 ? rawArgStr.slice(0, 260) + '…' : rawArgStr;
+          } catch {}
           reply.toolLogs.push(logEntry);
           run.paint();
 
@@ -1641,7 +1715,16 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           if (visible(st,t)) controls(getRoot(),st,t);
           const recentImages = (t?.messages || []).slice().reverse().find(m => m.role === 'user' && Array.isArray(m.files) && m.files.some(f => f?.kind === 'image'))?.files?.filter(f => f?.kind === 'image') || [];
           hook.imageFiles = recentImages;
-          const execution = executeChatTool(fnName, fnArgs, instruction, hook);
+          // 多轮对话追问补充（如第1轮「2分钟后发短信给137...」，第2轮补「测试短信」）：为 schedule_task 拼上最近 3 轮用户原话，确保原生校验拿到完整定时/收件人意图
+          let toolRequest = instruction;
+          if (fnName === 'schedule_task') {
+            const recentUsers = (t?.messages || [])
+              .filter(m => m.role === 'user' && String(m.content || '').trim())
+              .slice(-3)
+              .map(m => String(m.content).trim());
+            if (recentUsers.length > 1) toolRequest = recentUsers.join('；');
+          }
+          const execution = executeChatTool(fnName, fnArgs, toolRequest, hook);
           if (firstTool && round === 0) onQueued?.(true);
           const execRes = await run.wait(execution);
           run.phone=false;
@@ -1650,6 +1733,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           logEntry.ok = Boolean(execRes?.ok);
           logEntry.execMs = Math.max(0, Math.round(performance.now() - execStart));
           logEntry.summary = execRes?.summary || (execRes?.ok ? '已完成' : '失败');
+          try {
+            const detailSrc = execRes?.result?.error || execRes?.result || '';
+            const detailStr = typeof detailSrc === 'string' ? detailSrc : JSON.stringify(detailSrc);
+            logEntry.resultDetail = detailStr.length > 360 ? detailStr.slice(0, 360) + '…' : detailStr;
+          } catch {}
           if (execRes?.card) reply.toolCards.push(execRes.card);
           if (Array.isArray(execRes?.result?.process) && execRes.result.process.length) {
             reply.process = [...(reply.process || []), ...execRes.result.process];
@@ -1733,20 +1821,30 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           if (visible(st,t)) updateReply(getRoot(),reply);
           // 任何对话任务（纯问答、工具调用、控机、报错、手动停止）全部自动写入「设置 → 日志诊断」
           if (hasPhoneAgent() && typeof PhoneAgent.appendTaskDiagnosticLog === 'function') {
+            let stationHost = '';
+            try { stationHost = st?.baseUrl ? new URL(st.baseUrl).host : ''; } catch {}
             const diagSteps = [
-              `模式=${chatExecMode()} · 模型=${reply.model || model} · HTTP=${reply.status || '-'} · 首字=${reply.ttftMs || 0}ms · 总耗时=${reply.totalMs || 0}ms`
+              `站点=${st?.name || '默认'}(${stationHost || '-'}) · 模式=${chatExecMode()} · 模型=${reply.model || model} · 思考=${effort} · 上下文=${ctxTurns}`,
+              `HTTP=${reply.status || '-'} · 首字=${reply.ttftMs || 0}ms · 总耗时=${reply.totalMs || 0}ms${reply.tpsLabel ? ' · 速度=' + reply.tpsLabel : ''} · 历史轮数=${t?.messages?.length || 0}`,
+              `用户输入：${String(instruction || '').slice(0, 400)}`
             ];
             for (const lg of (reply.toolLogs || [])) {
-              diagSteps.push(`[工具 ${lg.name}] ${lg.state === 'err' ? '失败' : '成功'} · ${lg.summary || ''}`);
+              diagSteps.push(`[工具 ${lg.name}] ${lg.ok === false ? '失败' : '成功'} (思${lg.thinkMs || 0}ms/执${lg.execMs || 0}ms) · ${lg.summary || ''}`);
+              if (lg.args) diagSteps.push(`  ↳ 入参：${lg.args}`);
+              if (lg.resultDetail) diagSteps.push(`  ↳ 返回：${lg.resultDetail}`);
             }
-            if (reply.error) diagSteps.push(`错误：${reply.error}`);
-            if (reply.stopped) diagSteps.push('用户手动停止');
-            if (reply.content) diagSteps.push(`回复摘要：${String(reply.content).slice(0, 180)}`);
+            if (Array.isArray(reply.process) && reply.process.length) {
+              for (const pLine of reply.process.slice(-30)) diagSteps.push(`  [过程] ${pLine}`);
+            }
+            if (reply.reasoning) diagSteps.push(`思考过程长度：${reply.reasoning.length} 字`);
+            if (reply.error) diagSteps.push(`错误详情：${reply.error}`);
+            if (reply.stopped) diagSteps.push('状态：用户手动停止');
+            if (reply.content) diagSteps.push(`回复正文：${String(reply.content).slice(0, 320)}`);
             PhoneAgent.appendTaskDiagnosticLog({
               source: 'chat',
-              goal: String(instruction || '').slice(0, 120),
-              ok: !reply.error && !reply.stopped && !(reply.toolLogs || []).some(l => l.state === 'err'),
-              summary: reply.error || (reply.stopped ? '已停止' : String(reply.content || '').slice(0, 140)),
+              goal: String(instruction || '').slice(0, 140),
+              ok: !reply.error && !reply.stopped && !(reply.toolLogs || []).some(l => l.ok === false),
+              summary: reply.error || (reply.stopped ? '已停止' : String(reply.content || '').slice(0, 160)),
               durationMs: reply.totalMs || 0,
               steps: diagSteps
             }).catch(() => {});
@@ -1892,6 +1990,57 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     };
     $('#chat-config-btn').onclick=()=>openSubTab ? openSubTab('config') : root.querySelector('[data-rsub="config"]')?.click();
     $('#chat-list-btn').onclick=()=>showThreads(root,st);
+    // 聊天页左边缘向右滑动跟手拉出抽屉
+    const chatPane = root.querySelector('.relay-pane');
+    if (chatPane) {
+      let ex0 = 0, ey0 = 0, et0 = 0, edx = 0, edrag = false, edecided = false, ewidth = 300;
+      chatPane.ontouchstart = e => {
+        if (e.touches.length !== 1) return;
+        const dlg = root.querySelector('#chat-sheet');
+        if (dlg?.open) return;
+        const tc = e.touches[0];
+        if (tc.clientX > 44) { edecided = true; edrag = false; return; }
+        ex0 = tc.clientX; ey0 = tc.clientY; et0 = performance.now();
+        edx = 0; edrag = false; edecided = false;
+      };
+      chatPane.ontouchmove = e => {
+        if (e.touches.length !== 1) return;
+        const tc = e.touches[0];
+        const dx = tc.clientX - ex0;
+        const dy = tc.clientY - ey0;
+        if (!edecided) {
+          if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+          edecided = true;
+          edrag = dx > 0 && Math.abs(dx) > Math.abs(dy) * 1.15;
+          if (edrag) {
+            showThreads(root, st, true);
+            const dlg = root.querySelector('#chat-sheet');
+            ewidth = dlg?.getBoundingClientRect().width || Math.min(window.innerWidth * 0.84, 340);
+          }
+        }
+        if (!edrag) return;
+        const dlg = root.querySelector('#chat-sheet');
+        if (!dlg) return;
+        e.preventDefault();
+        edx = Math.max(0, Math.min(ewidth, dx));
+        dlg.style.transform = `translateX(${-ewidth + edx}px)`;
+      };
+      chatPane.ontouchend = chatPane.ontouchcancel = () => {
+        if (!edrag) return;
+        edrag = false;
+        const dlg = root.querySelector('#chat-sheet');
+        if (!dlg) return;
+        dlg.classList.remove('is-dragging');
+        const dt = Math.max(16, performance.now() - et0);
+        const velocity = edx / dt;
+        dlg.style.transform = '';
+        if (edx > ewidth * 0.26 || velocity > 0.35) {
+          dlg.classList.add('is-open');
+        } else {
+          closeDrawer(dlg);
+        }
+      };
+    }
     $('#chat-new-btn').onclick=()=>openThread(st);
     $('#relay-clear-chat').onclick=async()=>{
       if (!await confirmAction('清空这段会话？',title(t),'保留会话，消息和附件将永久删除。','清空')) return;
@@ -2048,6 +2197,33 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         if (codeText) {
           try { await navigator.clipboard.writeText(codeText); showToast('已复制代码'); }
           catch { showToast('复制失败', true); }
+        }
+        return;
+      }
+      const saveVidBtn=e.target.closest('[data-save-video-url]');
+      if (saveVidBtn) {
+        if (!Array.isArray(window.Capacitor?.PluginHeaders) || !window.Capacitor.PluginHeaders.some(p => p.name === 'DouyinMedia')) {
+          showToast('仅手机 App 内支持直接保存到相册', true);
+          return;
+        }
+        const origTxt = saveVidBtn.textContent;
+        saveVidBtn.disabled = true;
+        saveVidBtn.textContent = '保存中…';
+        try {
+          const dm = registerPlugin('DouyinMedia');
+          const res = await dm.saveVideo({
+            url: saveVidBtn.dataset.saveVideoUrl,
+            title: saveVidBtn.dataset.saveVideoTitle || '无水印视频',
+            referer: saveVidBtn.dataset.saveVideoRef || '',
+            ua: saveVidBtn.dataset.saveVideoUa || ''
+          });
+          if (res?.ok) showToast('已保存到手机相册');
+          else showToast(res?.error || '保存失败', true);
+        } catch (err) {
+          showToast(err?.message || '保存失败', true);
+        } finally {
+          saveVidBtn.disabled = false;
+          saveVidBtn.textContent = origTxt;
         }
         return;
       }

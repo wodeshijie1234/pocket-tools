@@ -161,7 +161,6 @@ dialog[open] {animation:appear .24s var(--ease)}
 .dialog-actions button {height:46px;font-size:0.96667rem}
 #cancel-remove {background:var(--raise-2);color:var(--text);box-shadow:inset 0 0 0 1px var(--stroke)}
 #confirm-remove {background:#df4f3c;color:white;box-shadow:0 12px 24px -10px #df4f3c}
-#remove-dialog .toast {position:static;transform:none;margin:12px auto 0}
 
 /* Share Sheet */
 #share-dialog {
@@ -185,8 +184,6 @@ dialog[open] {animation:appear .24s var(--ease)}
 .share-method > svg:last-child {width:16px;height:16px;color:var(--text-3);margin-left:auto}
 @media(prefers-reduced-motion:reduce){#share-dialog[open]{animation:none}}
 
-#app>.toast {bottom:calc(108px + var(--nav-bottom))}
-:is(.in-library,.in-tasks) #app>.toast {bottom:calc(14px + var(--nav-bottom))}
 @media(max-width:350px) {
   .library-inner {padding-inline:12px}
   #library-grid {gap:10px}

@@ -277,8 +277,9 @@ public class NativePhoneAgentRunner {
             snap = new ArrayList<>(currentTurnTraces);
         }
         long durMs = Math.max(0L, android.os.SystemClock.elapsedRealtime() - turnStartMs);
+        String endPkg = PhoneAgentAccessibilityService.lastLaunchedPackage();
         TaskDiagnosticLogStore.record(appCtx, "voice", goal == null ? "" : goal, ok,
-                summary == null ? "" : summary, System.currentTimeMillis() - durMs, durMs, "", snap);
+                summary == null ? "" : summary, System.currentTimeMillis() - durMs, durMs, endPkg, snap);
         VoiceTurnListener l = voiceTurnListener;
         if (l == null) return;
         try { l.onVoiceTurn(goal == null ? "" : goal, summary == null ? "" : summary, ok, snap, durMs); } catch (Throwable ignored) {}
@@ -452,9 +453,10 @@ public class NativePhoneAgentRunner {
             synchronized (currentTurnTraces) { diagSnap = new ArrayList<>(currentTurnTraces); }
             long durMs = Math.max(0L, android.os.SystemClock.elapsedRealtime() - turnStartMs);
             String src = skipFgsStart ? "sched" : (chatSource ? "chat" : "voice");
+            String endPkg = PhoneAgentAccessibilityService.lastLaunchedPackage();
             TaskDiagnosticLogStore.record(appCtx, src, activeRequestGoal == null ? "" : activeRequestGoal,
                     ok && !isQuestion, summary == null ? "" : summary,
-                    System.currentTimeMillis() - durMs, durMs, "", diagSnap);
+                    System.currentTimeMillis() - durMs, durMs, endPkg, diagSnap);
         }
         runningTask.set(false);
         awaitingReply = isQuestion;
@@ -1658,7 +1660,7 @@ public class NativePhoneAgentRunner {
                 }
                 String label = formatActionLabel(action, act, hitLabel, x, y);
                 if (bIdx == 0) {
-                    trace("🧠 #" + turn + "(读" + (capMs + "ms") + "/思" + llmMs + "ms) " + label + (batch.size() > 1 ? " [连招x" + batch.size() + "]" : ""));
+                    trace("🧠 #" + turn + "(读" + (capMs + "ms") + "/思" + llmMs + "ms" + (needVision ? "/视" : "") + ") [" + curPkg + "] " + label + (batch.size() > 1 ? " [连招x" + batch.size() + "]" : ""));
                 }
                 showOverlay("#" + turn + " " + label, thought, "running");
                 notifyStatus("#" + turn + " " + label, "running");
@@ -1824,6 +1826,10 @@ public class NativePhoneAgentRunner {
                         pendingDraft = draftPackage = "";
                     }
                     history.add("#" + turn + " " + label + " -> " + (ok ? "成功" : "未生效"));
+                    if (!ok) {
+                        String dbg = svc.getLastTypeDebug();
+                        trace("❌ #" + turn + " 动作未生效：" + action + " " + label + " @(" + Math.round(x) + "," + Math.round(y) + ") node=" + nodeId + " pkg=" + curPkg + (dbg != null && !dbg.isEmpty() ? " debug=" + dbg : ""));
+                    }
                     if (submit) {
                         if (!search) messageSubmitted = true;
                         history.add("已核对提交结果，无需再点发送或搜索。");

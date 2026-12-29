@@ -88,11 +88,19 @@ public final class TaskDiagnosticLogStore {
     }
 
     public static String formatReport(Context ctx, String onlyId) {
+        return formatReport(ctx, onlyId, 0L, 0L);
+    }
+
+    public static String formatReport(Context ctx, String onlyId, long sinceMs, long untilMs) {
         JSONArray arr = list(ctx);
         SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA);
         StringBuilder sb = new StringBuilder();
         sb.append("# 口袋妖怪 · 任务日志诊断报告\n");
         sb.append("- 导出时间：").append(fmt.format(new Date())).append("\n");
+        if (sinceMs > 0L) {
+            sb.append("- 时间范围：").append(fmt.format(new Date(sinceMs)))
+              .append(" ~ ").append(fmt.format(new Date(untilMs > 0L ? untilMs : System.currentTimeMillis()))).append("\n");
+        }
         sb.append("- 应用版本：v").append(BuildConfig.VERSION_NAME).append(" (").append(BuildConfig.VERSION_CODE).append(")\n");
         sb.append("- 设备信息：").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
           .append(" / Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n\n");
@@ -102,6 +110,11 @@ public final class TaskDiagnosticLogStore {
             JSONObject it = arr.optJSONObject(i);
             if (it == null) continue;
             if (onlyId != null && !onlyId.isEmpty() && !onlyId.equals(it.optString("id"))) continue;
+            long stAt = it.optLong("startedAt", 0L);
+            if (onlyId == null || onlyId.isEmpty()) {
+                if (sinceMs > 0L && stAt < sinceMs) continue;
+                if (untilMs > 0L && stAt > untilMs) continue;
+            }
             count++;
             String src = sourceLabel(it.optString("source"));
             String st = it.optBoolean("ok") ? "成功" : "失败";
@@ -115,7 +128,7 @@ public final class TaskDiagnosticLogStore {
             if (!pkg.isEmpty()) sb.append(" · 页面：").append(pkg);
             sb.append("\n");
             String summary = it.optString("summary", "");
-            if (!summary.isEmpty()) sb.append("- 结果：").append(summary).append("\n");
+            if (!summary.isEmpty()) sb.append(it.optBoolean("ok") ? "- 结果：" : "- 失败原因：").append(summary).append("\n");
             JSONArray steps = it.optJSONArray("steps");
             if (steps != null && steps.length() > 0) {
                 sb.append("- 操作日志（").append(steps.length()).append(" 条）：\n");

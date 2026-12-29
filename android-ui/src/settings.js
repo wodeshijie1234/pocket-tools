@@ -9,6 +9,7 @@ import {attachmentSummary} from './chat-files.js';
 import {confirmAction} from './tool-dialogs.js';
 import {exportData,restoreData} from './settings-backup.js';
 import {APP_VERSION,showChangelogModal} from './release-notes.js';
+import {AGENT_CAPABILITY_GROUPS,FEEDBACK_EMAILS,capabilityStats} from './agent-capabilities.js';
 import {checkForOtaUpdate,readOtaConfig,saveOtaConfig} from './ota-updater.js';
 import {probeHttp} from './net-bridge.js';
 
@@ -106,7 +107,7 @@ function displayVoiceLevel(pane,level) {
 }
 
 export const settingsTitles={settings:'设置',auth:'系统与授权管理',appearance:'外观与显示',notices:'通知管理',background:'后台与巡检',
-  privacy:'隐私与安全',storage:'存储与备份',diagnostics:'日志诊断',general:'通用设置',about:'Contributions 与关于'};
+  privacy:'隐私与安全',storage:'存储与备份',capabilities:'Agent 能力与反馈',diagnostics:'日志诊断',general:'通用设置',about:'Contributions 与关于'};
 const version=APP_VERSION;
 const icon=shape=>createElement(shape,{'aria-hidden':'true','stroke-width':1.7}).outerHTML;
 const bytes=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(1)+' KB':n+' B';
@@ -122,6 +123,39 @@ const row=(title,value='',action='',note='',symbol,color,extra='')=>{
 const toggle=(key,title,checked,note='',disabled=false)=>`<button type="button" role="switch" aria-checked="${checked}" data-switch="${key}" class="sys-item" ${disabled?'disabled':''}>${label(title,note)}<i class="sys-toggle"></i></button>`;
 const choice=(p,key,title)=>`<div class="sys-option"><strong>${title}</strong><div class="sys-pick" role="group" aria-label="${title}">${Object.entries(choices[key]).map(([id,name])=>`<button type="button" aria-pressed="${p[key]===id}" data-pref-choice="${key}" data-value="${id}">${name}</button>`).join('')}</div></div>`;
 const categories=(name,symbol,color,note)=>row(settingsTitles[name],'','navigate',note,symbol,color,'data-q-tool="'+name+'"');
+const voiceHelpBtn=(id,title)=>`<button type="button" class="sys-help-title" data-sys-help="${id}"><span>${title}</span><i class="sys-help-dot" aria-hidden="true">?</i></button>`;
+function showVoiceHelpDialog(topic) {
+  const wake = getWakeWordCfg();
+  const map = {
+    wakeWord: {
+      title: '语音唤醒词模式',
+      body: `在线识别唤醒词，外放时暂停识别。安静后喊「${wake.phrase}」即可唤醒。`
+    },
+    wakePhrase: {
+      title: '自定义唤醒词',
+      body: '支持用逗号分隔多个唤醒词（如「小袋小袋,你好口袋」）。喊醒后可持续对话，说「退下」可回到静默待命。'
+    },
+    voiceLevel: {
+      title: '语音灵敏度',
+      body: '安静时选「灵敏」，日常选「均衡」，嘈杂环境选「强抗干扰」。所有档位都会隔离外放声音；播放时点波形或悬浮条的「语音」，等显示「正在聆听」后再说。'
+    }
+  };
+  const info = map[topic];
+  if (!info) return;
+  const dlg = document.createElement('dialog');
+  dlg.className = 'sys-help-dialog';
+  dlg.innerHTML = `<div class="sys-help-card">
+    <header><h3>${escAttr(info.title)}</h3><button type="button" data-help-close aria-label="关闭">×</button></header>
+    <p>${escAttr(info.body)}</p>
+    <div class="sys-help-foot"><button type="button" class="sys-hero-btn is-primary" data-help-close>知道了</button></div>
+  </div>`;
+  dlg.addEventListener('click', e => {
+    if (e.target === dlg || e.target.closest('[data-help-close]')) dlg.close();
+  });
+  dlg.onclose = () => dlg.remove();
+  document.body.appendChild(dlg);
+  dlg.showModal();
+}
 const appOnly='请在手机 App 内设置';
 const deviceOnly=(title,note='')=>row(title,'手机端', '',note);
 const home=(p,alerts)=>{
@@ -134,25 +168,24 @@ const home=(p,alerts)=>{
           <div class="sys-hero-title"><strong>口袋妖怪</strong><span class="sys-ver-pill">v${version}</span></div>
           <small>全能 AI 助手 · 本地存储隐私安全</small>
         </div>
-        <button type="button" class="sys-hero-btn is-primary" data-sys="model-cfg" style="flex:none;padding:0 12px">${icon(Cpu)}<span>模型配置</span></button>
       </div>
     </section>`,
     section('语音与唤醒',
-      toggle('wakeWord','语音唤醒词模式',wake.enabled,`在线识别唤醒词，外放时暂停识别。安静后喊「${escAttr(wake.phrase)}」唤醒`)+
-      row('自定义唤醒词',escAttr(wake.phrase),'wake-phrase','支持逗号分隔多个唤醒词，喊醒后持续对话，说「退下」回静默待命')+
-      `<div class="sys-option"><strong>语音灵敏度</strong>
+      `<div class="sys-item sys-item-split">${voiceHelpBtn('wakeWord','语音唤醒词模式')}<button type="button" role="switch" aria-checked="${wake.enabled}" data-switch="wakeWord" class="sys-toggle-hit" aria-label="语音唤醒词模式"><i class="sys-toggle"></i></button></div>`+
+      `<div class="sys-item sys-item-split">${voiceHelpBtn('wakePhrase','自定义唤醒词')}<button type="button" class="sys-row-hit" data-sys="wake-phrase"><span class="sys-value">${escAttr(wake.phrase)}</span>${icon(ChevronRight)}</button></div>`+
+      `<div class="sys-option">${voiceHelpBtn('voiceLevel','语音灵敏度')}
       <div class="sys-pick" role="group" aria-label="语音灵敏度">${voiceLevels.map((name,i)=>
-        `<button type="button" data-voice-level="${i}" aria-pressed="${i===voiceLevel}">${name}</button>`).join('')}</div></div>`,
-      '安静时选灵敏，日常选均衡。所有档位都隔离外放声音。播放时点波形或悬浮条的「语音」，等显示正在聆听后再说。'),
+        `<button type="button" data-voice-level="${i}" aria-pressed="${i===voiceLevel}">${name}</button>`).join('')}</div></div>`),
     section('系统与外观',
       categories('auth',ShieldCheck,'teal','全部权限授权、防杀自启动、版本更新与系统偏好')+
       categories('appearance',Palette,'violet',`${choices.theme[p.theme]}配色 · ${choices.mode[p.mode]} · ${choices.font[p.font]}字号`)+
       categories('notices',Bell,'ochre',`模型${state(alerts.ai)} · 站点${state(alerts.http)}`)),
     section('安全、数据与关于',
+      categories('capabilities',Sparkles,'blue','查看已实现与规划中的 Agent 能力 · 功能建议与 Bug 反馈')+
       categories('diagnostics',FileText,'teal','记录每次任务完整操作日志，支持一键导出与分享排障')+
       categories('privacy',ShieldCheck,'blue','应用锁、防截屏与首页预览保护')+
       categories('storage',Database,'rose','空间统计、清缓存与加密备份')+
-      categories('about',Sparkles,'violet','Contributions 贡献者 · 应用信息与使用说明'))
+      categories('about',Info,'violet','Contributions 贡献者 · 应用信息与使用说明'))
   ].join('');
 };
 function authPage(st, p) {
@@ -313,6 +346,48 @@ async function storageSummary(container,data) {
   const target=container.querySelector('[data-sys=cache] .sys-value');
   if(target)target.textContent=cache.value?bytes(cache.value.bytes):'重新统计';
 }
+function capabilitiesPage() {
+  const stats = capabilityStats();
+  return [
+    `<section class="cap-hero">
+      <div class="cap-hero-head">
+        <div>
+          <strong>Agent 能力清单</strong>
+          <small>已实现 ${stats.ready} 项核心能力 · 规划中 ${stats.planned} 项（随版本自动同步）</small>
+        </div>
+      </div>
+      <div class="cap-fb-btns">
+        <button type="button" class="sys-hero-btn" data-cap-fb="feature">💡 功能建议</button>
+        <button type="button" class="sys-hero-btn is-primary" data-cap-fb="bug">🐛 Bug 反馈（带日志）</button>
+      </div>
+      <div class="diag-filters" role="group" aria-label="能力筛选">
+        <button type="button" data-cap-filter="all" aria-pressed="true">全部 (${stats.total})</button>
+        <button type="button" data-cap-filter="ready" aria-pressed="false">已实现 (${stats.ready})</button>
+        <button type="button" data-cap-filter="planned" aria-pressed="false">暂未实现 (${stats.planned})</button>
+      </div>
+    </section>`,
+    `<div class="cap-groups" id="cap-groups"></div>`,
+    `<dialog class="tool-dialog cap-fb-dialog" id="cap-fb-dialog" aria-label="意见与 Bug 反馈">
+      <header><h2 id="cap-fb-title">Bug 反馈</h2><button type="button" data-cap-fb-close aria-label="关闭">×</button></header>
+      <p class="cap-fb-note" id="cap-fb-note"></p>
+      <textarea id="cap-fb-input" rows="5" placeholder="请描述你遇到的问题或想要的新功能…"></textarea>
+      <label class="cap-fb-check" id="cap-fb-attach-wrap">
+        <input type="checkbox" id="cap-fb-attach" checked />
+        <span>自动附带诊断日志（默认近1小时，避免整包导出）</span>
+      </label>
+      <div class="diag-filters" id="cap-fb-range-wrap" role="group" aria-label="附件日志时间段" style="margin-top:8px">
+        <button type="button" data-fb-range="15m" aria-pressed="false">近15分钟</button>
+        <button type="button" data-fb-range="1h" aria-pressed="true">近1小时</button>
+        <button type="button" data-fb-range="today" aria-pressed="false">今天</button>
+        <button type="button" data-fb-range="24h" aria-pressed="false">近24小时</button>
+      </div>
+      <div class="cap-fb-foot">
+        <button type="button" class="diag-act-btn" data-cap-fb-close>取消</button>
+        <button type="button" class="diag-act-btn is-primary" id="cap-fb-submit">发送至开发者邮箱</button>
+      </div>
+    </dialog>`
+  ].join('');
+}
 function diagnosticsPage() {
   return [
     `<section class="diag-toolbar">
@@ -327,6 +402,13 @@ function diagnosticsPage() {
         <button type="button" class="sys-hero-btn is-primary" data-diag-export>${icon(ArrowUpFromLine)}<span>导出分享</span></button>
         <button type="button" class="sys-hero-btn" data-diag-copy-all>${icon(FileText)}<span>复制全部</span></button>
         <button type="button" class="sys-hero-btn" data-diag-clear>${icon(Trash2)}<span>清空</span></button>
+      </div>
+      <div class="diag-filters" role="group" aria-label="时间段筛选">
+        <button type="button" data-diag-range="15m" aria-pressed="false">近15分钟</button>
+        <button type="button" data-diag-range="1h" aria-pressed="true">近1小时</button>
+        <button type="button" data-diag-range="today" aria-pressed="false">今天</button>
+        <button type="button" data-diag-range="24h" aria-pressed="false">近24小时</button>
+        <button type="button" data-diag-range="all" aria-pressed="false">全部</button>
       </div>
       <div class="diag-filters" role="group" aria-label="日志筛选">
         <button type="button" data-diag-filter="all" aria-pressed="true">全部</button>
@@ -348,7 +430,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
     const draw=(d,status)=>({
       settings:()=>home(p,data.alerts),auth:()=>authPage(d,p),appearance:()=>appearance(p),general:()=>general(p),
       privacy:()=>privacy(p,d),notices:()=>notices(p,data.alerts,status,net.notices.native()),
-      background:()=>background(net.getBentoSummaries().groups,d),diagnostics:()=>diagnosticsPage(d),about,storage
+      background:()=>background(net.getBentoSummaries().groups,d),capabilities:()=>capabilitiesPage(),diagnostics:()=>diagnosticsPage(d),about,storage
     })[name]();
     const pane=document.createElement('div');
     pane.className='tool-pane sys-pane sys-'+name;
@@ -363,9 +445,125 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
         if(active() && revision===voiceRevision) displayVoiceLevel(pane,cfg?.antiInterferenceLevel);
       }).catch(()=>{});
     }
+    if (name === 'capabilities') {
+      let filter = 'all';
+      let fbKind = 'bug';
+      const groupsEl = pane.querySelector('#cap-groups');
+      const paintCaps = () => {
+        if (!groupsEl) return;
+        for (const b of pane.querySelectorAll('[data-cap-filter]')) {
+          b.setAttribute('aria-pressed', String(b.dataset.capFilter === filter));
+        }
+        const blocks = AGENT_CAPABILITY_GROUPS.map(g => {
+          const items = g.items.filter(it => filter === 'all' || it.status === filter);
+          if (!items.length) return '';
+          return `<section class="sys-section">
+            <h3 class="chengkong-section">${escAttr(g.title)}</h3>
+            <div class="chengkong-group cap-group-box">${items.map(it => `
+              <div class="cap-row">
+                <div class="cap-row-top">
+                  <strong>${escAttr(it.name)}</strong>
+                  <span class="cap-badge ${it.status === 'ready' ? 'is-ready' : 'is-plan'}">${it.status === 'ready' ? '已实现' : '暂未实现'}</span>
+                </div>
+                <small>${escAttr(it.desc)}</small>
+                ${it.example ? `<span class="cap-ex">${escAttr(it.example)}</span>` : ''}
+              </div>`).join('')}
+            </div>
+          </section>`;
+        }).filter(Boolean).join('');
+        groupsEl.innerHTML = blocks || '<div class="diag-empty">暂无匹配的能力项</div>';
+      };
+      for (const b of pane.querySelectorAll('[data-cap-filter]')) {
+        b.onclick = () => { filter = b.dataset.capFilter; paintCaps(); };
+      }
+      const dlg = pane.querySelector('#cap-fb-dialog');
+      const titleEl = pane.querySelector('#cap-fb-title');
+      const noteEl = pane.querySelector('#cap-fb-note');
+      const inpEl = pane.querySelector('#cap-fb-input');
+      const attachWrap = pane.querySelector('#cap-fb-attach-wrap');
+      const rangeWrap = pane.querySelector('#cap-fb-range-wrap');
+      const attachChk = pane.querySelector('#cap-fb-attach');
+      let fbRange = '1h';
+      const fbRangeSince = r => {
+        const now = Date.now();
+        if (r === '15m') return now - 15 * 60000;
+        if (r === '1h') return now - 60 * 60000;
+        if (r === 'today') { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); }
+        if (r === '24h') return now - 24 * 3600000;
+        return now - 60 * 60000;
+      };
+      for (const b of pane.querySelectorAll('[data-fb-range]')) {
+        b.onclick = () => {
+          fbRange = b.dataset.fbRange;
+          for (const x of pane.querySelectorAll('[data-fb-range]')) x.setAttribute('aria-pressed', String(x.dataset.fbRange === fbRange));
+        };
+      }
+      const openFb = kind => {
+        fbKind = kind;
+        const isBug = kind === 'bug';
+        if (titleEl) titleEl.textContent = isBug ? '🐛 Bug 反馈' : '💡 功能建议';
+        if (noteEl) noteEl.textContent = `收件邮箱：${FEEDBACK_EMAILS.join('、')}`;
+        if (inpEl) {
+          inpEl.value = '';
+          inpEl.placeholder = isBug
+            ? '请描述复现步骤或异常现象（例如：发短信定时任务提示未创建…）'
+            : '请写下你希望 Agent 新增什么能力或优化哪块体验…';
+        }
+        if (attachWrap) attachWrap.hidden = !isBug;
+        if (rangeWrap) rangeWrap.hidden = !isBug;
+        if (attachChk) attachChk.checked = isBug;
+        dlg?.showModal();
+      };
+      for (const b of pane.querySelectorAll('[data-cap-fb]')) {
+        b.onclick = () => openFb(b.dataset.capFb);
+      }
+      if (dlg) {
+        dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
+        for (const c of dlg.querySelectorAll('[data-cap-fb-close]')) c.onclick = () => dlg.close();
+        pane.querySelector('#cap-fb-submit')?.addEventListener('click', async () => {
+          const content = String(inpEl?.value || '').trim();
+          if (!content && fbKind === 'feature') { showToast('请先写下你的功能建议', true); return; }
+          const attachLogs = fbKind === 'bug' && Boolean(attachChk?.checked);
+          const sinceMs = attachLogs ? fbRangeSince(fbRange) : 0;
+          dlg.close();
+          if (nativeVoice() && typeof PhoneAgent.sendFeedbackEmail === 'function') {
+            try {
+              const res = await PhoneAgent.sendFeedbackEmail({ kind: fbKind, content, attachLogs, sinceMs });
+              showToast(res?.ok ? (res.logFile ? `已附带 ${res.logFile} 调起邮件发送` : '已调起邮件发送') : '未找到邮件应用，请手动发送');
+            } catch (e) { fail(e); }
+          } else {
+            const subject = encodeURIComponent(fbKind === 'bug' ? `[口袋妖怪·Bug反馈] v${version}` : `[口袋妖怪·功能建议] v${version}`);
+            const body = encodeURIComponent(content || '请在此补充描述');
+            try { await navigator.clipboard.writeText(`收件人：${FEEDBACK_EMAILS.join(', ')}\n\n${content}`); } catch {}
+            window.open(`mailto:${FEEDBACK_EMAILS.join(',')}?subject=${subject}&body=${body}`, '_blank');
+            showToast('已复制反馈内容并尝试调起邮箱（手机端会自动附带诊断日志文件）');
+          }
+        });
+      }
+      paintCaps();
+    }
     if (name === 'diagnostics') {
       let allLogs = [];
       let filter = 'all';
+      let range = '1h';
+      const rangeSinceMs = r => {
+        const now = Date.now();
+        if (r === '15m') return now - 15 * 60000;
+        if (r === '1h') return now - 60 * 60000;
+        if (r === 'today') { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); }
+        if (r === '24h') return now - 24 * 3600000;
+        return 0;
+      };
+      const rangeLabel = r => ({ '15m': '近15分钟', '1h': '近1小时', today: '今天', '24h': '近24小时', all: '全部' }[r] || '全部');
+      const getVisibleLogs = () => {
+        const since = rangeSinceMs(range);
+        return allLogs.filter(it => {
+          if (since > 0 && Number(it.startedAt || 0) < since) return false;
+          if (filter === 'fail') return !it.ok;
+          if (filter !== 'all') return it.source === filter;
+          return true;
+        });
+      };
       const srcLabel = s => s === 'chat' ? '对话控机' : s === 'sched' ? '定时任务' : s === 'stt' ? '语音识别' : '语音控机';
       const fmtTime = ts => {
         if (!ts) return '';
@@ -386,16 +584,15 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
       };
       const paintDiag = () => {
         if (!active()) return;
-        const list = allLogs.filter(it => {
-          if (filter === 'fail') return !it.ok;
-          if (filter !== 'all') return it.source === filter;
-          return true;
-        });
+        const list = getVisibleLogs();
         const listEl = pane.querySelector('#diag-list');
         const cntEl = pane.querySelector('#diag-count');
-        if (cntEl) cntEl.textContent = `共记录 ${allLogs.length} 条任务（当前显示 ${list.length} 条）`;
+        if (cntEl) cntEl.textContent = `${rangeLabel(range)} · 显示 ${list.length} 条（本地共 ${allLogs.length} 条）`;
         for (const b of pane.querySelectorAll('[data-diag-filter]')) {
           b.setAttribute('aria-pressed', String(b.dataset.diagFilter === filter));
+        }
+        for (const b of pane.querySelectorAll('[data-diag-range]')) {
+          b.setAttribute('aria-pressed', String(b.dataset.diagRange === range));
         }
         if (!listEl) return;
         if (!list.length) {
@@ -460,24 +657,30 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
       for (const b of pane.querySelectorAll('[data-diag-filter]')) {
         b.onclick = () => { filter = b.dataset.diagFilter; paintDiag(); };
       }
+      for (const b of pane.querySelectorAll('[data-diag-range]')) {
+        b.onclick = () => { range = b.dataset.diagRange; paintDiag(); };
+      }
       pane.querySelector('[data-diag-refresh]')?.addEventListener('click', () => void loadDiag());
       pane.querySelector('[data-diag-export]')?.addEventListener('click', async () => {
-        if (!allLogs.length) { showToast('暂无可导出的日志'); return; }
+        const list = getVisibleLogs();
+        if (!list.length) { showToast(`${rangeLabel(range)}暂无可导出的日志`); return; }
+        const sinceMs = rangeSinceMs(range);
         if (nativeVoice() && typeof PhoneAgent.exportTaskDiagnosticLogs === 'function') {
           try {
-            const res = await PhoneAgent.exportTaskDiagnosticLogs({ share: true });
-            showToast(res?.filename ? `已导出 ${res.filename}` : '已调起分享');
+            const res = await PhoneAgent.exportTaskDiagnosticLogs({ share: true, sinceMs });
+            showToast(res?.filename ? `已导出 ${rangeLabel(range)}（${res.filename}）` : '已调起分享');
           } catch (e) { fail(e); }
         } else {
-          const txt = allLogs.map(formatOneText).join('\n\n---\n\n');
+          const txt = list.map(formatOneText).join('\n\n---\n\n');
           await navigator.clipboard.writeText(txt).catch(() => {});
-          showToast('已复制全部诊断日志');
+          showToast(`已复制 ${rangeLabel(range)} ${list.length} 条诊断日志`);
         }
       });
       pane.querySelector('[data-diag-copy-all]')?.addEventListener('click', async () => {
-        if (!allLogs.length) { showToast('暂无日志可复制'); return; }
-        const txt = allLogs.map(formatOneText).join('\n\n---\n\n');
-        try { await navigator.clipboard.writeText(txt); showToast(`已复制全部 ${allLogs.length} 条日志`); }
+        const list = getVisibleLogs();
+        if (!list.length) { showToast(`${rangeLabel(range)}暂无日志可复制`); return; }
+        const txt = list.map(formatOneText).join('\n\n---\n\n');
+        try { await navigator.clipboard.writeText(txt); showToast(`已复制 ${rangeLabel(range)} ${list.length} 条日志`); }
         catch { showToast('复制失败', true); }
       });
       pane.querySelector('[data-diag-clear]')?.addEventListener('click', async () => {
@@ -560,6 +763,10 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
     pane.onclick=async event=>{
       const button=event.target.closest('button');
       if(!button || button.disabled || !active())return;
+      if(button.dataset.sysHelp) {
+        showVoiceHelpDialog(button.dataset.sysHelp);
+        return;
+      }
       const {sys:action,switch:key,prefChoice,value,qTool}=button.dataset;
       button.disabled=true;
       try{

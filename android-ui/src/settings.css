@@ -75,6 +75,23 @@ html[data-mode=dark] #tool-stage .monitor-settings summary{color:var(--text)}
 #tool-content .sys-pane h3.chengkong-section {margin:0 0 1px 6px;font-size:0.76rem;font-weight:650;letter-spacing:.4px;color:var(--text-2)}
 .sys-pane .chengkong-group{border-radius:18px;min-width:0;border:1px solid var(--stroke)}
 .sys-item{display:flex;align-items:center;justify-content:flex-start;text-align:left;min-height:54px;width:100%;gap:10px;padding:11px 0;border-bottom:1px solid var(--stroke);color:var(--text)}
+.sys-item-split{justify-content:space-between}
+.sys-help-title{display:inline-flex;align-items:center;gap:6px;padding:4px 0;border:0;background:transparent;color:var(--text);font-size:0.92rem;font-weight:600;line-height:1.45;cursor:pointer;text-align:left}
+.sys-help-title:active{opacity:.65}
+.sys-help-dot{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:50%;border:1px solid var(--stroke-2);color:var(--text-3);font-size:0.68rem;font-style:normal;font-weight:700;line-height:1;flex:none}
+.sys-toggle-hit{display:inline-flex;align-items:center;justify-content:flex-end;min-width:56px;min-height:36px;padding:0;border:0;background:transparent;cursor:pointer;flex:none}
+.sys-row-hit{display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;flex:1;min-width:0;min-height:36px;padding:0;border:0;background:transparent;color:var(--text-2);cursor:pointer}
+.sys-row-hit .sys-value{max-width:none}
+.sys-row-hit>svg{width:15px;height:15px;color:var(--text-3);flex:none}
+.sys-help-dialog{width:min(320px,calc(100vw - 36px));padding:0;border:1px solid var(--stroke);border-radius:20px;background:var(--paper);color:var(--text);box-shadow:0 20px 56px rgba(15,23,42,.22)}
+.sys-help-dialog::backdrop{background:rgba(15,23,42,.42);backdrop-filter:blur(3px)}
+.sys-help-card{display:flex;flex-direction:column;gap:10px;padding:16px 18px}
+.sys-help-card header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.sys-help-card h3{margin:0;font-size:0.96rem;font-weight:700;color:var(--text)}
+.sys-help-card header button{width:28px;height:28px;border:0;border-radius:50%;background:var(--raise);color:var(--text-2);font-size:1.1rem;line-height:1;cursor:pointer}
+.sys-help-card p{margin:0;font-size:0.84rem;line-height:1.65;color:var(--text-2)}
+.sys-help-foot{display:flex;justify-content:flex-end;margin-top:4px}
+.sys-help-foot .sys-hero-btn{min-height:34px;padding:0 16px}
 .sys-item:last-child,.sys-option:last-child,.sys-section details:last-child{border-bottom:0}
 .sys-label{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-width:0;flex:1}
 .sys-label strong,.sys-option>strong,.sys-section summary{font-size:0.9rem;line-height:1.45;font-weight:600}
@@ -164,6 +181,31 @@ html[data-mode=dark] #tool-stage .monitor-settings summary{color:var(--text)}
 .diag-row-acts{display:flex;justify-content:flex-end;gap:8px}
 .diag-act-btn{min-height:30px;padding:0 12px;border-radius:9px;border:1px solid var(--stroke);background:var(--raise);color:var(--text);font-size:0.75rem;font-weight:600;cursor:pointer}
 .diag-act-btn.is-primary{background:var(--accent);border-color:var(--accent);color:#fff}
+/* Agent 能力清单与反馈页面 */
+.cap-hero{display:flex;flex-direction:column;gap:11px;padding:14px;border-radius:18px;background:var(--paper);border:1px solid var(--stroke);box-shadow:var(--card-shadow)}
+.cap-hero-head strong{display:block;font-size:0.96rem;color:var(--text)}
+.cap-hero-head small{display:block;font-size:0.74rem;color:var(--text-2);margin-top:2px}
+.cap-fb-btns{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.cap-groups{display:flex;flex-direction:column;gap:14px}
+.cap-group-box{padding:2px 14px}
+.cap-row{display:flex;flex-direction:column;gap:4px;padding:11px 0;border-bottom:1px solid var(--stroke)}
+.cap-row:last-child{border-bottom:0}
+.cap-row-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.cap-row-top strong{font-size:0.88rem;font-weight:650;color:var(--text)}
+.cap-badge{flex:none;padding:2px 8px;border-radius:999px;font-size:0.7rem;font-weight:700}
+.cap-badge.is-ready{background:rgba(16,185,129,.12);color:#10b981}
+.cap-badge.is-plan{background:var(--raise);color:var(--text-3)}
+.cap-row small{font-size:0.76rem;color:var(--text-2);line-height:1.45}
+.cap-ex{font-size:0.72rem;color:var(--accent);background:var(--blue-soft);padding:3px 8px;border-radius:7px;align-self:flex-start;margin-top:2px}
+.cap-fb-dialog{width:min(360px,calc(100vw - 24px));border-radius:22px;padding:16px;border:1px solid var(--stroke);background:var(--paper);color:var(--text);box-shadow:0 20px 60px rgba(15,23,42,.2)}
+.cap-fb-dialog header{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.cap-fb-dialog header h2{margin:0;font-size:1rem;font-weight:700}
+.cap-fb-dialog header button{width:32px;height:32px;border:0;background:none;color:var(--text-2);font-size:1.2rem;cursor:pointer}
+.cap-fb-note{margin:0 0 10px;font-size:0.74rem;color:var(--text-2);word-break:break-all}
+.cap-fb-dialog textarea{width:100%;border-radius:12px;border:1px solid var(--stroke-2);background:var(--bg);color:var(--text);padding:10px;font-size:0.86rem;line-height:1.5;resize:vertical;box-sizing:border-box}
+.cap-fb-check{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:0.76rem;color:var(--text-2);cursor:pointer}
+.cap-fb-check input{width:16px;height:16px;accent-color:var(--accent)}
+.cap-fb-foot{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
 .backup-dialog p{margin:10px 0}
 .backup-dialog input{width:100%;font-size:1rem;border:1px solid var(--stroke);padding:12px;border-radius:12px;margin:5px 0}
 .backup-dialog small{color:var(--danger);font-size:0.8rem}

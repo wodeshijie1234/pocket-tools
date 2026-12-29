@@ -44,5 +44,3 @@ dialog::backdrop {background:#18291f52}
 #remove-dialog,#share-dialog,.editor-dialog {background:var(--paper);box-shadow:var(--float)}
 .share-method,.share-method.preferred {background:var(--raise);box-shadow:var(--edge)}
 .share-method.recommended {background:var(--sage);box-shadow:var(--selected)}
-.toast {background:rgba(15,23,42,.94);color:#fff;box-shadow:var(--float)}
-.toast.error {background:#dc2626f5}

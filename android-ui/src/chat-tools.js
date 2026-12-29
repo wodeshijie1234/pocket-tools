@@ -1,4 +1,4 @@
-import { registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { downloadAuthedImageDataUrl, probeHttp } from './net-bridge.js';
 import { PLATFORM_LABELS, parseAggregateLink } from './aggregate-parser.js';
 import { searchCinema } from './cinema-api.js';
@@ -8,10 +8,16 @@ import { readFile } from './chat-files.js';
 
 const PhoneAgent = registerPlugin('PhoneAgent');
 const OcrPlugin = registerPlugin('Ocr');
+const DouyinMedia = registerPlugin('DouyinMedia');
 const MONITOR_STORE_KEY = 'frame_monitor_v1';
 const DAYS_KEY = 'frame_days_v1';
 const SCORE_KEY = 'frame_score_v1';
 const STICKER_CFG_KEY = 'pocket.stickerai.zimage.v1';
+
+function hasNativeDouyin() {
+  const headers = window.Capacitor?.PluginHeaders;
+  return Array.isArray(headers) && headers.some(p => p.name === 'DouyinMedia');
+}
 
 function hasNativeOcr() {
   const headers = window.Capacitor?.PluginHeaders;
@@ -699,6 +705,23 @@ async function runParseWatermarkFree(inputUrl) {
     return { ok: false, summary: '未提取到可下载的无水印直链', result: { platform: platformLabel, title, author, error: '未提取到可下载的视频、图片或音频直链' } };
   }
   const mediaKind = bestVideo ? '无水印视频' : (imageUrls.length ? `无水印图集(${imageUrls.length}张)` : '音频');
+  // 抖音/小红书等防盗链视频直链在 WebView <video> 直接播会 403 裂开：用原生 DouyinMedia.fetchPreview 带防盗链头缓成本地可播源！
+  let playUrl = '';
+  if (bestVideo && hasNativeDouyin()) {
+    try {
+      const prev = await DouyinMedia.fetchPreview({
+        url: bestVideo,
+        fallbackUrls: Array.isArray(parsed.fallbackUrls) ? parsed.fallbackUrls : [],
+        awemeId: String(parsed.awemeId || ''),
+        referer: String(parsed.referer || ''),
+        ua: String(parsed.ua || ''),
+        taskId: 'chat_prev_' + Date.now()
+      });
+      if (prev?.ok && prev.fileUri) {
+        playUrl = Capacitor.convertFileSrc(prev.fileUri);
+      }
+    } catch { /* fallback to direct url */ }
+  }
   return {
     ok: true,
     summary: `已解析 ${platformLabel}${mediaKind}：${title.slice(0, 18)}`,
@@ -720,6 +743,9 @@ async function runParseWatermarkFree(inputUrl) {
       subtitle: [platformLabel, author, mediaKind].filter(Boolean).join(' · '),
       cover,
       videoUrl: bestVideo,
+      playUrl: playUrl || bestVideo,
+      referer: String(parsed.referer || ''),
+      ua: String(parsed.ua || ''),
       audioUrl: bestAudio,
       images: imageUrls.slice(0, 9),
       imageCount: imageUrls.length

@@ -212,6 +212,64 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
       delete service.model;
     }
   }
+  if (!Array.isArray(monitorState.dismissedStationSites)) monitorState.dismissedStationSites = [];
+
+  function syncSiteMonitorsFromStations(forceStationId = '') {
+    let changed = false;
+    for (const st of (relayState.stations || [])) {
+      const raw = String(st?.baseUrl || '').trim();
+      if (!raw || !/^https?:\/\//i.test(raw)) continue;
+      if (forceStationId === st.id) {
+        monitorState.dismissedStationSites = monitorState.dismissedStationSites.filter(id => id !== st.id);
+      } else if (monitorState.dismissedStationSites.includes(st.id)) {
+        continue;
+      }
+      let origin = raw.replace(/\/+$/, '');
+      let host = '';
+      try {
+        const u = new URL(raw);
+        origin = u.origin;
+        host = u.host;
+      } catch { continue; }
+      const title = String(st.name || host || '默认站点').trim();
+      const byStation = monitorState.services.find(s => s.kind === 'http' && s.stationId === st.id);
+      if (byStation) {
+        if (byStation.name !== title || byStation.url !== origin) {
+          if (byStation.url !== origin) byStation.history = [];
+          byStation.name = title;
+          byStation.url = origin;
+          byStation.baseUrl = origin;
+          changed = true;
+        }
+        continue;
+      }
+      const sameUrl = monitorState.services.find(s => s.kind === 'http' && String(s.url || '').replace(/\/+$/, '') === origin);
+      if (sameUrl) {
+        if (!sameUrl.stationId) { sameUrl.stationId = st.id; changed = true; }
+        continue;
+      }
+      monitorState.services.push({
+        id: uid('svc'),
+        kind: 'http',
+        stationId: st.id,
+        name: title,
+        url: origin,
+        baseUrl: origin,
+        method: 'GET',
+        keyword: '',
+        enabled: true,
+        history: [],
+        checking: false,
+        alertedRed: false
+      });
+      changed = true;
+    }
+    if (changed) {
+      try { localStorage.setItem(MONITOR_STORE_KEY, JSON.stringify(monitorState)); } catch {}
+    }
+    return changed;
+  }
+  syncSiteMonitorsFromStations();
   // Migrate only groups that already had targets. An empty group stays manual.
   const previous=monitorState.intervals;
   const alerts=monitorState.alerts;
@@ -1206,6 +1264,7 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     if (saveBtn) {
       saveBtn.onclick = () => {
         if (!readStationForm(container) || !commitEditor()) return;
+        syncSiteMonitorsFromStations(currentStation()?.id || '');
         showToast('站点配置已保存');
         renderRelay(container);
       };
@@ -1695,6 +1754,10 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
       btn.onclick = async () => {
         const target=monitorState.services.find(s=>s.id===btn.dataset.svcDel);
         if (!target || !await confirmAction('删除这项监控？',target.name,'将停止巡检并删除该节点的全部巡检记录。')) return;
+        if (target.kind === 'http' && target.stationId) {
+          if (!Array.isArray(monitorState.dismissedStationSites)) monitorState.dismissedStationSites = [];
+          if (!monitorState.dismissedStationSites.includes(target.stationId)) monitorState.dismissedStationSites.push(target.stationId);
+        }
         monitorState.services = monitorState.services.filter(s => s.id !== btn.dataset.svcDel);
         saveMonitor();
         scheduleNextMonitorRun(target.kind);

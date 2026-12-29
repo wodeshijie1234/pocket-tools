@@ -1833,13 +1833,107 @@ public class PhoneAgentPlugin extends Plugin {
     }
 
     @PluginMethod
-    public void exportTaskDiagnosticLogs(PluginCall call) {
-        final String onlyId = call.getString("id", "").trim();
-        final boolean share = !Boolean.FALSE.equals(call.getBoolean("share", true));
+    public void sendFeedbackEmail(PluginCall call) {
+        final String kind = call.getString("kind", "bug").trim();
+        final String content = call.getString("content", "").trim();
+        final boolean attachLogs = !Boolean.FALSE.equals(call.getBoolean("attachLogs", "bug".equals(kind)));
+        final long sinceMs = call.getLong("sinceMs", 0L);
+        final long untilMs = call.getLong("untilMs", 0L);
         IO.execute(() -> {
             try {
                 Context ctx = getContext().getApplicationContext();
-                String report = TaskDiagnosticLogStore.formatReport(ctx, onlyId);
+                String[] recipients = new String[]{"1661204908@qq.com", "3307852286@qq.com"};
+                boolean isBug = "bug".equalsIgnoreCase(kind);
+                String subject = isBug ? "[口袋妖怪·Bug反馈] v" + BuildConfig.VERSION_NAME
+                        : "[口袋妖怪·功能建议] v" + BuildConfig.VERSION_NAME;
+                StringBuilder body = new StringBuilder();
+                body.append(isBug ? "【Bug 反馈】\n" : "【功能建议】\n");
+                body.append(content.isEmpty() ? "（用户未填写文字描述）" : content).append("\n\n");
+                body.append("----------------\n");
+                body.append("应用版本：v").append(BuildConfig.VERSION_NAME).append(" (").append(BuildConfig.VERSION_CODE).append(")\n");
+                body.append("设备型号：").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append("\n");
+                body.append("系统版本：Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
+
+                android.net.Uri attachUri = null;
+                String logFilename = "";
+                if (attachLogs) {
+                    long effectiveSince = sinceMs > 0L ? sinceMs : (System.currentTimeMillis() - 3600_000L);
+                    String report = TaskDiagnosticLogStore.formatReport(ctx, "", effectiveSince, untilMs);
+                    String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.CHINA).format(new java.util.Date());
+                    logFilename = "口袋妖怪-Bug日志-" + ts + ".txt";
+                    java.io.File dir = new java.io.File(ctx.getCacheDir(), "agent-docs");
+                    if (!dir.exists()) dir.mkdirs();
+                    java.io.File outFile = new java.io.File(dir, logFilename);
+                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile, false)) {
+                        fos.write(report.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        fos.flush();
+                    }
+                    attachUri = androidx.core.content.FileProvider.getUriForFile(
+                            ctx, ctx.getPackageName() + ".fileprovider", outFile);
+                    body.append("诊断日志：已作为附件 ").append(logFilename).append(" 随邮件发送\n");
+                }
+
+                final android.net.Uri finalUri = attachUri;
+                final String finalBody = body.toString();
+                final String finalLogFile = logFilename;
+                mainHandler.post(() -> {
+                    boolean launched = false;
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_SEND);
+                        intent.setType("message/rfc822");
+                        intent.putExtra(Intent.EXTRA_EMAIL, recipients);
+                        intent.putExtra(Intent.EXTRA_SUBJECT, subject);
+                        intent.putExtra(Intent.EXTRA_TEXT, finalBody);
+                        if (finalUri != null) {
+                            intent.putExtra(Intent.EXTRA_STREAM, finalUri);
+                            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        }
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        Intent chooser = Intent.createChooser(intent, isBug ? "选择邮箱发送 Bug 反馈" : "选择邮箱发送功能建议");
+                        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        if (finalUri != null) chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        ctx.startActivity(chooser);
+                        launched = true;
+                    } catch (Throwable mailErr) {
+                        // 兜底：手机未安装邮箱 App 时，使用通用系统分享面板（仍带日志附件与完整收件邮箱说明）
+                        try {
+                            Intent fallback = new Intent(Intent.ACTION_SEND);
+                            fallback.setType("text/plain");
+                            fallback.putExtra(Intent.EXTRA_EMAIL, recipients);
+                            fallback.putExtra(Intent.EXTRA_SUBJECT, subject);
+                            fallback.putExtra(Intent.EXTRA_TEXT, "收件邮箱：1661204908@qq.com, 3307852286@qq.com\n\n" + finalBody);
+                            if (finalUri != null) {
+                                fallback.putExtra(Intent.EXTRA_STREAM, finalUri);
+                                fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            }
+                            Intent chooser = Intent.createChooser(fallback, "分享反馈内容");
+                            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            if (finalUri != null) chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            ctx.startActivity(chooser);
+                            launched = true;
+                        } catch (Throwable ignored) {}
+                    }
+                    JSObject ret = new JSObject();
+                    ret.put("ok", launched);
+                    ret.put("logFile", finalLogFile);
+                    call.resolve(ret);
+                });
+            } catch (Throwable t) {
+                call.reject("调起邮件反馈失败：" + t.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void exportTaskDiagnosticLogs(PluginCall call) {
+        final String onlyId = call.getString("id", "").trim();
+        final boolean share = !Boolean.FALSE.equals(call.getBoolean("share", true));
+        final long sinceMs = call.getLong("sinceMs", 0L);
+        final long untilMs = call.getLong("untilMs", 0L);
+        IO.execute(() -> {
+            try {
+                Context ctx = getContext().getApplicationContext();
+                String report = TaskDiagnosticLogStore.formatReport(ctx, onlyId, sinceMs, untilMs);
                 String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.CHINA).format(new java.util.Date());
                 String filename = "口袋妖怪-日志诊断-" + ts + ".txt";
                 java.io.File dir = new java.io.File(ctx.getCacheDir(), "agent-docs");

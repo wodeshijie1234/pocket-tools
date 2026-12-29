@@ -248,6 +248,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
             int dotPx = dp(Math.max(7, Math.round(10 * s)));
             dlp.width = dotPx;
             dlp.height = dotPx;
+            dlp.setMarginStart(dp(Math.max(3, Math.round(4 * s))));
             dlp.setMarginEnd(dp(Math.max(5, Math.round(8 * s))));
             overlayDot.setLayoutParams(dlp);
         }
@@ -983,7 +984,9 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     LinearLayout pill = new LinearLayout(this);
                     pill.setOrientation(LinearLayout.HORIZONTAL);
                     pill.setGravity(Gravity.CENTER_VERTICAL);
-                    pill.setPadding(dp(12), dp(8), dp(8), dp(8));
+                    pill.setClipChildren(false);
+                    pill.setClipToPadding(false);
+                    pill.setPadding(dp(12), dp(8), dp(10), dp(8));
                     GradientDrawable bg = new GradientDrawable();
                     bg.setColor(0xF0101624);
                     overlayBg = bg;
@@ -998,6 +1001,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     dotBg.setColor(0xFF38BDF8);
                     dot.setBackground(dotBg);
                     LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(9), dp(9));
+                    dotLp.setMarginStart(dp(4));
                     dotLp.setMarginEnd(dp(8));
                     pill.addView(dot, dotLp);
 
@@ -1375,7 +1379,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         long now = System.currentTimeMillis();
         if (now - lastDotPulseMs < 80L) return;
         lastDotPulseMs = now;
-        final float scale = 1.0f + Math.max(0f, Math.min(1f, norm)) * 0.65f;
+        final float scale = 1.0f + Math.max(0f, Math.min(1f, norm)) * 0.45f;
         mainHandler.post(() -> {
             if (overlayDot != null && overlayView != null && overlayView.isAttachedToWindow()) {
                 overlayDot.setScaleX(scale);

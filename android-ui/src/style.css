@@ -288,16 +288,20 @@ h1 {font-size:clamp(2rem,8.6vw,2.66667rem);font-weight:750;letter-spacing:2.5px;
 #share-button[hidden] {display:flex!important;opacity:0;visibility:hidden}
 
 .toast {
-  position:fixed;bottom:calc(120px + var(--bottom));left:50%;z-index:200;width:max-content;max-width:90%;
-  transform:translate(-50%,10px);background:#1e2130f5;color:var(--text);border-radius:999px;display:flex;align-items:center;
-  box-shadow:var(--specular),inset 0 0 0 1px var(--stroke-2),0 16px 36px -10px #000f;
-  -webkit-backdrop-filter:blur(22px);backdrop-filter:blur(22px);
-  padding:6px 6px 6px 18px;gap:8px;opacity:0;visibility:hidden;transition:opacity .2s,visibility .2s,transform .25s;font-size:0.86667rem;
+  position:fixed;top:44%;bottom:auto;left:50%;z-index:400;width:max-content;max-width:min(320px,calc(100vw - 40px));
+  transform:translate(-50%,-50%) scale(.94);background:rgba(15,23,42,.92);color:#fff;border-radius:999px;
+  display:flex;align-items:center;pointer-events:none;overflow-wrap:anywhere;
+  box-shadow:0 14px 36px rgba(15,23,42,.26),inset 0 0 0 1px rgba(255,255,255,.12);
+  -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);
+  padding:8px 8px 8px 18px;gap:10px;opacity:0;visibility:hidden;
+  transition:opacity .2s ease,visibility .2s ease,transform .22s cubic-bezier(.22,1,.36,1);
+  font-size:0.86667rem;line-height:1.4;font-weight:500;
 }
-.toast button {width:30px;height:30px;flex:none;border-radius:50%;background:#ffffff12}
-.toast button svg {width:15px;height:15px}
-.toast.visible {transform:translate(-50%,0);opacity:1;visibility:visible}
-.toast.error {background:#682422f5}
+.toast span {min-width:0}
+.toast button {width:28px;height:28px;flex:none;border-radius:50%;background:rgba(255,255,255,.14);color:#fff;pointer-events:auto}
+.toast button svg {width:14px;height:14px}
+.toast.visible {transform:translate(-50%,-50%) scale(1);opacity:1;visibility:visible}
+.toast.error {background:rgba(220,38,38,.95);color:#fff}
 
 @media(max-height:710px) and (max-width:799px) {
   .topbar {height:calc(46px + var(--top))}
@@ -336,7 +340,6 @@ h1 {font-size:clamp(2rem,8.6vw,2.66667rem);font-weight:750;letter-spacing:2.5px;
   .action-dock {position:static;padding:0;margin-top:14px;background:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
   .action-dock::before {display:none}
   .status {height:40px}
-  .toast {bottom:86px}
 }
 @media(prefers-reduced-motion:reduce) {
   *,*::before,*::after {transition-duration:.01ms!important;animation-duration:.01ms!important;scroll-behavior:auto!important}
