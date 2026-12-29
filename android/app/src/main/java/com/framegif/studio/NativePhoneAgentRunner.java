@@ -913,6 +913,10 @@ public class NativePhoneAgentRunner {
         listener.onStopListen();
         runWorker(myGen, () -> {
             try {
+                if (VdAgent.looksLikeBackendGoal(goal)) {
+                    runVirtualDisplayGoal(goal, myGen);
+                    return;
+                }
                 if (FileDelivery.managesSchedule(request)) {
                     describeSchedules(request);
                     return;
@@ -999,6 +1003,31 @@ public class NativePhoneAgentRunner {
                     }
                 }
             });
+        }
+    }
+
+    /** 最小验证（纵向切片）：Shizuku 虚拟屏 + 视觉模型 + 坐标注入，主屏全程无感，结果仍走彩球完成态。 */
+    private void runVirtualDisplayGoal(String goal, int myGen) {
+        trace("🖥 后台虚拟屏执行启动");
+        notifyStatus("后台执行中…", "running");
+        try {
+            VdAgent agent = new VdAgent(appCtx, new VdAgent.Callback() {
+                @Override public void onProgress(String caption, String state) { notifyStatus(caption, state); }
+                @Override public void onTrace(String line) { trace(line); }
+            });
+            agent.setPlannerOverride(ovUrl, ovKey, ovModel);
+            VdAgent.Result res = agent.run(goal);
+            if (staleWorker() || myGen != runGen.get() || !sessionActive.get()) return;
+            if (res.ok) {
+                recordRecentTurn(goal, res.summary, "");
+                fireGoalResult(res.summary, true);
+            } else {
+                failTask(goal, res.summary == null || res.summary.trim().isEmpty() ? "虚拟屏任务未完成" : res.summary);
+            }
+        } catch (Throwable t) {
+            if (staleWorker()) return;
+            String msg = t.getMessage() == null ? t.toString() : t.getMessage();
+            failTask(goal, "虚拟屏执行失败：" + msg);
         }
     }
 

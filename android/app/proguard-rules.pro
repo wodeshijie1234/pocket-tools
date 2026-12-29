@@ -19,3 +19,10 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Shizuku UserService: loaded by class name from the Shizuku (shell) process; AIDL stub must survive minify.
+-keep class com.framegif.studio.VdUserService { public <init>(...); }
+-keep interface com.framegif.studio.IVdService { *; }
+-keep class com.framegif.studio.IVdService$Stub { *; }
+-keep class com.framegif.studio.IVdService$Stub$Proxy { *; }
+-keep class com.framegif.studio.VdAgent { *; }
