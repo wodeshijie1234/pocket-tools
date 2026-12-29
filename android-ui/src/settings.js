@@ -188,6 +188,18 @@ function authPage(st, p) {
         `<button type="button" class="sys-item auth-row" data-sys="${it.key}">${label(it.title, it.note)}${badge(it.ok)}${icon(ChevronRight)}</button>`
       ).join('')
     ),
+    section('后台虚拟屏执行（Shizuku）',
+      `<button type="button" class="sys-item auth-row" data-sys="shizuku-auth">${label('Shizuku 授权',
+        s.shizukuRunning
+          ? (s.shizukuGranted ? '已授权，后台任务直接执行不弹窗' : 'Shizuku 已运行但未授权，点此提前授权')
+          : (s.shizukuInstalled === false ? '未安装 Shizuku（ADB/无线调试授权需要它）' : 'Shizuku 未运行：请先用 ADB/无线调试启动 Shizuku'))}` +
+        (!loaded ? '<span class="auth-badge is-wait">检测中…</span>'
+          : s.shizukuGranted ? '<span class="auth-badge is-ok">✓ 已授权</span>'
+          : '<span class="auth-badge is-off">去授权</span>') + icon(ChevronRight) + `</button>` +
+      row('启动 Shizuku 应用', '打开', 'shizuku-open', 'Shizuku 需先通过 ADB 或无线调试启动后才能授权') +
+      toggle('vdBackend', '启用后台虚拟屏执行', pref.vdBackend !== false, '开启后带「（后台）」的指令在虚拟屏里执行，不占用主屏；失败自动切回前台重试'),
+      '提前在设置页授权后，后台任务执行时不会再弹系统授权框（不会打断任务）。手机重启后需重新启动 Shizuku。'
+    ),
     section('后台保活与系统入口',
       row('自启动管理', '前往开启', 'startup', '建议打开自启动，避免重启或久放后唤醒失效') +
       row('应用信息详情页', '打开', 'permissions', '若某项系统设置被拦截，可在此页面手动逐项授权') +
@@ -328,21 +340,30 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
     }
     const refreshAuth = async () => {
       if (!active() || name !== 'auth') return;
-      const curPrefs = prefs();
+      let curPrefs = prefs();
       if (!mobile) {
-        pane.innerHTML = authPage({ _loaded: true, brandLabel: '浏览器预览', accessibilityEnabled: false, micGranted: false, overlayGranted: false, exactAlarmGranted: false, notificationsEnabled: false, batteryIgnored: false }, curPrefs);
+        pane.innerHTML = authPage({ _loaded: true, brandLabel: '浏览器预览', accessibilityEnabled: false, micGranted: false, overlayGranted: false, exactAlarmGranted: false, notificationsEnabled: false, batteryIgnored: false, shizukuInstalled: false, shizukuRunning: false, shizukuGranted: false }, curPrefs);
         return;
       }
-      const [pa, alarm] = await Promise.all([
+      const [pa, alarm, sz] = await Promise.all([
         PhoneAgent.getStatus?.().catch?.(() => ({})) || {},
-        ScheduledTask.exactAlarmStatus?.().catch?.(() => ({ exactAllowed: true, needsUserGrant: false })) || { exactAllowed: true, needsUserGrant: false }
+        ScheduledTask.exactAlarmStatus?.().catch?.(() => ({ exactAllowed: true, needsUserGrant: false })) || { exactAllowed: true, needsUserGrant: false },
+        PhoneAgent.shizukuStatus?.().catch?.(() => ({})) || {}
       ]);
       if (!active()) return;
+      // 原生侧开关是准：若本地偏好与原生不一致（如升级/清缓存后），以原生为准回写，避免 UI 与实际行为相反
+      if (typeof sz?.backendEnabled === 'boolean' && prefs().vdBackend !== sz.backendEnabled) {
+        setPref('vdBackend', sz.backendEnabled);
+      }
+      curPrefs = prefs();
       const pos = root.scrollTop;
       pane.innerHTML = authPage({
         _loaded: true,
         ...pa,
-        exactAlarmGranted: alarm?.exactAllowed !== false && !alarm?.needsUserGrant
+        exactAlarmGranted: alarm?.exactAllowed !== false && !alarm?.needsUserGrant,
+        shizukuInstalled: sz?.shizukuInstalled,
+        shizukuRunning: Boolean(sz?.running),
+        shizukuGranted: Boolean(sz?.granted)
       }, curPrefs);
       root.scrollTop = pos;
     };
@@ -413,6 +434,9 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
             if(!net.setAlert(key,enable))return;
           } else if(['secure','lock'].includes(key)) {
             await Device.privacy({key,value:enable});
+          } else if(key==='vdBackend') {
+            await PhoneAgent.setVdEnabled?.({enabled:enable}).catch?.(()=>null);
+            setPref(key,enable);
           } else {setPref(key,enable);refresh();}
           redraw();return;
         }
@@ -427,6 +451,14 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
           case 'sync': await net.syncSchedules();redraw();break;
           case 'auth-refresh': await refreshAuth();showToast('已刷新权限状态');break;
           case 'auth-a11y': await PhoneAgent.openAccessibilitySettings?.().catch?.(() => Device.open({ page: 'accessibility' }));break;
+          case 'shizuku-auth': {
+            const sr = await PhoneAgent.requestShizukuPermission?.().catch?.(e => ({ granted: false, error: e?.message || '' })) || {};
+            if (sr.granted) showToast('Shizuku 已授权，后台任务不再弹窗');
+            else showToast(sr.running === false ? 'Shizuku 未运行，请先启动 Shizuku 应用' : '未获得授权：请在弹窗中点「始终允许」', true);
+            await refreshAuth();
+            break;
+          }
+          case 'shizuku-open': await PhoneAgent.openShizukuApp?.().catch?.(() => showToast('未安装或无法打开 Shizuku', true));break;
           case 'auth-mic': {
             const mr = await PhoneAgent.requestMicPermission?.().catch?.(() => null);
             if (mr?.granted) { showToast('麦克风权限已开启'); await refreshAuth(); }

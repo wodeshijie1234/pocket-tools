@@ -9,15 +9,34 @@ import {CHAT_TOOL_META, CHAT_TOOL_SCHEMAS, FALLBACK_TOOL_PROMPT, executeChatTool
 import {renderChatMarkdown} from './chat-markdown.js';
 import {bindChatSelection} from './chat-selection.js';
 
-const CHAT_TOOLS_KEY = 'pocket.chat.tools_enabled.v1';
-function isChatToolsEnabled() {
+const CHAT_MODE_KEY = 'pocket.chat.exec_mode.v1';
+const CHAT_MODES = [
+  ['all', '全工具', '调用全部工具，手机任务自动选择前后台'],
+  ['fg', '前台执行', '手机任务直接在当前屏幕执行'],
+  ['bg', '后台执行', '手机任务在后台虚拟屏静默执行']
+];
+function chatExecMode() {
   try {
-    const v = localStorage.getItem(CHAT_TOOLS_KEY);
-    return v === null ? true : v === '1';
-  } catch { return true; }
+    const v = localStorage.getItem(CHAT_MODE_KEY);
+    return CHAT_MODES.some(([key]) => key === v) ? v : 'all';
+  } catch { return 'all'; }
 }
-function setChatToolsEnabled(on) {
-  try { localStorage.setItem(CHAT_TOOLS_KEY, on ? '1' : '0'); } catch { /* ignore */ }
+function setChatExecMode(mode) {
+  try { localStorage.setItem(CHAT_MODE_KEY, mode); } catch { /* ignore */ }
+}
+// 旧「纯聊天」开关已并入底部执行方式弹窗：三种模式都启用工具，不再提供关闭项。
+function isChatToolsEnabled() { return true; }
+function withExecMode(goal) {
+  const g = String(goal || '').trim();
+  const mode = chatExecMode();
+  if (mode === 'bg') {
+    if (isFileDeliveryRequest(g)) return g;
+    return /（后台）|\(后台\)|^(后台执行|后台运行)/.test(g) ? g : g + '（后台）';
+  }
+  if (mode === 'fg') {
+    return g.replace(/[（(]后台[）)]/g, '').replace(/^\s*(后台执行|后台运行)[：:，,\s]*/, '').trim();
+  }
+  return g;
 }
 
 const PhoneAgent = registerPlugin('PhoneAgent');
@@ -239,7 +258,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const useStation = st && st.baseUrl && st.apiKey && st.activeModel;
       const goalPayload = {
         mode:'oneshot', requestId, request, document:documentDraft,
-        goal,
+        goal: withExecMode(goal),
         plannerUrl: useStation ? buildRelayEndpoint(st.baseUrl,'/chat/completions') : '',
         plannerKey: useStation ? st.apiKey : '',
         plannerModel: useStation ? st.activeModel : '',
@@ -1146,6 +1165,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const ctxRow=contextChoices.find(([k])=>k===ctxTurns) || contextChoices[2];
     const effortShort=effortRow[3] || effortRow[1];
     const ctxShort=ctxRow[3] || ctxRow[1];
+    const mode=chatExecMode();
+    const modeLabel=(CHAT_MODES.find(([key])=>key===mode)||CHAT_MODES[0])[1];
     const starters = [
       ['📱', '查今日短信汇总', '自动打开短信并汇总今日消息', '看一下我今天有哪些短信，然后汇总给我'],
       ['✨', '画可交互动画', '生成可实时预览和保存的 SVG/HTML', '用 HTML+SVG 画一个海边日落骑行的小动画，可直接预览'],
@@ -1202,7 +1223,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           <input type="file" id="chat-files" accept="image/*,${esc(acceptDocuments)}" multiple hidden />
           <input type="file" id="chat-folder" ${isAndroid()?'accept="application/x-pocket-folder"':'webkitdirectory'} multiple hidden />
           <button type="button" id="chat-add" aria-label="添加" aria-expanded="false" aria-controls="chat-add-menu">${icon(Plus)}</button>
-          <button type="button" id="chat-tools-btn" class="chat-tools-toggle ${isChatToolsEnabled()?'is-on':''}" aria-pressed="${isChatToolsEnabled()}" aria-label="全能模式开关" title="${isChatToolsEnabled()?'全能模式：已开启（调工具 + 控机）':'纯聊天模式：已关闭工具与控机'}">${icon(Wrench)}</button>
+          <button type="button" id="chat-tools-btn" class="chat-tools-toggle" aria-haspopup="dialog" aria-controls="chat-mode-dialog" aria-label="执行方式：${esc(modeLabel)}" title="执行方式：${esc(modeLabel)}">${icon(Wrench)}</button>
           <div id="chat-add-menu" hidden>
             <button type="button" class="chat-menu-shade" aria-label="关闭添加菜单"></button>
             <div class="chat-menu-panel">
@@ -1221,14 +1242,14 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             ${!st.activeModel?'<option disabled selected value="">未选择模型</option>':''}
             ${models.map(m=>`<option value="${esc(m)}" ${m===st.activeModel?'selected':''}>${esc(m)}</option>`).join('')}
           </select>
-          <button type="button" id="chat-model-btn" class="choice-trigger chat-model-trigger" data-picker="relay-quick-model" aria-haspopup="dialog" aria-controls="chat-model-dialog" aria-label="选择对话模型，${esc(st.activeModel || '未选择模型')}" title="${esc(st.activeModel || '选择对话模型')}"><span>${esc(st.activeModel || '选择模型')}</span>${icon(ChevronDown)}</button>
+          <button type="button" id="chat-model-btn" class="choice-trigger chat-model-trigger" data-picker="relay-quick-model" aria-haspopup="dialog" aria-controls="chat-model-dialog" aria-label="选择对话模型，${esc(st.activeModel || '未选择模型')}" title="${esc(st.activeModel || '选择对话模型')}"><span>${esc(st.activeModel || '选择模型')}</span></button>
           <select id="chat-effort" aria-label="思考强度" hidden ${st.activeModel?'':'disabled'}>
             ${effortChoices.map(([value,label,hint,short])=>`<option value="${value}" data-hint="${hint}" ${short?`data-short="${short}"`:''} ${value===effort?'selected':''}>${label}</option>`).join('')}
           </select>
           <select id="chat-context" aria-label="上下文" hidden ${st.activeModel?'':'disabled'}>
             ${contextChoices.map(([value,label,hint,short])=>`<option value="${value}" data-hint="${hint}" ${short?`data-short="${short}"`:''} ${value===ctxTurns?'selected':''}>${label}</option>`).join('')}
           </select>
-          <button type="button" id="chat-params-btn" class="chat-params-pill" ${st.activeModel?'':'disabled'} aria-haspopup="dialog" aria-controls="chat-params-dialog" title="思考强度与上下文窗口"><span>${esc(effortShort)} · ${esc(ctxShort)}</span>${icon(ChevronDown)}</button>
+          <button type="button" id="chat-params-btn" class="chat-params-pill" ${st.activeModel?'':'disabled'} aria-haspopup="dialog" aria-controls="chat-params-dialog" title="思考强度与上下文窗口"><span>${esc(effortShort)} · ${esc(ctxShort)}</span></button>
           <button type="submit" id="relay-send-btn" class="send-btn" aria-label="发送消息" title="发送" disabled>${icon(ArrowUp)}</button>
           <button type="button" id="relay-stop-btn" class="stop-btn" aria-label="停止生成" title="停止生成" hidden>${icon(Square)}</button>
         </div>
@@ -1257,6 +1278,12 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           <p class="chat-model-empty" ${models.length?'hidden':''}>还没有可用模型，请先管理服务与模型。</p>
         </div>
         <button type="button" id="relay-custom-model-btn" class="chat-model-manage" aria-label="管理服务与模型">${icon(Settings2)}管理服务与模型${icon(ChevronDown)}</button>
+      </dialog>
+      <dialog id="chat-mode-dialog" class="tool-dialog choice-dialog chat-mode-dialog" aria-label="执行方式">
+        <header><h2>执行方式</h2><button type="button" data-close-mode aria-label="关闭执行方式">${icon(X)}</button></header>
+        <div class="chat-mode-list">
+          ${CHAT_MODES.map(([key,label,hint])=>`<button type="button" data-mode="${key}" aria-pressed="${key===mode}"><span>${esc(label)}</span><small>${esc(hint)}</small></button>`).join('')}
+        </div>
       </dialog>
       <dialog id="chat-camera-view" aria-label="拍照">
         <video muted playsinline></video><p class="muted-note"></p>
@@ -1373,7 +1400,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const smartOn = isChatToolsEnabled();
     const hasChatApi = Boolean(st.baseUrl && st.apiKey && st.activeModel);
     if (!onQueued && !retryId && smartOn && hasPhoneAgent() && composedText && !d.files.length && !rawQuote) {
-      if (!hasChatApi || isDirectPhoneCommand(composedText)) {
+      const phoneRoute = chatExecMode()==='fg' ? withExecMode(composedText) : composedText;
+      if (!hasChatApi || isDirectPhoneCommand(phoneRoute)) {
         return sendPhoneGoal(st, t, d, composedText);
       }
     }
@@ -1830,16 +1858,34 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     };
     if ($('#relay-goto-cfg')) $('#relay-goto-cfg').onclick=()=>openSubTab ? openSubTab('config') : root.querySelector('[data-rsub="config"]')?.click();
     const toolsBtn = $('#chat-tools-btn');
-    if (toolsBtn) {
+    const modeDialog = $('#chat-mode-dialog');
+    const syncModeUI = () => {
+      const mode = chatExecMode();
+      const label = (CHAT_MODES.find(([key]) => key === mode) || CHAT_MODES[0])[1];
+      toolsBtn.setAttribute('aria-label', '执行方式：' + label);
+      toolsBtn.title = '执行方式：' + label;
+      for (const btn of modeDialog.querySelectorAll('[data-mode]')) {
+        btn.setAttribute('aria-pressed', String(btn.dataset.mode === mode));
+      }
+    };
+    if (toolsBtn && modeDialog) {
       toolsBtn.onclick = () => {
-        const next = !isChatToolsEnabled();
-        setChatToolsEnabled(next);
-        toolsBtn.classList.toggle('is-on', next);
-        toolsBtn.setAttribute('aria-pressed', String(next));
-        toolsBtn.title = next ? '全能模式：已开启（调工具 + 控机）' : '纯聊天模式：已关闭工具与控机';
-        controls(root, st, t);
-        showToast(next ? '已开启全能模式（自动调用工具与控机）' : '已切换为纯聊天模式（不调工具、不控机）');
+        if (modeDialog.open) return;
+        syncModeUI();
+        modeDialog.showModal();
       };
+      modeDialog.querySelector('[data-close-mode]').onclick = () => modeDialog.close();
+      for (const btn of modeDialog.querySelectorAll('[data-mode]')) {
+        btn.onclick = () => {
+          setChatExecMode(btn.dataset.mode);
+          syncModeUI();
+          modeDialog.close();
+          controls(root, st, t);
+          const label = (CHAT_MODES.find(([key]) => key === btn.dataset.mode) || CHAT_MODES[0])[1];
+          const hint = (CHAT_MODES.find(([key]) => key === btn.dataset.mode) || ['', '', ''])[2];
+          showToast('执行方式已切换为「' + label + '」：' + hint);
+        };
+      }
     }
     list.onclick=async e=>{
       const starterBtn=e.target.closest('[data-starter-prompt]');

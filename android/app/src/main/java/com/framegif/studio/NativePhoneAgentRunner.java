@@ -913,6 +913,10 @@ public class NativePhoneAgentRunner {
         listener.onStopListen();
         runWorker(myGen, () -> {
             try {
+                if (VdAgent.looksLikeBackendGoal(goal)) {
+                    runVirtualDisplayGoal(goal, myGen);
+                    return;
+                }
                 if (FileDelivery.managesSchedule(request)) {
                     describeSchedules(request);
                     return;
@@ -999,6 +1003,57 @@ public class NativePhoneAgentRunner {
                     }
                 }
             });
+        }
+    }
+
+    /**
+     * 虚拟屏后台执行（后台优先）：Shizuku 虚拟屏 + 视觉模型 + 坐标注入，主屏全程无感。
+     * 失败/超步数/读数校验不过/Shizuku 不可用时自动回落前台无障碍路径重试（用户只看到最终结果）。
+     */
+    private void runVirtualDisplayGoal(String goal, int myGen) {
+        final String fgGoal = VdAgent.stripBackendMarker(goal);
+        if (fgGoal.isEmpty()) {
+            failTask(goal, "没识别到要在后台执行的目标");
+            return;
+        }
+        if (!VdAgent.backendEnabled(appCtx)) {
+            trace("后台虚拟屏执行已在设置中关闭，改用前台执行");
+            executeGoalLoop(fgGoal, myGen, fgGoal);
+            return;
+        }
+        trace("🖥 后台虚拟屏执行启动");
+        notifyStatus("后台执行中…", "running");
+        String failReason = "";
+        try {
+            VdAgent agent = new VdAgent(appCtx, new VdAgent.Callback() {
+                @Override public void onProgress(String caption, String state) { notifyStatus(caption, state); }
+                @Override public void onTrace(String line) { trace(line); }
+            });
+            agent.setPlannerOverride(ovUrl, ovKey, ovModel);
+            agent.setCancelCheck(() -> staleWorker() || myGen != runGen.get() || !sessionActive.get());
+            VdAgent.Result res = agent.run(goal);
+            if (staleWorker() || myGen != runGen.get() || !sessionActive.get()) return;
+            if (res.ok) {
+                recordRecentTurn(goal, res.summary, "");
+                fireGoalResult(res.summary, true);
+                return;
+            }
+            failReason = res.summary == null || res.summary.trim().isEmpty() ? "虚拟屏任务未完成" : res.summary;
+        } catch (Throwable t) {
+            if (staleWorker() || myGen != runGen.get() || !sessionActive.get()) return;
+            failReason = t.getMessage() == null ? t.toString() : t.getMessage();
+        }
+        if (staleWorker() || myGen != runGen.get() || !sessionActive.get()) return;
+        // 后台未完成 -> 自动回落前台重试（虚拟屏已释放，主屏未被改动，重试安全）
+        android.util.Log.i(VdAgent.TAG, "FALLBACK reason=[" + failReason + "] goal=[" + fgGoal + "]");
+        trace("↩ 后台未完成（" + failReason + "），自动切回前台重试");
+        notifyStatus("后台未完成，切换前台重试…", "running");
+        try {
+            executeGoalLoop(fgGoal, myGen, fgGoal);
+        } catch (Throwable t) {
+            if (staleWorker() || myGen != runGen.get() || !sessionActive.get()) return;
+            String msg = t.getMessage() == null ? t.toString() : t.getMessage();
+            failTask(goal, "执行失败：" + msg);
         }
     }
 

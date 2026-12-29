@@ -541,6 +541,66 @@ public class PhoneAgentPlugin extends Plugin {
         });
     }
 
+    // -------------------------------------------------- 后台虚拟屏执行（Shizuku）
+
+    @PluginMethod
+    public void shizukuStatus(PluginCall call) {
+        IO.execute(() -> {
+            JSObject ret = new JSObject();
+            boolean installed = false;
+            try {
+                Intent li = getContext().getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
+                installed = li != null;
+            } catch (Throwable ignored) { }
+            ret.put("shizukuInstalled", installed);
+            ret.put("running", VdAgent.shizukuRunning());
+            ret.put("granted", VdAgent.shizukuGranted());
+            ret.put("backendEnabled", VdAgent.backendEnabled(getContext()));
+            call.resolve(ret);
+        });
+    }
+
+    /** 设置页提前授权：在主线程弹 Shizuku 系统授权框，等待用户点「始终允许」（最长 60 秒）。 */
+    @PluginMethod
+    public void requestShizukuPermission(PluginCall call) {
+        IO.execute(() -> {
+            boolean granted = VdAgent.requestShizukuPermissionBlocking(60);
+            JSObject ret = new JSObject();
+            ret.put("granted", granted);
+            ret.put("running", VdAgent.shizukuRunning());
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void openShizukuApp(PluginCall call) {
+        mainHandler.post(() -> {
+            try {
+                Intent i = getContext().getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
+                if (i == null) {
+                    call.reject("未安装 Shizuku");
+                    return;
+                }
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(i);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            } catch (Throwable t) {
+                call.reject("无法打开 Shizuku：" + (t.getMessage() == null ? t.toString() : t.getMessage()));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void setVdEnabled(PluginCall call) {
+        Boolean enabled = call.getBoolean("enabled", Boolean.TRUE);
+        VdAgent.setBackendEnabled(getContext(), Boolean.TRUE.equals(enabled));
+        JSObject ret = new JSObject();
+        ret.put("enabled", VdAgent.backendEnabled(getContext()));
+        call.resolve(ret);
+    }
+
     @PluginMethod
     public void openOverlaySettings(PluginCall call) {
         mainHandler.post(() -> {

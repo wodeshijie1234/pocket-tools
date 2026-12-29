@@ -676,10 +676,14 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     miniDotView = dot;
                     startMiniDotSpin(dot);
                 }
-                // 状态驱动：running 旋转；confirm/等待用户 暂停旋转（提示需要关注）
+                // 状态驱动：running 旋转；完成态必须停转并把旋转角归零（否则对勾会停在
+                // 上一次的任意旋转角度上，看起来像方向反了/歪了）；confirm/等待用户 暂停旋转。
                 if ("running".equals(state) || "listening".equals(state) || "speaking".equals(state)
                         || "ask".equals(state)) {
                     resumeMiniDotSpin();
+                } else if ("done".equals(state)) {
+                    cancelMiniDotSpin();
+                    if (miniDotView != null) miniDotView.setRotation(0f);
                 } else {
                     pauseMiniDotSpin();
                 }
@@ -711,6 +715,11 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     }
 
     private void resumeMiniDotSpin() {
+        // 完成态时 cancelMiniDotSpin() 已把动画器清空，新一轮任务开始要重建，否则不再旋转
+        if (miniDotSpin == null && miniDotView != null) {
+            startMiniDotSpin(miniDotView);
+            return;
+        }
         if (miniDotSpin != null && miniDotSpin.isPaused()) miniDotSpin.resume();
         if (miniDotBreathe != null && miniDotBreathe.isPaused()) miniDotBreathe.resume();
     }
@@ -2796,6 +2805,73 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
             }
         }
         return matches;
+    }
+
+    /**
+     * 后台虚拟屏执行用：从目标语句里解析出要启动的 App（纯静态查询，不依赖无障碍服务实例）。
+     * 支持 “打开计算器算 8×7” / “打开设置” / “启动 xxx” 等；返回 {显示名, 包名, "包名/Activity"}，解析不到返回 null。
+     */
+    public static String[] resolveLaunchTargetForBackground(Context ctx, String goal) {
+        if (ctx == null || goal == null) return null;
+        String g = goal.trim().replace("（后台）", "").replace("(后台)", "").trim();
+        g = g.replaceFirst("^(后台执行|后台运行)[：:，,\\s]*", "").trim();
+        g = g.replaceFirst("^(请帮我|请|帮我|麻烦你?|小袋|口袋)[，,：:\\s]*", "");
+        String lower = g.toLowerCase(Locale.ROOT);
+        if (lower.isEmpty()) return null;
+        String rest = "";
+        for (String verb : new String[]{"打开", "启动", "进入", "开启", "点开"}) {
+            if (lower.startsWith(verb)) {
+                rest = lower.substring(verb.length()).replaceFirst("^[，,\\s]+", "");
+                break;
+            }
+        }
+        if (rest.isEmpty() || rest.startsWith("我的") || rest.startsWith("这个") || rest.startsWith("那个")
+                || rest.startsWith("第一") || rest.startsWith("第二") || rest.startsWith("全部")
+                || rest.startsWith("更多") || rest.startsWith("上面") || rest.startsWith("下面")) return null;
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            List<InstalledApp> apps = getInstalledApps(ctx, false);
+            // 1) 已安装 App 名称匹配（完整名相等或作为前缀），取最长匹配，避免 "计算器" 被 "计算器xx" 抢走
+            InstalledApp best = null;
+            for (InstalledApp app : apps) {
+                if (app.lower.length() < 2 || AgentRules.browser(app.pkg)) continue;
+                if ((rest.equals(app.lower) || rest.startsWith(app.lower))
+                        && (best == null || app.lower.length() > best.lower.length())) {
+                    best = app;
+                }
+            }
+            // 2) 已知别名（系统设置等）
+            if (best == null) {
+                String known = resolveKnownAppPackage(rest);
+                if (!known.isEmpty()) {
+                    for (InstalledApp app : apps) if (app.pkg.equals(known)) { best = app; break; }
+                    if (best == null) {
+                        Intent li = pm.getLaunchIntentForPackage(known);
+                        android.content.ComponentName cn = li == null ? null : li.getComponent();
+                        if (cn != null) return new String[]{known, known, cn.getPackageName() + "/" + cn.getClassName()};
+                    }
+                }
+            }
+            // 3) 2~4 字前缀模糊匹配（如 "三角洲" -> "三角洲行动"）
+            if (best == null) {
+                for (int len = Math.min(4, rest.length()); len >= 2 && best == null; len--) {
+                    String prefix = rest.substring(0, len);
+                    for (InstalledApp app : apps) {
+                        if (app.lower.length() >= 2 && app.lower.startsWith(prefix) && !AgentRules.browser(app.pkg)) {
+                            best = app;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (best == null) return null;
+            Intent li = pm.getLaunchIntentForPackage(best.pkg);
+            if (li == null || li.getComponent() == null) return null;
+            android.content.ComponentName cn = li.getComponent();
+            return new String[]{best.label, best.pkg, cn.getPackageName() + "/" + cn.getClassName()};
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     /** 最近一次由助手成功拉起的 App 包名（空串=没有）。聊天入口 oneShot 收尾时用它判断要不要把屏幕切回任务前的页面。 */

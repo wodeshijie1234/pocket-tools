@@ -25,6 +25,7 @@ android {
     buildToolsVersion = "37.0.0"
     buildFeatures {
         buildConfig = true
+        aidl = true
     }
     lint {
         // The installed SARIF reporter crashes while generating source context.
@@ -66,6 +67,9 @@ dependencies {
     implementation project(':capacitor-android')
     // On-device (bundled, offline) Chinese text recognition — no Google Play Services needed.
     implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
+    // Shizuku: virtual-display backend execution (needs Shizuku running via adb/wireless debugging).
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
