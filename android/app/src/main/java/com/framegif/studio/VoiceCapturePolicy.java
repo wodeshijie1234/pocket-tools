@@ -6,6 +6,8 @@ final class VoiceCapturePolicy {
     static final long MAX_UTTERANCE_MS = 30000;
     static final long FOCUS_LIMIT_MS = 40000;
     static final long END_PAUSE_MS = 768;
+    /** 主动点语音球/唤醒后收音：放宽句中换气停顿至 1.25 秒，避免长指令被截断成半句。 */
+    static final long ACTIVE_END_PAUSE_MS = 1250;
     private long blockedUntil;
     private long focusStart = -1;
     private boolean mayPause;
@@ -54,7 +56,11 @@ final class VoiceCapturePolicy {
     }
 
     static boolean complete(long pcmMs, long pauseMs, boolean manualEnd) {
-        return pcmMs < MAX_UTTERANCE_MS && (manualEnd || pauseMs >= END_PAUSE_MS);
+        return complete(pcmMs, pauseMs, manualEnd, END_PAUSE_MS);
+    }
+
+    static boolean complete(long pcmMs, long pauseMs, boolean manualEnd, long endPauseMs) {
+        return pcmMs < MAX_UTTERANCE_MS && (manualEnd || pauseMs >= endPauseMs);
     }
 
     /** Match custom wake phrase(s) (comma/space separated, punctuation & common homophone tolerant). */

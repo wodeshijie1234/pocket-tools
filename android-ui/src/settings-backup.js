@@ -14,10 +14,11 @@ function validate(data) {
   if(data.days!==null){
     if(!Array.isArray(data.days))fail();
     result[daysKey]=data.days.map(d=>{
+      const tone = d?.tone == null ? 'champagne' : d.tone;
       if(!id(d?.id)||!string(d.title)||!string(d.date)||!/^\d{4}-\d\d-\d\d$/.test(d.date)
         ||!Number.isFinite(Date.parse(d.date))||!['yearly','monthly','none'].includes(d.repeat)
-        ||!['champagne','iris','coral','emerald'].includes(d.tone))fail();
-      return {id:d.id,title:d.title,date:d.date,repeat:d.repeat,tone:d.tone,pinned:!!d.pinned};
+        ||!['champagne','iris','coral','emerald'].includes(tone))fail();
+      return {id:d.id,title:d.title,date:d.date,repeat:d.repeat,tone,pinned:!!d.pinned};
     });
   }
   if(data.score!==null){

@@ -280,7 +280,7 @@ public class NativePhoneAgentRunner {
         if (myPkg.equals(curPkg)) return false;
         String g = goal == null ? "" : goal.trim();
         String s = summary == null ? "" : summary.trim();
-        if (s.length() >= 42) return true;
+        if (s.length() >= 28) return true;
         return g.matches(".*(汇总|总结|整理|发给我|告诉我|汇报|列出|有哪些|看看|看一下|查一下|查看|统计|分析|读一下|念一下).*")
                 && !g.matches(".*(发消息给|给.{1,10}发|点赞|收藏|关注|下单|付款).*");
     }
@@ -288,10 +288,12 @@ public class NativePhoneAgentRunner {
     private void bringAppToForegroundForChat() {
         if (staleWorker()) return;
         try {
-            android.content.Intent i = new android.content.Intent(appCtx, MainActivity.class);
+            PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+            Context launchCtx = svc != null ? svc : appCtx;
+            android.content.Intent i = new android.content.Intent(launchCtx, MainActivity.class);
             i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
             i.putExtra("pocket_navigate", "chat");
-            appCtx.startActivity(i);
+            launchCtx.startActivity(i);
         } catch (Throwable ignored) {}
     }
 
@@ -382,16 +384,17 @@ public class NativePhoneAgentRunner {
         runGoalInternal(rawGoal, rawGoal, null);
     }
 
-    /** Run a single goal from the chat entry: no continuous mic listening, auto session teardown, fires goalResult. */
+    /** Run a single goal from the chat entry: no continuous mic listening, shows floating pill (user can tap 收起 to collapse to mini-dot). */
     public synchronized void runGoalOneShot(String rawGoal, String request, JSONObject document) {
         wakeStandbyMode = wakeAwake = awaitingReply = false;
         oneShot = true;
         chatSource = true;
-        quietMode = true;
-        PhoneAgentAccessibilityService.quietOverlay = true;
+        quietMode = false;
+        PhoneAgentAccessibilityService.quietOverlay = false;
         preTaskPkg = "";
         PhoneAgentAccessibilityService startSvc = PhoneAgentAccessibilityService.getInstance();
         if (startSvc != null) {
+            startSvc.hideMiniDot();
             String cur = startSvc.getActivePackageName();
             preTaskPkg = cur == null ? "" : cur;
             PhoneAgentAccessibilityService.resetLastLaunchedPackage();
@@ -424,13 +427,16 @@ public class NativePhoneAgentRunner {
         }
         if (oneShot) {
             oneShot = false;
-            // 聊天入口一次性任务收尾：不隐藏彩球、不发额外结果通知、不强制拉起本应用。
-            // 保持在静默态——小彩球转「完成/待确认」态，点彩球再展开胶囊看完成提示；
-            // 如果屏幕还停在助手打开的目标 App 上，先把屏幕切回任务开始前的页面。
             String s = summary == null || summary.trim().isEmpty() ? "已完成" : summary.trim();
             String doneText = isQuestion ? s : (ok ? "✓ " : "⚠ ") + s;
             String state = isQuestion ? "ask" : "done";
             restorePreTaskForeground();
+            if (!quietMode) {
+                String hint = isQuestion
+                        ? "点「语音」说出回答 · 「返回」可打字"
+                        : "点「返回」回对话查看详情 · 点「收起」缩为彩球";
+                showOverlay(doneText, hint, state);
+            }
             notifyStatus(doneText, state);
             return;
         }
@@ -648,10 +654,13 @@ public class NativePhoneAgentRunner {
         PhoneAgentAccessibilityService.quietOverlay = false;
         resolveConfirm(false);
         listener.onStopListen();
-        PhoneAgentAccessibilityService.setSessionActive(false);
+        boolean preserveWake = scheduled && PhoneAgentPlugin.waitingForWake();
+        if (!preserveWake) {
+            PhoneAgentAccessibilityService.setSessionActive(false);
+        }
         if (!scheduled && !keepForeground) VoiceAgentForegroundService.stop(appCtx);
         PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
-        if (svc != null) {
+        if (svc != null && !preserveWake) {
             svc.hideOverlay();
             svc.hideMiniDot();
         }
@@ -741,6 +750,10 @@ public class NativePhoneAgentRunner {
         final int myGen = runGen.get();
         final boolean standby = isWaitingForWakeWord();
         if (wavBytes == null || wavBytes.length < 44 || recMs >= VoiceCapturePolicy.MAX_UTTERANCE_MS) {
+            if (!standby && wavBytes == null && recMs >= 450 && recMs < VoiceCapturePolicy.MAX_UTTERANCE_MS) {
+                showOverlay("声音太轻没听清", "请靠近一点再说", "listening");
+                notifyStatus("声音太轻没听清，请靠近一点再说…", "listening");
+            }
             worker.execute(() -> {
                 sleepQuiet(350);
                 synchronized (this) {
@@ -764,7 +777,13 @@ public class NativePhoneAgentRunner {
                 synchronized (this) {
                     if (staleWorker() || !transcribing.get() || standby != isWaitingForWakeWord()) return;
                     if (isFillerNoise(text) && !(awaitingReply && text != null && text.trim()
-                            .matches("(?:[对好是行不一二三四五六七八九十\\d]|好的|可以|是的|不是|不用了)[。！!]?"))) return;
+                            .matches("(?:[对好是行不一二三四五六七八九十\\d]|好的|可以|是的|不是|不用了)[。！!]?"))) {
+                        if (!standby) {
+                            showOverlay("正在聆听…", "已过滤杂音，请说指令", "listening");
+                            notifyStatus("正在聆听，请说指令…", "listening");
+                        }
+                        return;
+                    }
                     if (wakeWordEnabled && wakeStandbyMode) {
                         String rest = matchWakeWord(text);
                         if (rest == null && !wakeAwake) return;
@@ -774,14 +793,28 @@ public class NativePhoneAgentRunner {
                             if (rest.isEmpty()) {
                                 PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
                                 if (svc != null) svc.hapticTick(true);
+                                showOverlay("我在听，请说指令…", "已唤醒", "listening");
+                                notifyStatus("已唤醒，请说指令…", "listening");
                                 return;
                             }
                             text = rest;
                         }
                     }
-                    if (!standby && antiInterferenceLevel >= 1 && !awaitingReply
-                            && !looksLikeDirectedCommand(text, antiInterferenceLevel >= 2)) return;
-                    if (ScheduledTaskExecutor.isRunning()) return;
+                    // 手动点语音球时，只拦截 <= 4 字的无指令短搭话；完整问题 (>=5字) 一律放行，绝不静默吞掉用户正常提问！
+                    String cleanCheck = text == null ? "" : text.trim().replaceAll("[，。！？,.!?\\s]+", "");
+                    if (!standby && !awaitingReply && cleanCheck.length() <= 4
+                            && !looksLikeDirectedCommand(text, false)) {
+                        showOverlay("正在聆听…", "已屏蔽短闲聊，请说完整指令", "listening");
+                        notifyStatus("正在聆听，请说指令…", "listening");
+                        return;
+                    }
+                    if (ScheduledTaskExecutor.isRunning()) {
+                        if (!standby) {
+                            showOverlay("定时任务执行中…", "完成后再试", "listening");
+                            notifyStatus("定时任务执行中，请稍候…", "listening");
+                        }
+                        return;
+                    }
                     awaitingReply = false;
                     currentTurnTraces.clear();
                     trace("语音 " + recMs + "ms · 识别 " + (android.os.SystemClock.elapsedRealtime() - start) + "ms");
@@ -912,7 +945,18 @@ public class NativePhoneAgentRunner {
             fireGoalResult(reason, false);
         } else {
             fireVoiceTurn(goal, reason, false);
-            endVoiceTask();
+            runningTask.set(false);
+            final int genSnap = runGen.get();
+            showOverlay("⚠ " + reason, "点「语音」重说 · 3秒后自动收起", "done");
+            notifyStatus(reason, "done");
+            worker.execute(() -> {
+                sleepQuiet(2800L);
+                synchronized (NativePhoneAgentRunner.this) {
+                    if (genSnap == runGen.get() && sessionActive.get() && !runningTask.get() && !transcribing.get()) {
+                        closeAndRestoreWake("task_failed");
+                    }
+                }
+            });
         }
     }
 
@@ -931,7 +975,8 @@ public class NativePhoneAgentRunner {
         boolean allowBrowser = AgentRules.requestedBrowser(request);
         if (!allowBrowser && AgentRules.browser(goal) && request != null && !request.trim().isEmpty()) goal = request;
         String[] lookupNames = AgentRules.lookupApps(request);
-        boolean scheduleOnly = FileDelivery.scheduled(request);
+        boolean hasSchedule = FileDelivery.scheduled(request);
+        boolean scheduleOnly = hasSchedule && !FileDelivery.hasImmediatePrefix(request);
         if (scheduleOnly) goal = request;
         boolean lookup = !scheduleOnly && lookupNames.length > 0;
         boolean publicSearch = lookup || AgentRules.publicSearch(request);
@@ -1178,7 +1223,7 @@ public class NativePhoneAgentRunner {
                             + (isNavRepeatable ? "|" + computeNodesFingerprint(nodes) : "");
                     if (sig.equals(lastActionSig) && !"finish".equals(action) && !"reply".equals(action)) {
                         repeatCount++;
-                        if (repeatCount >= 2) {
+                        if (repeatCount >= 3) {
                             failTask(goal, "页面没有变化，已停止重复操作");
                             return;
                         }
@@ -1243,8 +1288,10 @@ public class NativePhoneAgentRunner {
                                 ? "已完成（详情见执行过程）" : lastThought.trim();
                     }
                     boolean isFinish = "finish".equals(action);
-                    if (isFinish && !scheduleReceipt.isEmpty()) summary = scheduleReceipt;
-                    else if (isFinish && scheduleOnly) {
+                    if (isFinish && !scheduleReceipt.isEmpty()) {
+                        summary = scheduleOnly ? scheduleReceipt
+                                : (summary.contains(scheduleReceipt) ? summary : summary + "\n" + scheduleReceipt);
+                    } else if (isFinish && scheduleOnly) {
                         failTask(goal, "未能确认定时任务已创建，请检查时间和任务列表。");
                         return;
                     } else if (isFinish && generated != null) {
@@ -1280,13 +1327,30 @@ public class NativePhoneAgentRunner {
                     }
                     if (isFinish) {
                         fireVoiceTurn(goal, summary, true);
-                        // 任务彻底完成：立即收起悬浮胶囊并停止主动监听（若开启了唤醒词，则退回静默唤醒待命）
-                        svc.hideOverlay();
-                        svc.hideMiniDot();
                         if (returnForSummary) {
+                            svc.hideOverlay();
+                            svc.hideMiniDot();
                             bringAppToForegroundForChat();
+                            endVoiceTask();
+                            return;
                         }
-                        endVoiceTask();
+                        // 停留在目标 App 时先在顶部胶囊短暂展示结果（1.6 秒），让用户明确看到「已完成」，再自动收起并恢复唤醒待命
+                        final int doneGen;
+                        synchronized (this) {
+                            if (staleWorker()) return;
+                            runningTask.set(false);
+                            doneGen = runGen.get();
+                        }
+                        showOverlay("✓ " + summary, "任务已完成 · 即将自动收起", "done");
+                        notifyStatus(summary, "done");
+                        worker.execute(() -> {
+                            sleepQuiet(1600L);
+                            synchronized (NativePhoneAgentRunner.this) {
+                                if (doneGen == runGen.get() && sessionActive.get() && !runningTask.get() && !transcribing.get()) {
+                                    closeAndRestoreWake("task_done");
+                                }
+                            }
+                        });
                         return;
                     }
                     // 仅当模型输出 reply 反问用户时，保持麦克风开启等待用户回答
@@ -1501,7 +1565,7 @@ public class NativePhoneAgentRunner {
                         ok = true;
                         history.add("已请求打开「" + chosen.name + "」。");
                     } else if ("schedule_task".equals(action)) {
-                        if (!scheduleOnly || skipFgsStart) {
+                        if (!hasSchedule || skipFgsStart) {
                             failTask(goal,"没有明确的定时请求，未创建任务。");
                             return;
                         }
@@ -1931,8 +1995,9 @@ public class NativePhoneAgentRunner {
             if (!active.getAsBoolean()) return;
             if (target.mode==FileDelivery.Mode.CHOOSER) {
                 android.app.KeyguardManager guard = (android.app.KeyguardManager) appCtx.getSystemService(Context.KEYGUARD_SERVICE);
+                Context chooserCtx = svc != null ? svc : appCtx;
                 if ((guard != null && guard.isKeyguardLocked()) || !active.getAsBoolean()
-                        || !SimpleDocWriter.showChooser(appCtx, uri, new File(name), mime, true)) {
+                        || !SimpleDocWriter.showChooser(chooserCtx, uri, new File(name), mime, true)) {
                     failTask(request, saved + "未能打开分享面板，未发送。");
                     return;
                 }
@@ -2019,8 +2084,15 @@ public class NativePhoneAgentRunner {
     private String performScheduleTask(JSONObject act, String request) {
         try {
             String goal = act.optString("text", "").trim();
+            if (goal.isEmpty()) goal = "时间到了，请注意查看";
             String type = act.optString("type", "agent").trim().toLowerCase(Locale.ROOT);
             if (!"notify".equals(type)) type = "agent";
+            // 用户明确说「提醒我 / 通知我 / 闹钟」且非定时自动发消息/执行操作时，自动归为 notify 提醒，避免模型误填 agent 被拒！
+            if ("agent".equals(type)
+                    && request.matches("(?s).*(?:提醒我|通知我|叫我起床|闹钟).*")
+                    && !request.matches("(?s).*(?:定时发送|定时发给|自动发送|自动发给|到点打开|到点执行).*")) {
+                type = "notify";
+            }
             if (skipFgsStart || !FileDelivery.validSchedule(request, goal, "notify".equals(type))) return "";
             String repeat = request.matches("(?s).*(每天|每日).*") ? "daily" : "once";
             long triggerAt = TaskTime.resolve(act.optString("time", ""), act.optDouble("delayMinutes", 0),
@@ -2070,7 +2142,8 @@ public class NativePhoneAgentRunner {
         if (request.toLowerCase(Locale.ROOT).contains("wps")) view.setPackage("cn.wps.moffice_eng");
         try {
             if (staleWorker()) return false;
-            appCtx.startActivity(view);
+            PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+            (svc != null ? svc : appCtx).startActivity(view);
             return true;
         } catch (RuntimeException failed) { return false; }
     }

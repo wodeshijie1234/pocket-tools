@@ -883,7 +883,7 @@ public class PhoneAgentPlugin extends Plugin {
         }
         if (nativeRunner != null) {
             synchronized (nativeRunner) {
-                if (!id.equals(activeGoalId)) {
+                if (!id.isEmpty() && !id.equals(activeGoalId)) {
                     call.resolve();
                     return;
                 }
@@ -1091,7 +1091,9 @@ public class PhoneAgentPlugin extends Plugin {
 
             audioThread = new Thread(() -> {
                 final short[] frame = new short[1024];
-                VoiceSegmenter audio = new VoiceSegmenter(bargeInMode);
+                // 主动点语音球/唤醒后收音使用 1.25s 句末停顿 + 平衡门槛，避免吞话/截断；待命唤醒与插话维持极强防干扰。
+                VoiceSegmenter audio = new VoiceSegmenter(bargeInMode, !filteredMode);
+                final int effectiveGateLevel = filteredMode ? antiInterferenceLevel : Math.min(antiInterferenceLevel, 1);
                 // Extra hardware processing can mute an already quiet mic. The playback
                 // guard still runs in all modes, independently of these optional effects.
                 boolean extraFiltering = filteredMode && usedSource == MediaRecorder.AudioSource.VOICE_RECOGNITION;
@@ -1123,7 +1125,7 @@ public class PhoneAgentPlugin extends Plugin {
                         filled = 0;
                         lastFrameMs = readMs;
                         boolean blocked = playback.blocked(audio.speaking());
-                        VoiceSegmenter.Event event = audio.accept(frame, frame.length, antiInterferenceLevel, blocked);
+                        VoiceSegmenter.Event event = audio.accept(frame, frame.length, effectiveGateLevel, blocked);
                         if (captureSeq.get() != mySeq) return;
                         speechActiveNow = audio.speaking();
                         if (event == VoiceSegmenter.Event.END || event == VoiceSegmenter.Event.REJECT) break;
@@ -1645,6 +1647,56 @@ public class PhoneAgentPlugin extends Plugin {
             } catch (Throwable t) {
                 call.reject("保存文件失败：" + (t.getMessage() == null ? "未知错误" : t.getMessage()));
             }
+        });
+    }
+
+    @PluginMethod
+    public void listDeliverables(PluginCall call) {
+        IO.execute(() -> {
+            com.getcapacitor.JSArray arr = new com.getcapacitor.JSArray();
+            try {
+                java.io.File dir = new java.io.File(getContext().getApplicationContext().getCacheDir(), "agent-docs");
+                java.io.File[] files = dir.isDirectory() ? dir.listFiles() : null;
+                if (files != null && files.length > 0) {
+                    java.util.Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+                    int count = 0;
+                    for (java.io.File f : files) {
+                        if (!f.isFile() || f.length() <= 0) continue;
+                        JSObject o = new JSObject();
+                        o.put("name", f.getName());
+                        o.put("bytes", f.length());
+                        o.put("modified", f.lastModified());
+                        arr.put(o);
+                        if (++count >= 30) break;
+                    }
+                }
+            } catch (Throwable ignored) {}
+            JSObject ret = new JSObject();
+            ret.put("files", arr);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void openDeliverable(PluginCall call) {
+        final String name = call.getString("filename", "").trim();
+        final boolean share = Boolean.TRUE.equals(call.getBoolean("share", false));
+        if (name.isEmpty() || name.contains("/") || name.contains("\\") || name.contains("..")) {
+            call.reject("无效文件名");
+            return;
+        }
+        Context ctx = getContext().getApplicationContext();
+        java.io.File file = new java.io.File(new java.io.File(ctx.getCacheDir(), "agent-docs"), name);
+        if (!file.isFile()) {
+            call.reject("文件不存在");
+            return;
+        }
+        String mime = SimpleDocWriter.mimeFor(file.getName());
+        mainHandler.post(() -> {
+            boolean ok = SimpleDocWriter.showChooser(ctx, null, file, mime, share);
+            JSObject ret = new JSObject();
+            ret.put("ok", ok);
+            call.resolve(ret);
         });
     }
 

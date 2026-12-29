@@ -11,6 +11,7 @@ final class VoiceSegmenter {
     private final ByteArrayOutputStream pcm = new ByteArrayOutputStream(65536);
     private final ArrayDeque<byte[]> preRoll = new ArrayDeque<>();
     private final boolean bargeIn;
+    private final long endPauseMs;
     private AgentRules.VoiceGate gate;
     private boolean blocked, speaking, overrun, hasSignal, ready;
     private static final int FRAME_MS = 64;
@@ -21,7 +22,11 @@ final class VoiceSegmenter {
     private double floor = INITIAL_FLOOR, peak, max, sum, rms;
     private boolean lastBroadband;
 
-    VoiceSegmenter(boolean bargeIn) { this.bargeIn = bargeIn; }
+    VoiceSegmenter(boolean bargeIn) { this(bargeIn, false); }
+    VoiceSegmenter(boolean bargeIn, boolean activeCommand) {
+        this.bargeIn = bargeIn;
+        this.endPauseMs = activeCommand ? VoiceCapturePolicy.ACTIVE_END_PAUSE_MS : VoiceCapturePolicy.END_PAUSE_MS;
+    }
     boolean speaking() { return speaking; }
     double level() { return rms; }
     long duration() { return pcm.size() * 500L / SAMPLE_RATE; }
@@ -172,12 +177,12 @@ final class VoiceSegmenter {
             // postpone the endpoint without using it to qualify a new command.
             silenceMs = 0;
         } else silenceMs += ms;
-        return VoiceCapturePolicy.complete(duration(),silenceMs,false) ? Event.END : Event.NONE;
+        return VoiceCapturePolicy.complete(duration(),silenceMs,false,endPauseMs) ? Event.END : Event.NONE;
     }
 
     byte[] finish(boolean manualEnd, boolean media) {
         if (blocked || media || overrun || !speaking || pcm.size()<4096 || voiced==0
-                || !VoiceCapturePolicy.complete(duration(),silenceMs,manualEnd)
+                || !VoiceCapturePolicy.complete(duration(),silenceMs,manualEnd,endPauseMs)
                 || !gate.accepts(speechMs,floor,max,sum/voiced)) return null;
         return pcm.toByteArray();
     }

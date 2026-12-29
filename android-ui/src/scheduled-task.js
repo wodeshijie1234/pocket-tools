@@ -227,18 +227,25 @@ export function createScheduledTaskController({ showToast }) {
       </section>`;
       }
       return `
-      <section class="tool-card sched-row" data-id="${esc(t.id)}">
+      <section class="tool-card sched-row ${t.status==='paused'?'is-paused':''}" data-id="${esc(t.id)}">
         <header class="sched-row-head">
           <strong>${esc(fmtTime(t.triggerAt))}</strong>
           <span class="sched-tag ${t.type}">${t.type==='notify'?'提醒':'执行'}</span>
           ${t.repeat==='daily'?'<span class="sched-tag daily">每天</span>':''}
+          ${t.status==='paused'?'<span class="sched-tag paused">已暂停</span>':''}
           ${t.status==='done'?'<span class="sched-tag done">已执行</span>':''}
           ${t.status==='failed'?'<span class="sched-tag">执行失败</span>':t.lastFailed?'<span class="sched-tag">上次失败</span>':''}
           ${t.status==='executing'?'<span class="sched-tag">执行中</span>':''}
-          <button type="button" class="sched-edit" data-edit="${esc(t.id)}">编辑</button>
-          <button type="button" class="sched-del" data-del="${esc(t.id)}">删除</button>
         </header>
         <p class="sched-goal">${esc(t.goal)}</p>
+        <div class="sched-row-actions">
+          <button type="button" class="sched-run" data-run-now="${esc(t.id)}" ${t.status==='executing'?'disabled':''}>试跑</button>
+          ${t.status==='paused'
+            ? `<button type="button" class="sched-pause is-resume" data-resume="${esc(t.id)}">恢复</button>`
+            : (t.status==='pending' ? `<button type="button" class="sched-pause" data-pause="${esc(t.id)}">暂停</button>` : '')}
+          <button type="button" class="sched-edit" data-edit="${esc(t.id)}">编辑</button>
+          <button type="button" class="sched-del" data-del="${esc(t.id)}">删除</button>
+        </div>
       </section>`;
     }).join('');
 
@@ -298,7 +305,7 @@ export function createScheduledTaskController({ showToast }) {
         if (st?.needsUserGrant && !localStorage.getItem('pocket.sched_exact_prompted')) {
           localStorage.setItem('pocket.sched_exact_prompted', '1');
           const go = await confirmAction('需要「闹钟和提醒」权限', '到点准时执行需要精确闹钟权限', '未授权时任务可能延迟几分钟触发。现在去授权吗？', '去授权');
-          if (go) { await ScheduledTask.openExactAlarmSettings(); showToast('授权后回到本页保存任务即可'); }
+          if (go) { await ScheduledTask.openExactAlarmSettings(); showToast('授权后回到本页保存任务即可'); return; }
         }
       } catch { /* ignore */ }
       const goal = root.querySelector('#sched-goal')?.value.trim() || '';
@@ -319,6 +326,51 @@ export function createScheduledTaskController({ showToast }) {
         showToast(err?.message || '创建失败', true);
       }
     });
+    for (const btn of root.querySelectorAll('[data-run-now]')) {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          const res = await ScheduledTask.runNow({ id: btn.dataset.runNow });
+          if (!res?.ok) throw new Error(res?.error || '试跑失败');
+          signalChange();
+          await render(root);
+          showToast('已触发试跑，正在执行');
+        } catch (err) {
+          btn.disabled = false;
+          showToast(err?.message || '试跑失败', true);
+        }
+      };
+    }
+    for (const btn of root.querySelectorAll('[data-pause]')) {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          const res = await ScheduledTask.pause({ id: btn.dataset.pause });
+          if (!res?.ok) throw new Error('暂停失败');
+          signalChange();
+          await render(root);
+          showToast('已暂停该任务');
+        } catch (err) {
+          btn.disabled = false;
+          showToast(err?.message || '暂停失败', true);
+        }
+      };
+    }
+    for (const btn of root.querySelectorAll('[data-resume]')) {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          const res = await ScheduledTask.resume({ id: btn.dataset.resume });
+          if (!res?.ok) throw new Error('恢复失败');
+          signalChange();
+          await render(root);
+          showToast('已恢复该任务');
+        } catch (err) {
+          btn.disabled = false;
+          showToast(err?.message || '恢复失败', true);
+        }
+      };
+    }
     for (const btn of root.querySelectorAll('[data-del]')) {
       btn.onclick = async () => {
         btn.disabled = true;

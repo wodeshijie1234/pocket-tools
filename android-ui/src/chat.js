@@ -84,7 +84,7 @@ if (typeof window !== 'undefined' && !window.__pocketHtmlResizeBound) {
   });
 }
 
-export function createChatHub({state, station, save, render, getRoot, showToast, esc, uid}) {
+export function createChatHub({state, station, save, render, getRoot, showToast, esc, uid, openSubTab}) {
   const drafts = new Map();
   const pending = new Map();
   let selectionMenu;
@@ -126,6 +126,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         reply.streaming=false;
         reply.stopped=true;
         reply.totalMs=Math.round(performance.now()-run.started);
+        reply.doneAt=clockTime(Date.now());
         if(phone) {
           reply.procMs=reply.totalMs;
           reply.ok=false;
@@ -551,6 +552,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const dialog=root.querySelector('#chat-sheet');
     let selectMode=false;
     let schedOpen=false;
+    let filesOpen=false;
     let chatOpen=true;
     let voiceOpen=true;
     let chatExpanded=false;
@@ -575,6 +577,15 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             <span class="codex-sec-chev">${icon(ChevronRight)}</span>
           </button>
           <div class="codex-sec-panel" id="chat-sched-panel" hidden></div>
+        </section>
+        <section class="codex-sec" data-sec="files">
+          <button type="button" class="codex-sec-head" id="chat-files-entry" aria-expanded="false">
+            <span class="codex-sec-ico">${icon(FileText)}</span>
+            <span class="codex-sec-lbl">我的文件</span>
+            <span class="codex-sec-cnt" data-files-count></span>
+            <span class="codex-sec-chev">${icon(ChevronRight)}</span>
+          </button>
+          <div class="codex-sec-panel" id="chat-files-panel" hidden></div>
         </section>
         <section class="codex-sec" data-sec="chat">
           <div class="codex-sec-row">
@@ -792,6 +803,70 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         }
       };
     }
+    const filesEntry=dialog.querySelector('#chat-files-entry');
+    const filesPanel=dialog.querySelector('#chat-files-panel');
+    const fmtSize=bytes=>{
+      const n=Number(bytes||0);
+      if (n>=1048576) return (n/1048576).toFixed(1)+' MB';
+      if (n>=1024) return Math.round(n/1024)+' KB';
+      return n+' B';
+    };
+    const loadDeliverables=async()=>{
+      if (!filesPanel) return;
+      if (!hasPhoneAgent()) {
+        filesPanel.innerHTML='<p class="codex-empty">在手机 App 内可查看「下载/口袋妖怪」保存的全部产出文件</p>';
+        return;
+      }
+      filesPanel.innerHTML='<p class="codex-empty">正在读取文件…</p>';
+      try {
+        const res=await PhoneAgent.listDeliverables();
+        const items=Array.isArray(res?.files) ? res.files : [];
+        const cnt=dialog.querySelector('[data-files-count]');
+        if (cnt) cnt.textContent=items.length ? String(items.length) : '';
+        if (!items.length) {
+          filesPanel.innerHTML='<p class="codex-empty">还没有保存的文件，AI 产出文档或动画后点「保存」就会出现在这里</p>';
+          return;
+        }
+        filesPanel.innerHTML=`<div class="codex-files-list">${items.map(f=>`
+          <div class="codex-file-row">
+            <div class="codex-file-meta">
+              <strong>${esc(f.name)}</strong>
+              <small>${esc(fmtSize(f.bytes ?? f.size))} · ${esc(dateStamp(f.modified))}</small>
+            </div>
+            <div class="codex-file-acts">
+              <button type="button" data-open-deliv="${esc(f.name)}">打开</button>
+              <button type="button" data-share-deliv="${esc(f.name)}">分享</button>
+            </div>
+          </div>`).join('')}</div>`;
+        for (const b of filesPanel.querySelectorAll('[data-open-deliv]')) {
+          b.onclick=async()=>{
+            try {
+              const r=await PhoneAgent.openDeliverable({ filename: b.dataset.openDeliv, share: false });
+              if (!r?.ok) throw new Error(r?.error || '打开失败');
+            } catch (err) { showToast(err?.message || '打开失败', true); }
+          };
+        }
+        for (const b of filesPanel.querySelectorAll('[data-share-deliv]')) {
+          b.onclick=async()=>{
+            try {
+              const r=await PhoneAgent.openDeliverable({ filename: b.dataset.shareDeliv, share: true });
+              if (!r?.ok) throw new Error(r?.error || '分享失败');
+            } catch (err) { showToast(err?.message || '分享失败', true); }
+          };
+        }
+      } catch {
+        filesPanel.innerHTML='<p class="codex-empty">文件列表读取失败</p>';
+      }
+    };
+    if (filesEntry && filesPanel) {
+      filesEntry.onclick=()=>{
+        filesOpen=!filesOpen;
+        filesPanel.hidden=!filesOpen;
+        filesEntry.setAttribute('aria-expanded', String(filesOpen));
+        filesEntry.querySelector('.codex-sec-chev').innerHTML=icon(filesOpen?ChevronDown:ChevronRight);
+        if (filesOpen) loadDeliverables();
+      };
+    }
     dialog.onclick=e=>{ if (e.target===dialog) dialog.close(); };
     dialog.querySelector('[data-close]').onclick=()=>dialog.close();
     newBtn.onclick=()=>openThread(st);
@@ -864,10 +939,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     }
     const ms=m.procMs ?? m.totalMs;
     const elapsed=Number.isFinite(ms) && ms>=0 ? '耗时 '+(ms<100 ? ms+'ms' : (ms/1000).toFixed(2)+'s') : '';
-    if (m.procMs != null || m.doneAt) {
-      return [m.stopped?'已停止':m.ok===false?'失败':'已完成', elapsed, m.doneAt?'完成 '+m.doneAt:''].filter(Boolean).join(' · ');
+    const donePart=m.doneAt ? '完成 '+m.doneAt : '';
+    if (m.procMs != null) {
+      return [m.stopped?'已停止':m.ok===false?'失败':'已完成', elapsed, donePart].filter(Boolean).join(' · ');
     }
-    return [m.stopped?'已停止':'',elapsed,m.buffered?'整包响应':m.ttftMs?`${m.firstOutputKind==='reasoning'?'思考首字':'TTFT'} ${m.ttftMs}ms`:'',
+    return [m.stopped?'已停止':'',elapsed,donePart,m.buffered?'整包响应':m.ttftMs?`${m.firstOutputKind==='reasoning'?'思考首字':'TTFT'} ${m.ttftMs}ms`:'',
       m.tpsLabel,
       m.status?`HTTP ${m.status}`:'',m.model,m.effort ? '思考强度 '+effortChoices.find(([v])=>v===m.effort)?.[1] : ''].filter(Boolean).join(' · ');
   }
@@ -895,9 +971,13 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const linkCards = Array.isArray(m.toolCards) ? m.toolCards.filter(c => c?.kind === 'links' && Array.isArray(c.items) && c.items.length) : [];
     if (!lines.length && !linkCards.length) return '';
     const runningLog = Array.isArray(m.toolLogs) && m.toolLogs.find(l => l.state === 'running');
+    const procDurMs = m.procMs ?? m.totalMs;
+    const procDurText = !m.streaming && Number.isFinite(procDurMs) && procDurMs >= 0
+      ? ` · 耗时 ${procDurMs < 100 ? procDurMs + 'ms' : (procDurMs / 1000).toFixed(2) + 's'}`
+      : '';
     const summaryLabel = runningLog
       ? `过程 · 正在${(CHAT_TOOL_META[runningLog.name]?.label || runningLog.name)}…`
-      : '过程';
+      : `过程${procDurText}`;
     const linksHtml = linkCards.length ? `<div class="chat-process-links">${linkCards.map(card => `
       <div class="chat-process-link-group">
         <div class="chat-process-link-title">${esc(card.title || '🌐 相关来源')} (${card.items.length})</div>
@@ -1023,6 +1103,16 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const ready=configured && st.activeModel;
     const effort=selectedEffort(st);
     const ctxTurns=selectedContext(st);
+    const effortRow=effortChoices.find(([k])=>k===effort) || effortChoices[1];
+    const ctxRow=contextChoices.find(([k])=>k===ctxTurns) || contextChoices[2];
+    const effortShort=effortRow[3] || effortRow[1];
+    const ctxShort=ctxRow[3] || ctxRow[1];
+    const starters = [
+      ['📱', '查今日短信汇总', '自动打开短信并汇总今日消息', '看一下我今天有哪些短信，然后汇总给我'],
+      ['✨', '画可交互动画', '生成可实时预览和保存的 SVG/HTML', '用 HTML+SVG 画一个海边日落骑行的小动画，可直接预览'],
+      ['⏰', '设每日定时提醒', '到点自动提醒或拉起手机执行', '加一个每天上午9点的定时提醒，提醒我开始工作'],
+      ['🔥', '今日 AI 开源热榜', '速览 GitHub 今日最火 AI 项目', '帮我看看今天 GitHub AI 热榜前5个最火的项目并总结亮点']
+    ];
     return `
       <div class="chat-top">
         <div class="thread-head">
@@ -1038,11 +1128,19 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       <div class="chat-scroll-wrap">
       <div class="relay-chat-scroll" id="relay-chat-scroll">
         ${t.messages.length ? t.messages.map((m,i)=>bubble(m,i>(t.contextStart||0) && t.messages[i-1].role==='user')).join('') : `
-          <div class="chat-empty">
-            ${icon(MessageSquarePlus)}
-            <h3>${ready?'开始新对话':configured?'请选择对话模型':'先配置对话接口'}</h3>
-            <p>${ready?'输入问题，也可以添加图片或文件。':configured?'在接口配置中选择模型，或手动填写模型 ID。':'填写接口地址和 API Key，选择模型后即可发送。'}</p>
-            ${ready?'':`<button type="button" class="accent-sm" id="relay-goto-cfg">${configured?'去选择模型':'配置接口'}</button>`}
+          <div class="chat-empty chat-welcome">
+            ${ready ? `<div class="chat-welcome-avatar" aria-hidden="true"><img src="/app-icon.svg" alt="" /></div>` : ''}
+            <h3>${ready?'你好，我是口袋智能体':configured?'请选择对话模型':'先配置对话接口'}</h3>
+            <p>${ready?'可以陪你聊天、写代码画动画，也能直接帮你在手机上干活。':configured?'在接口配置中选择模型，或手动填写模型 ID。':'填写接口地址和 API Key，选择模型后即可发送。'}</p>
+            ${ready ? `
+              <div class="chat-starter-grid">
+                ${starters.map(([ic, ttl, desc, prompt]) => `
+                  <button type="button" class="chat-starter-card" data-starter-prompt="${esc(prompt)}">
+                    <span class="chat-starter-ico">${ic}</span>
+                    <strong>${esc(ttl)}</strong>
+                    <small>${esc(desc)}</small>
+                  </button>`).join('')}
+              </div>` : `<button type="button" class="accent-sm" id="relay-goto-cfg">${configured?'去选择模型':'配置接口'}</button>`}
           </div>`}
       </div>
       <button type="button" id="chat-scroll-bottom" class="chat-scroll-bottom" aria-label="回到底部" title="回到底部" hidden>${icon(ChevronDown)}</button>
@@ -1085,18 +1183,32 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             ${models.map(m=>`<option value="${esc(m)}" ${m===st.activeModel?'selected':''}>${esc(m)}</option>`).join('')}
           </select>
           <button type="button" id="chat-model-btn" class="choice-trigger chat-model-trigger" data-picker="relay-quick-model" aria-haspopup="dialog" aria-controls="chat-model-dialog" aria-label="选择对话模型，${esc(st.activeModel || '未选择模型')}" title="${esc(st.activeModel || '选择对话模型')}"><span>${esc(st.activeModel || '选择模型')}</span>${icon(ChevronDown)}</button>
-          <select id="chat-effort" aria-label="思考强度" ${st.activeModel?'':'disabled'}
-            data-help="仅对当前站点的这个模型生效。支持的档位由接口决定，强度越高可能越慢、费用越高。">
+          <select id="chat-effort" aria-label="思考强度" hidden ${st.activeModel?'':'disabled'}>
             ${effortChoices.map(([value,label,hint,short])=>`<option value="${value}" data-hint="${hint}" ${short?`data-short="${short}"`:''} ${value===effort?'selected':''}>${label}</option>`).join('')}
           </select>
-          <select id="chat-context" aria-label="上下文" ${st.activeModel?'':'disabled'}
-            data-help="按当前模型支持的上下文窗口（如 128K / 256K / 1M）自动裁剪历史消息，防止超限报错。">
+          <select id="chat-context" aria-label="上下文" hidden ${st.activeModel?'':'disabled'}>
             ${contextChoices.map(([value,label,hint,short])=>`<option value="${value}" data-hint="${hint}" ${short?`data-short="${short}"`:''} ${value===ctxTurns?'selected':''}>${label}</option>`).join('')}
           </select>
+          <button type="button" id="chat-params-btn" class="chat-params-pill" ${st.activeModel?'':'disabled'} aria-haspopup="dialog" aria-controls="chat-params-dialog" title="思考强度与上下文窗口"><span>${esc(effortShort)} · ${esc(ctxShort)}</span>${icon(ChevronDown)}</button>
           <button type="submit" id="relay-send-btn" class="send-btn" aria-label="发送消息" title="发送" disabled>${icon(ArrowUp)}</button>
           <button type="button" id="relay-stop-btn" class="stop-btn" aria-label="停止生成" title="停止生成" hidden>${icon(Square)}</button>
         </div>
       </form>
+      <dialog id="chat-params-dialog" class="tool-dialog chat-params-dialog" aria-label="思考强度与上下文">
+        <header><h2>推理与上下文</h2><button type="button" data-close-params aria-label="关闭">${icon(X)}</button></header>
+        <div class="chat-params-sec">
+          <div class="chat-params-lbl">思考强度</div>
+          <div class="chat-params-chips" data-param-group="effort">
+            ${effortChoices.map(([value,label,hint,short])=>`<button type="button" data-param-effort="${esc(value)}" aria-pressed="${value===effort}" title="${esc(hint)}">${esc(short || label)}</button>`).join('')}
+          </div>
+        </div>
+        <div class="chat-params-sec">
+          <div class="chat-params-lbl">模型上下文窗口（Token 预算）</div>
+          <div class="chat-params-chips" data-param-group="context">
+            ${contextChoices.map(([value,label,hint,short])=>`<button type="button" data-param-ctx="${esc(value)}" aria-pressed="${value===ctxTurns}" title="${esc(hint)}">${esc(short || label)}</button>`).join('')}
+          </div>
+        </div>
+      </dialog>
       <dialog id="chat-model-dialog" class="tool-dialog choice-dialog chat-model-dialog" aria-label="选择对话模型">
         <header><h2>选择模型</h2><button type="button" data-close-model aria-label="关闭模型选择">${icon(X)}</button></header>
         <div class="chat-model-service"><span>当前服务</span><select id="relay-quick-station" aria-label="切换对话服务">${state.stations.map(s=>`<option value="${esc(s.id)}" ${s===st?'selected':''}>${esc(s.name)}</option>`).join('')}</select></div>
@@ -1527,6 +1639,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         if (t.messages.includes(reply)) {
           reply.streaming=false;
           reply.totalMs ??= Math.round(performance.now() - startedAt);
+          reply.doneAt ||= clockTime(Date.now());
           save();
           if (visible(st,t)) updateReply(getRoot(),reply);
         }
@@ -1591,12 +1704,21 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const input=$('#relay-chat-input');
     const list=$('#relay-chat-scroll');
     const form=$('#relay-chat-form');
+    const syncParamsPill = () => {
+      const btn = $('#chat-params-btn');
+      if (!btn) return;
+      const ef = effortChoices.find(([k]) => k === selectedEffort(st)) || effortChoices[1];
+      const cx = contextChoices.find(([k]) => k === selectedContext(st)) || contextChoices[2];
+      const sp = btn.querySelector('span');
+      if (sp) sp.textContent = `${ef[3] || ef[1]} · ${cx[3] || cx[1]}`;
+    };
     $('#chat-effort').onchange=event=>{
       const value=event.target.value;
       if (!st.activeModel) return;
       st.efforts={...st.efforts,[st.activeModel]:value};
       if (value==='low') delete st.efforts[st.activeModel];
       save();
+      syncParamsPill();
     };
     $('#chat-context').onchange=event=>{
       const value=event.target.value;
@@ -1604,7 +1726,31 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       st.contextWindows={...st.contextWindows,[st.activeModel]:value};
       if (value==='131072') delete st.contextWindows[st.activeModel];
       save();
+      syncParamsPill();
     };
+    const paramsDlg = $('#chat-params-dialog');
+    const paramsBtn = $('#chat-params-btn');
+    if (paramsBtn && paramsDlg) {
+      paramsBtn.onclick = () => paramsDlg.showModal();
+      paramsDlg.onclick = e => { if (e.target === paramsDlg) paramsDlg.close(); };
+      paramsDlg.querySelector('[data-close-params]').onclick = () => paramsDlg.close();
+      for (const b of paramsDlg.querySelectorAll('[data-param-effort]')) {
+        b.onclick = () => {
+          const v = b.dataset.paramEffort;
+          $('#chat-effort').value = v;
+          $('#chat-effort').onchange({ target: { value: v } });
+          for (const x of paramsDlg.querySelectorAll('[data-param-effort]')) x.setAttribute('aria-pressed', String(x === b));
+        };
+      }
+      for (const b of paramsDlg.querySelectorAll('[data-param-ctx]')) {
+        b.onclick = () => {
+          const v = b.dataset.paramCtx;
+          $('#chat-context').value = v;
+          $('#chat-context').onchange({ target: { value: v } });
+          for (const x of paramsDlg.querySelectorAll('[data-param-ctx]')) x.setAttribute('aria-pressed', String(x === b));
+        };
+      }
+    }
     const modelDialog=$('#chat-model-dialog');
     const modelButton=$('#chat-model-btn');
     const modelSelect=$('#relay-quick-model');
@@ -1635,7 +1781,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       modelSelect.value=button.dataset.choice;
       modelSelect.dispatchEvent(new Event('change',{bubbles:true}));
     };
-    $('#chat-config-btn').onclick=()=>root.querySelector('[data-rsub="config"]').click();
+    $('#chat-config-btn').onclick=()=>openSubTab ? openSubTab('config') : root.querySelector('[data-rsub="config"]')?.click();
     $('#chat-list-btn').onclick=()=>showThreads(root,st);
     $('#chat-new-btn').onclick=()=>openThread(st);
     $('#relay-clear-chat').onclick=async()=>{
@@ -1643,7 +1789,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       if (!removeThread(st,t,true)) return;
       render();
     };
-    if ($('#relay-goto-cfg')) $('#relay-goto-cfg').onclick=()=>root.querySelector('[data-rsub="config"]').click();
+    if ($('#relay-goto-cfg')) $('#relay-goto-cfg').onclick=()=>openSubTab ? openSubTab('config') : root.querySelector('[data-rsub="config"]')?.click();
     const toolsBtn = $('#chat-tools-btn');
     if (toolsBtn) {
       toolsBtn.onclick = () => {
@@ -1657,6 +1803,17 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       };
     }
     list.onclick=async e=>{
+      const starterBtn=e.target.closest('[data-starter-prompt]');
+      if (starterBtn) {
+        const promptTxt=starterBtn.dataset.starterPrompt || '';
+        if (promptTxt) {
+          d.text=promptTxt;
+          input.value=promptTxt;
+          input.oninput();
+          form.requestSubmit();
+        }
+        return;
+      }
       const schedChip=e.target.closest('[data-open-sched]');
       if (schedChip) { openSchedPanel(); return; }
       const toolImg=e.target.closest('.chat-tool-img');
@@ -1696,8 +1853,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         }
         return;
       }
-      const htmlSaveBtn=e.target.closest('[data-html-save]');
+      const htmlSaveBtn=e.target.closest('[data-html-save],[data-html-share]');
       if (htmlSaveBtn) {
+        const isShare=Boolean(htmlSaveBtn.dataset.htmlShare);
         const card=htmlSaveBtn.closest('.md-html-card');
         const code=card?.querySelector('.md-html-code code')?.textContent || '';
         const lang=(card?.dataset?.lang || 'html').toLowerCase();
@@ -1706,11 +1864,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         if (!code.trim()) { showToast('内容为空', true); return; }
         if (hasPhoneAgent()) {
           try {
-            const res = await PhoneAgent.saveDeliverable({ filename: fname, content: code, docType: ext });
+            const res = await PhoneAgent.saveDeliverable({ filename: fname, content: code, docType: ext, shareAfter: isShare });
             if (!res?.ok || res.savedToDownloads !== true) throw new Error('未写入下载目录');
-            showToast(`已保存到 ${res?.path || '下载/口袋妖怪/' + fname}`);
+            showToast(isShare ? `已准备分享 ${res?.filename || fname}` : `已保存到 ${res?.path || '下载/口袋妖怪/' + fname}`);
           } catch (err) {
-            showToast(`保存失败：${err?.message || '未知错误'}`, true);
+            showToast(`${isShare?'分享':'保存'}失败：${err?.message || '未知错误'}`, true);
           }
         } else {
           try {

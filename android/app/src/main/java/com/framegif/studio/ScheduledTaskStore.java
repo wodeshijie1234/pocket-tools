@@ -176,7 +176,7 @@ public final class ScheduledTaskStore {
         boolean changed = false;
         for (JSONObject t : all) {
             if (id.equals(t.optString("id")) && "pending".equals(t.optString("status"))
-                    && t.optLong("triggerAt", Long.MAX_VALUE) <= System.currentTimeMillis()) {
+                    && t.optLong("triggerAt", Long.MAX_VALUE) <= System.currentTimeMillis() + 5000L) {
                 try { t.put("owner", PROCESS_ID); t.put("status", "executing"); } catch (Throwable ignored) {}
                 changed = true;
             }
@@ -240,6 +240,41 @@ public final class ScheduledTaskStore {
         if (task == null || "executing".equals(task.optString("status"))) return false;
         remove(ctx, id);
         return get(ctx, id) == null;
+    }
+
+    /** 暂停或恢复定时任务：暂停时取消 AlarmManager 并保留配置；恢复时顺延过期时间并重新注册闹钟。 */
+    public static synchronized boolean setPaused(Context ctx, String id, boolean paused) {
+        List<JSONObject> all = loadAll(ctx);
+        JSONObject target = null;
+        for (JSONObject t : all) {
+            if (id.equals(t.optString("id"))) { target = t; break; }
+        }
+        if (target == null) return false;
+        String status = target.optString("status");
+        if (paused) {
+            if (!"pending".equals(status)) return false;
+            disarm(ctx, target);
+            try { target.put("status", "paused"); } catch (Throwable ignored) {}
+            saveAll(ctx, all);
+            return true;
+        } else {
+            if (!"paused".equals(status)) return false;
+            long now = System.currentTimeMillis();
+            long trig = target.optLong("triggerAt", 0L);
+            try {
+                if (trig <= now + 5000L) {
+                    if ("daily".equals(target.optString("repeat"))) {
+                        target.put("triggerAt", nextDailyFutureMillis(trig));
+                    } else {
+                        target.put("triggerAt", now + 60_000L);
+                    }
+                }
+                target.put("status", "pending");
+            } catch (Throwable ignored) {}
+            saveAll(ctx, all);
+            arm(ctx, target);
+            return true;
+        }
     }
 
     public static synchronized void remove(Context ctx, String id) {

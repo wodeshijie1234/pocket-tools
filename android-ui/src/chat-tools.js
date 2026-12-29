@@ -894,7 +894,7 @@ function runManageCountdown(args) {
       };
     }
     const repeat = ['none', 'yearly', 'monthly'].includes(args?.repeat) ? args.repeat : 'none';
-    const item = { id: 'day_' + Date.now().toString(36), title, date, repeat, category: '日程' };
+    const item = { id: 'day_' + Date.now().toString(36), title, date, repeat, tone: 'champagne', pinned: false, category: '日程' };
     list.unshift(item);
     try {
       localStorage.setItem(DAYS_KEY, JSON.stringify(list));

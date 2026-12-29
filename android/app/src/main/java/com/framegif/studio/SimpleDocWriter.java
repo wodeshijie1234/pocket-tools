@@ -166,7 +166,7 @@ public final class SimpleDocWriter {
     /** A chooser request is not a delivery receipt. Share the published URI, never a second copy. */
     static boolean showChooser(Context ctx, Uri published, File file, String mimeType, boolean share) {
         try {
-            Uri uri = "content".equals(published.getScheme()) ? published
+            Uri uri = (published != null && "content".equals(published.getScheme())) ? published
                     : FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", file);
             Intent action = new Intent(share ? Intent.ACTION_SEND : Intent.ACTION_VIEW);
             if (share) {

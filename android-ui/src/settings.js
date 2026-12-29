@@ -335,14 +335,14 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
       }
       const [pa, alarm] = await Promise.all([
         PhoneAgent.getStatus?.().catch?.(() => ({})) || {},
-        ScheduledTask.exactAlarmStatus?.().catch?.(() => ({ canSchedule: true })) || { canSchedule: true }
+        ScheduledTask.exactAlarmStatus?.().catch?.(() => ({ exactAllowed: true, needsUserGrant: false })) || { exactAllowed: true, needsUserGrant: false }
       ]);
       if (!active()) return;
       const pos = root.scrollTop;
       pane.innerHTML = authPage({
         _loaded: true,
         ...pa,
-        exactAlarmGranted: alarm?.canSchedule !== false
+        exactAlarmGranted: alarm?.exactAllowed !== false && !alarm?.needsUserGrant
       }, curPrefs);
       root.scrollTop = pos;
     };

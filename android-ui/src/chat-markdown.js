@@ -236,6 +236,7 @@ function renderHtmlCard(code, isSvg) {
         + `<button type="button" class="md-html-tab" data-html-tab="code">代码</button>`
         + `<button type="button" class="md-html-act" data-html-fullscreen="1">全屏</button>`
         + `<button type="button" class="md-html-act" data-html-save="1">保存</button>`
+        + `<button type="button" class="md-html-act" data-html-share="1">分享</button>`
         + `<button type="button" class="md-code-copy" data-copy-code="1">复制</button>`
       + `</div>`
     + `</div>`

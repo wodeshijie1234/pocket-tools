@@ -12,7 +12,7 @@ final class TaskTime {
             "(?:(?:(\\d{4})[-/年])?(\\d{1,2})[-/月](\\d{1,2})(?:[日号]|(?=[ T]))\\s*T?\\s*|(大后天|后天|明天|今天|每日|每天)\\s*)?"
             + "(凌晨|早上|上午|下午|傍晚|晚上|今晚|明早|明晚|中午)?\\s*(?<!\\d)(\\d{1,2})\\s*(?:[:：](\\d{2})(?::(\\d{2}))?|[点时]钟?\\s*(半|一刻|三刻|\\d{1,2})?分?)");
     private static final Pattern DELAY = Pattern.compile(
-            "(?:(\\d+(?:\\.\\d+)?|半)\\s*个?小时(半)?)?\\s*(?:(\\d+)\\s*分钟)?\\s*(?:后|以后)");
+            "(?:(\\d+(?:\\.\\d+)?|半)\\s*个?小时(半)?)?\\s*(?:(\\d+)\\s*分钟)?\\s*(?:(\\d+)\\s*秒钟?)?\\s*(?:后|以后)");
     private static final Pattern ISO = Pattern.compile("\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d.*(?:Z|[+-]\\d\\d:?\\d\\d)$");
 
     private static String normal(String raw) {
@@ -49,10 +49,12 @@ final class TaskTime {
         if (!c.find()) {
             Matcher d = DELAY.matcher(str);
             while (d.find()) {
-                if (d.group(1) == null && d.group(3) == null) continue;
+                if (d.group(1) == null && d.group(3) == null && d.group(4) == null) continue;
                 double h = d.group(1) == null ? 0 : "半".equals(d.group(1)) ? 0.5 : Double.parseDouble(d.group(1));
-                return later(60 * h + (d.group(2) == null ? 0 : 30)
-                        + (d.group(3) == null ? 0 : Integer.parseInt(d.group(3))), now);
+                double mins = 60 * h + (d.group(2) == null ? 0 : 30)
+                        + (d.group(3) == null ? 0 : Integer.parseInt(d.group(3)))
+                        + (d.group(4) == null ? 0 : Integer.parseInt(d.group(4)) / 60.0);
+                return later(mins, now);
             }
             return 0;
         }

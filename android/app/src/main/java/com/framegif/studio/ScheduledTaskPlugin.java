@@ -86,6 +86,75 @@ public class ScheduledTaskPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void pause(PluginCall call) {
+        String id = call.getString("id", "");
+        boolean ok = ScheduledTaskStore.setPaused(getContext(), id, true);
+        JSObject ret = new JSObject();
+        ret.put("ok", ok);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void resume(PluginCall call) {
+        String id = call.getString("id", "");
+        boolean ok = ScheduledTaskStore.setPaused(getContext(), id, false);
+        JSObject ret = new JSObject();
+        ret.put("ok", ok);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void runNow(PluginCall call) {
+        final String id = call.getString("id", "");
+        final Context app = getContext().getApplicationContext();
+        final JSONObject task = ScheduledTaskStore.get(app, id);
+        if (task == null || "cancelled".equals(task.optString("status"))) {
+            JSObject err = new JSObject();
+            err.put("ok", false);
+            err.put("error", "任务不存在");
+            call.resolve(err);
+            return;
+        }
+        final boolean isNotify = "notify".equals(task.optString("type"));
+        if (!isNotify) {
+            if (ScheduledTaskExecutor.isRunning() || PhoneAgentPlugin.isInteractiveTaskRunning()) {
+                JSObject err = new JSObject();
+                err.put("ok", false);
+                err.put("error", "手机助手正在执行其他任务，请稍后再试跑");
+                call.resolve(err);
+                return;
+            }
+            if (PhoneAgentAccessibilityService.getInstance() == null) {
+                JSObject err = new JSObject();
+                err.put("ok", false);
+                err.put("error", "无障碍服务未开启，请先在「设置 → 系统与授权管理」开启");
+                call.resolve(err);
+                return;
+            }
+            try {
+                Intent svcIntent = new Intent(app, VoiceAgentForegroundService.class)
+                        .setAction(VoiceAgentForegroundService.ACTION_RUN_SCHEDULED)
+                        .putExtra(VoiceAgentForegroundService.EXTRA_SCHEDULED_GOAL, task.optString("goal", ""));
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) app.startForegroundService(svcIntent);
+                else app.startService(svcIntent);
+            } catch (Throwable t) {
+                new Thread(() -> {
+                    try { ScheduledTaskExecutor.run(app, task.optString("goal", "")); }
+                    catch (Throwable ignored) {}
+                }, "sched-test-run").start();
+            }
+        } else {
+            new Thread(() -> {
+                try { ScheduledTaskStore.postNotify(app, task); }
+                catch (Throwable ignored) {}
+            }, "sched-test-notify").start();
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void exactAlarmStatus(PluginCall call) {
         boolean allowed = true;
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {

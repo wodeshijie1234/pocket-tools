@@ -76,6 +76,17 @@ final class FileDelivery {
         return false;
     }
 
+    /** 复合指令判定：前面要先立刻执行手机操作（如打开淘票票/记备忘录），后面才顺带「再设置闹钟/定时提醒」。 */
+    static boolean hasImmediatePrefix(String raw) {
+        if (raw == null || !scheduled(raw)) return false;
+        String s = raw.trim().replaceAll("\\s+", "");
+        // 如果整句话一开头就是时间（如「5分钟后打开计算器」「每天9点提醒我」），那是纯定时任务，不能现在执行。
+        Matcher headWhen = WHEN.matcher(s);
+        if (headWhen.find() && headWhen.start() <= 6) return false;
+        if (s.matches("^(?:请|帮我|请帮我|麻烦|给我)?(?:设置|设|加|添加|创建|新建|定)(?:一个|个|下)?(?:定时|闹钟|提醒).*")) return false;
+        return s.matches(".*(?:再|然后|接着|顺便|并|之后|完了|完成后)(?:设置|设|定|加|添加|创建|新建|帮我设).{0,16}(?:闹钟|提醒|定时).*");
+    }
+
     /** Compare the future operation with the original request. Never use a proposed recipient alone. */
     static boolean validSchedule(String request, String goal, boolean notify) {
         if (!scheduled(request) || goal == null || goal.trim().isEmpty()) return false;

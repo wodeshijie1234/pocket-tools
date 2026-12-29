@@ -1,5 +1,5 @@
 import { buildRelayEndpoint, normalizeRelayBase, probeHttp, listRelayModels, streamRelayChat } from './net-bridge.js';
-import {createElement, Pencil, Plus, ChevronDown, Globe, Ellipsis, Bell, RefreshCw} from 'lucide';
+import {createElement, Pencil, Plus, Gauge, ChevronDown, Globe, Ellipsis, Bell, RefreshCw} from 'lucide';
 import {bindMonitorModel} from './monitor-model.js';
 import {createChatHub} from './chat.js';
 import {createMonitorAlerts} from './monitor-alerts.js';
@@ -345,7 +345,8 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
 
   const chat = createChatHub({
     state:relayState, station:currentStation, save:saveRelay, render:renderRelayIfMounted,
-    getRoot:()=>relayRoot, showToast, esc, uid
+    getRoot:()=>relayRoot, showToast, esc, uid,
+    openSubTab:sub=>{ closeEditor(); relayState.subTab=sub; saveRelay(); renderRelayIfMounted(); }
   });
 
   // The two groups share a clock, never an interval, due time or running flag.
@@ -774,6 +775,7 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
 
   function stationList() {
     const pencil=createElement(Pencil,{'aria-hidden':'true'}).outerHTML;
+    const gauge=createElement(Gauge,{'aria-hidden':'true'}).outerHTML;
     const plus=createElement(Plus,{'aria-hidden':'true'}).outerHTML;
     return `<div class="station-list-header">
       <h3>站点列表 <small>${relayState.stations.length}</small></h3>
@@ -788,7 +790,10 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
             <span class="station-name"><strong>${esc(s.name)}</strong>${active?'<small>当前</small>':''}</span>
             <span class="station-meta"><i class="dot ${ready?'ok':'warn'}"></i>${ready?'已配置':'待配置'}<span>·</span><span>${esc(s.activeModel || '未选择模型')}</span></span>
           </button>
-          <button type="button" class="mini-pill" data-edit-station="${esc(s.id)}">${pencil}编辑</button>
+          <div class="station-actions">
+            <button type="button" class="mini-pill station-probe-btn" data-probe-station="${esc(s.id)}" title="模型测速">${gauge}测速</button>
+            <button type="button" class="mini-pill" data-edit-station="${esc(s.id)}">${pencil}编辑</button>
+          </div>
         </article>`;
       }).join('')}
     </div>`;
@@ -819,6 +824,11 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     if (chat.back()) return true;
     if (!relayRoot) return false;
     if (!stationEditor) {
+      if (relayState.subTab==='probe') {
+        relayState.subTab='config';
+        renderRelay(relayRoot);
+        return true;
+      }
       if (relayState.subTab!=='chat') {
         relayState.subTab='chat';
         renderRelay(relayRoot);
@@ -883,11 +893,6 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
 
     container.innerHTML = `
         <div class="tool-pane relay-pane" data-relay-view="${sub}">
-        <div class="seg-tabs" role="tablist">
-          <button type="button" class="${sub === 'probe' ? 'active' : ''}" data-rsub="probe">模型测速</button>
-          <button type="button" class="${sub === 'chat' ? 'active' : ''}" data-rsub="chat">流式对话</button>
-          <button type="button" class="${sub === 'config' ? 'active' : ''}" data-rsub="config">接口配置${configured ? '' : ' · 待填'}</button>
-        </div>
 
         ${sub === 'chat' ? chat.html(st,allModels,configured) : ''}
 
@@ -1138,6 +1143,17 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
         saveRelay();
         renderRelay(container);
         showToast('已切换到「'+currentStation().name+'」');
+      };
+    }
+    for (const btn of container.querySelectorAll('[data-probe-station]')) {
+      btn.onclick=()=>{
+        const target=relayState.stations.find(s=>s.id===btn.dataset.probeStation);
+        if (!target) return;
+        relayState.activeStationId=target.id;
+        relayState.subTab='probe';
+        container.scrollTop=0;
+        saveRelay();
+        renderRelay(container);
       };
     }
     for (const btn of container.querySelectorAll('[data-edit-station]')) {

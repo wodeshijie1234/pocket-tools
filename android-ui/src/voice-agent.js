@@ -1413,7 +1413,6 @@ function withHardTimeout(promise, ms, errMsg) {
             <div class="sd-perm-subactions">
               ${!a11yFrozenBySystem && needsRestrictedStep ? `<button type="button" class="sd-btn-no" id="sd-open-app-details">开关置灰？去解除受限</button>` : ''}
               <button type="button" class="sd-btn-no" id="sd-open-battery">${a11yFrozenBySystem ? '防后台关闭（强烈推荐）' : '防后台关闭'}</button>
-              <button type="button" class="sd-btn-no" id="sd-skip-perm">免无障碍直接用 →</button>
             </div>
           </div>
         ` : ''}
@@ -1488,6 +1487,10 @@ function withHardTimeout(promise, ms, errMsg) {
       }
     });
     overlay.querySelector('#sd-wave')?.addEventListener('click', () => {
+      if (!status.accessibilityEnabled) {
+        showToast?.('请先点击上方按钮开启无障碍权限', true);
+        return;
+      }
       if (showKeyboard && !running) {
         showKeyboard = false;
         beginListening(true);
@@ -1521,6 +1524,10 @@ function withHardTimeout(promise, ms, errMsg) {
     });
     overlay.querySelector('#sd-kbd-btn')?.addEventListener('click', () => {
       if (running) return;
+      if (!status.accessibilityEnabled) {
+        showToast?.('请先点击上方按钮开启无障碍权限', true);
+        return;
+      }
       showKeyboard = !showKeyboard;
       if (showKeyboard) {
         captureId++;
@@ -1638,13 +1645,6 @@ function withHardTimeout(promise, ms, errMsg) {
     overlay.id = 'skydive-overlay';
     document.body.appendChild(overlay);
     if (!status.accessibilityEnabled) {
-      if (getNoA11yPref()) {
-        skipPermGuide = true;
-        liveCaption = '正在准备麦克风…';
-        renderOverlay();
-        await beginListening(true);
-        return;
-      }
       liveCaption = status.accessibilityGrantedInSettings
         ? '无障碍被系统省电冻结，请点上方按钮恢复'
         : '请先点上方按钮开启无障碍权限';

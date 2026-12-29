@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.9.6';
+export const APP_VERSION = '5.9.7';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.9.7',
+    date: '2026-12-29',
+    title: '语音操控全链路体验根治 + 定时任务试跑/暂停与复合指令修复 + 对话界面全面升级',
+    items: ['全面优化语音收音停顿与防干扰分级、恢复对话控机顶部悬浮胶囊并新增完结/报错清晰提示；修复复合定时任务与闹钟提醒创建、我的文件打开分享及多项授权/备份隐患；新增智能体欢迎快捷页、精简参数胶囊、任务耗时与完成时间、定时任务试跑/暂停、侧边栏「我的文件」及站点卡片一键测速。']
+  },
   {
     version: '5.9.6',
     date: '2026-12-29',

@@ -153,7 +153,18 @@ public class VoiceAgentForegroundService extends Service {
             boolean hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                     == PackageManager.PERMISSION_GRANTED;
             if (runScheduled) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                boolean keepMic = PhoneAgentPlugin.waitingForWake() && hasMic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
+                if (keepMic) {
+                    try {
+                        startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                    } catch (SecurityException se) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                        } else {
+                            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                        }
+                    }
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
@@ -172,7 +183,9 @@ public class VoiceAgentForegroundService extends Service {
                         }
                     } catch (Throwable ignored) {
                     } finally {
-                        if (!PhoneAgentAccessibilityService.isAgentBusy()) {
+                        if (PhoneAgentPlugin.waitingForWake()) {
+                            updateStatus(VoiceAgentForegroundService.this, "唤醒待命中 · 喊唤醒词继续");
+                        } else if (!PhoneAgentAccessibilityService.isAgentBusy()) {
                             stopSelf();
                         }
                     }
