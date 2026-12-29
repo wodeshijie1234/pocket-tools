@@ -30,6 +30,17 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class NetProbePlugin extends Plugin {
 
     private static final int MAX_BODY_BYTES = 524288;
+    // 进行中的流式对话请求数。
+    private static final java.util.concurrent.atomic.AtomicInteger liveStreams = new java.util.concurrent.atomic.AtomicInteger();
+    public static boolean hasActiveStream() { return liveStreams.get() > 0; }
+    // 前台运行时不需要保活；只有 App 切到后台且还有流在跑时，才由 MainActivity 挂前台服务（见 MainActivity.onPause/onStop）。
+    // 最后一个流结束时（不论前台后台）立即释放前台服务。
+    private void releaseStreamKeepAlive() {
+        try {
+            android.content.Context ctx = getContext();
+            if (ctx != null) ChatStreamKeepAliveService.release(ctx);
+        } catch (Throwable ignored) {}
+    }
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private final ConcurrentHashMap<String, HttpURLConnection> activeStreams = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Boolean> abortedIds = new ConcurrentHashMap<>();
@@ -500,6 +511,7 @@ public class NetProbePlugin extends Plugin {
             long t0 = deadline.started;
             HttpURLConnection conn = null;
             int status = 0;
+            liveStreams.incrementAndGet();
             try {
                 URL url = new URL(urlStr);
                 conn = (HttpURLConnection) url.openConnection();
@@ -587,6 +599,8 @@ public class NetProbePlugin extends Plugin {
                     .put("aborted", wasAborted)
                     .put("error", wasAborted ? "" : msg));
             } finally {
+                liveStreams.decrementAndGet();
+                if (liveStreams.get() <= 0) releaseStreamKeepAlive();
                 deadline.close();
                 activeStreams.remove(requestId);
                 abortedIds.remove(requestId);

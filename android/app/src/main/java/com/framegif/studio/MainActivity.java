@@ -182,8 +182,13 @@ public class MainActivity extends BridgeActivity {
         super.onPause();
         schedUiHandler.removeCallbacksAndMessages(null);
         schedUiPoll = null;
-        // Keep WebView JS engine running smoothly in background while Voice Agent is actively controlling another app!
-        if (PhoneAgentAccessibilityService.isAgentBusy() && bridge != null && bridge.getWebView() != null) {
+        // Keep WebView JS engine running smoothly in background while Voice Agent is actively controlling another app,
+        // and while a streaming chat reply is still being received (切后台不打断流式输出)!
+        // 此时挂一个前台服务保活：否则 App 会很快被系统当成缓存进程冻结，正在读取的 SSE 连接会被掐断。
+        if (NetProbePlugin.hasActiveStream() && !PhoneAgentAccessibilityService.isAgentBusy()) {
+            ChatStreamKeepAliveService.acquire(this);
+        }
+        if ((PhoneAgentAccessibilityService.isAgentBusy() || NetProbePlugin.hasActiveStream()) && bridge != null && bridge.getWebView() != null) {
             try {
                 bridge.getWebView().onResume();
                 bridge.getWebView().resumeTimers();
@@ -197,7 +202,10 @@ public class MainActivity extends BridgeActivity {
         if (bridge != null) bridge.getWebView().evaluateJavascript(
             "window.dispatchEvent(new Event('frame-background'))", null);
         super.onStop();
-        if (PhoneAgentAccessibilityService.isAgentBusy() && bridge != null && bridge.getWebView() != null) {
+        if (NetProbePlugin.hasActiveStream() && !PhoneAgentAccessibilityService.isAgentBusy()) {
+            ChatStreamKeepAliveService.acquire(this);
+        }
+        if ((PhoneAgentAccessibilityService.isAgentBusy() || NetProbePlugin.hasActiveStream()) && bridge != null && bridge.getWebView() != null) {
             try {
                 bridge.getWebView().onResume();
                 bridge.getWebView().resumeTimers();

@@ -25,6 +25,8 @@
 
         </activity>
 
+        <service android:name=".ChatStreamKeepAliveService" android:exported="false"
+            android:stopWithTask="false" android:foregroundServiceType="dataSync" />
         <service android:name=".GifService" android:exported="false"
             android:stopWithTask="false" android:foregroundServiceType="dataSync|mediaProcessing" />
         <service android:name=".VoiceAgentForegroundService" android:exported="false"

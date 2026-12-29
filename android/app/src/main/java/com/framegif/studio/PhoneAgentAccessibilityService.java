@@ -99,6 +99,18 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     private float pillScale = 1.00f;
     private volatile Rect overlayScreenRect = new Rect();
     private volatile String currentOverlayMode = "running";
+
+    /** 当前胶囊显示的标题文本（「收起」成彩球后再点开时用于原样恢复）。 */
+    public String currentOverlayText() {
+        try {
+            return overlayLabel == null ? null : String.valueOf(overlayLabel.getText());
+        } catch (Throwable ignored) { return null; }
+    }
+
+    /** 当前胶囊的模式（running/done/ask/listening/…），用于收起后恢复。 */
+    public String currentOverlayModeName() {
+        return currentOverlayMode;
+    }
     private volatile long lastDotPulseMs = 0L;
     private volatile long lastUiEventMs = 0L;
     private volatile long lastWindowStateMs = 0L;
@@ -112,6 +124,31 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
 
     public String getCurrentPackageName() {
         return lastWindowPkg == null ? "" : lastWindowPkg;
+    }
+
+    /** 当前「真正在前台、有焦点」的窗口包名（不用 lastWindowPkg——后台页面刷新标题也会把 lastWindowPkg 改掉）。 */
+    public String getActivePackageName() {
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root != null && root.getPackageName() != null) {
+                String p = String.valueOf(root.getPackageName());
+                if (!p.isEmpty()) return p;
+            }
+        } catch (Throwable ignored) {}
+        try {
+            java.util.List<AccessibilityWindowInfo> wins = getWindows();
+            if (wins != null) {
+                for (AccessibilityWindowInfo w : wins) {
+                    if (w == null || !w.isActive()) continue;
+                    AccessibilityNodeInfo r = w.getRoot();
+                    if (r != null && r.getPackageName() != null) {
+                        String p = String.valueOf(r.getPackageName());
+                        if (!p.isEmpty()) return p;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return getCurrentPackageName();
     }
 
     private void loadPillPrefs() {
@@ -547,6 +584,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     public static volatile boolean quietOverlay = false;
 
     private View miniDotView = null;
+    private volatile String miniDotVisualState = "";
     private android.os.Handler schedPollHandler = null;
     private Runnable schedPollRunnable = null;
 
@@ -559,6 +597,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         mainHandler.post(() -> {
             try {
                 if (!sessionActive) return;
+                miniDotVisualState = state == null ? "" : state;
                 if (wm == null) wm = (WindowManager) getSystemService(WINDOW_SERVICE);
                 if (wm == null) return;
                 if (miniDotView != null && !miniDotView.isAttachedToWindow()) {
@@ -573,6 +612,29 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                             float cx = getWidth() / 2f;
                             float cy = getHeight() / 2f;
                             float outerR = Math.min(cx, cy) - dp(1);
+                            if ("done".equals(miniDotVisualState)) {
+                                // 完成态：绿色环 + 对勾，不旋转，和「执行中」的彩色旋转球明确区分
+                                android.graphics.Paint ring = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                                ring.setStyle(android.graphics.Paint.Style.STROKE);
+                                ring.setStrokeWidth(dp(3));
+                                ring.setColor(0xFF10B981);
+                                canvas.drawCircle(cx, cy, outerR, ring);
+                                android.graphics.Paint core = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                                core.setColor(0xFFECFDF5);
+                                canvas.drawCircle(cx, cy, outerR - dp(2), core);
+                                android.graphics.Paint tick = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                                tick.setStyle(android.graphics.Paint.Style.STROKE);
+                                tick.setStrokeWidth(dp(2));
+                                tick.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+                                tick.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+                                tick.setColor(0xFF059669);
+                                Path tickPath = new Path();
+                                tickPath.moveTo(cx - outerR * 0.36f, cy + outerR * 0.02f);
+                                tickPath.lineTo(cx - outerR * 0.10f, cy + outerR * 0.28f);
+                                tickPath.lineTo(cx + outerR * 0.38f, cy - outerR * 0.26f);
+                                canvas.drawPath(tickPath, tick);
+                                return;
+                            }
                             // 外环：conic 彩色（与底部 siri-orb-btn 同色标）
                             android.graphics.Paint ring = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
                             ring.setStyle(android.graphics.Paint.Style.STROKE);
@@ -1012,7 +1074,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     // 隐藏操作 pill -> status-bar chip: keeps the agent running in the background,
                     // tap the chip's 显示操作 action to bring the pill back at any time.
                     TextView hideBtn = new TextView(this);
-                    hideBtn.setText("隐藏");
+                    hideBtn.setText("收起");
                     hideBtn.setSingleLine(true);
                     hideBtn.setTextColor(0xFFCBD5E1);
                     hideBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
@@ -1227,7 +1289,8 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 if (overlayResumeBtn != null) overlayResumeBtn.setVisibility(isDoneMode ? View.VISIBLE : View.GONE);
                 if (overlayVoiceBtn != null) overlayVoiceBtn.setVisibility((isAskMode || "media".equals(safeMode)) ? View.VISIBLE : View.GONE);
                 if (overlayBackAppBtn != null) overlayBackAppBtn.setVisibility((isDoneMode || isAskMode) ? View.VISIBLE : View.GONE);
-                if (overlayHideBtn != null) overlayHideBtn.setVisibility((isDoneMode || isAskMode) ? View.GONE : View.VISIBLE);
+                // 「收起」在所有模式（含完成/反问）都显示：收起成小彩球，点彩球原样恢复胶囊
+                if (overlayHideBtn != null) overlayHideBtn.setVisibility(View.VISIBLE);
                 if (overlayDot != null) {
                     int dotColor = 0xFF38BDF8;
                     if (isSpeakingMode) dotColor = 0xFF10B981;
@@ -2735,6 +2798,11 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         return matches;
     }
 
+    /** 最近一次由助手成功拉起的 App 包名（空串=没有）。聊天入口 oneShot 收尾时用它判断要不要把屏幕切回任务前的页面。 */
+    private static volatile String lastLaunchedPackage = "";
+    public static String lastLaunchedPackage() { String p = lastLaunchedPackage; return p == null ? "" : p; }
+    public static void resetLastLaunchedPackage() { lastLaunchedPackage = ""; }
+
     public String launchAppByName(String query) {
         return launchAppByName(this, query);
     }
@@ -2751,6 +2819,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
             try {
                 direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
                 ctx.startActivity(direct);
+                lastLaunchedPackage = direct.getPackage() == null ? (knownPkg.isEmpty() ? query.trim() : knownPkg) : direct.getPackage();
                 return query.trim();
             } catch (Throwable ignored) {}
         }
@@ -2792,6 +2861,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 try {
                     launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
                     ctx.startActivity(launch);
+                    lastLaunchedPackage = bestPkg;
                     return bestLabel.isEmpty() ? bestPkg : bestLabel;
                 } catch (Throwable ignored) {}
             }
