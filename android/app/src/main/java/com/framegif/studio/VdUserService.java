@@ -82,21 +82,45 @@ public class VdUserService extends IVdService.Stub {
         DisplayManager dm = (DisplayManager) dmCtx.getSystemService(Context.DISPLAY_SERVICE);
         if (dm == null) return -1;
         imageReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 4);
-        if (Build.VERSION.SDK_INT >= 34) {
-            VirtualDisplayConfig cfg = new VirtualDisplayConfig.Builder("pocket-vd", w, h, dpi)
-                    .setSurface(imageReader.getSurface())
-                    .setFlags(0)
-                    .build();
-            virtualDisplay = dm.createVirtualDisplay(cfg);
-        } else {
-            virtualDisplay = dm.createVirtualDisplay("pocket-vd", w, h, dpi,
-                    imageReader.getSurface(), 0);
+        // 优先申请 PUBLIC | OWN_CONTENT_ONLY | SECURE | SUPPORTS_TOUCH(64) | TRUSTED(1024)，
+        // 让微信子页/输入法/受保护窗口尽量能在虚拟屏内正常渲染而不黑屏；权限不足时自动逐级降级到 flags=0 兜底。
+        final int F_PUB = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC;
+        final int F_OWN = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY;
+        final int F_SEC = DisplayManager.VIRTUAL_DISPLAY_FLAG_SECURE;
+        final int[] flagCandidates = new int[] {
+                F_PUB | F_OWN | F_SEC | 64 | 1024,
+                F_PUB | F_OWN | F_SEC | 64,
+                F_PUB | F_OWN | F_SEC,
+                F_PUB | F_OWN,
+                0
+        };
+        int usedFlags = -1;
+        for (int f : flagCandidates) {
+            try {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    VirtualDisplayConfig cfg = new VirtualDisplayConfig.Builder("pocket-vd", w, h, dpi)
+                            .setSurface(imageReader.getSurface())
+                            .setFlags(f)
+                            .build();
+                    virtualDisplay = dm.createVirtualDisplay(cfg);
+                } else {
+                    virtualDisplay = dm.createVirtualDisplay("pocket-vd", w, h, dpi,
+                            imageReader.getSurface(), f);
+                }
+                if (virtualDisplay != null) {
+                    usedFlags = f;
+                    break;
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "createDisplay flags=" + f + " rejected: " + t.getMessage());
+                virtualDisplay = null;
+            }
         }
         if (virtualDisplay == null) return -1;
         width = w;
         height = h;
         displayId = virtualDisplay.getDisplay().getDisplayId();
-        Log.i(TAG, "createDisplay " + w + "x" + h + "@" + dpi + " -> displayId=" + displayId);
+        Log.i(TAG, "createDisplay " + w + "x" + h + "@" + dpi + " flags=" + usedFlags + " -> displayId=" + displayId);
         return displayId;
     }
 

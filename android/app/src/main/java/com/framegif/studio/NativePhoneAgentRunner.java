@@ -877,7 +877,7 @@ public class NativePhoneAgentRunner {
         runWorker(myGen, () -> {
             long start = android.os.SystemClock.elapsedRealtime();
             try {
-                String text = standby ? transcribeWavWithModel(wavBytes, STT_FALLBACK_MODEL, 12000)
+                String text = standby ? transcribeWavStandby(wavBytes)
                         : transcribeWavSmart(wavBytes);
                 synchronized (this) {
                     if (staleWorker() || !transcribing.get() || standby != isWaitingForWakeWord()) return;
@@ -952,11 +952,12 @@ public class NativePhoneAgentRunner {
                 }
             } catch (Exception error) {
                 if (!staleWorker()) {
+                    long sttMs = Math.max(0L, android.os.SystemClock.elapsedRealtime() - start);
                     String errMsg = error.getMessage() == null ? "网络异常" : error.getMessage().trim();
-                    if (errMsg.length() > 36) errMsg = errMsg.substring(0, 36) + "…";
+                    if (errMsg.length() > 48) errMsg = errMsg.substring(0, 48) + "…";
                     TaskDiagnosticLogStore.record(appCtx, "stt", standby ? "唤醒词识别" : "语音识别", false, errMsg,
-                            System.currentTimeMillis() - Math.max(0L, recMs), Math.max(0L, recMs), "",
-                            java.util.Arrays.asList("录音时长 " + recMs + "ms", "识别失败：" + errMsg));
+                            System.currentTimeMillis() - sttMs, sttMs, "",
+                            java.util.Arrays.asList("录音时长 " + recMs + "ms", "网络耗时 " + sttMs + "ms", "识别失败：" + errMsg));
                     if (!standby) {
                         trace("语音识别失败(" + errMsg + ")，正在恢复收音");
                         showOverlay("未能识别，请再说一次", errMsg, "listening");
@@ -2968,6 +2969,23 @@ public class NativePhoneAgentRunner {
     }
 
     /**
+     * 待命唤醒词识别：强制新建短连接（避免 VPN / 5G 闲置后复用陈旧 keep-alive 套接字导致假超时），
+     * 首选免费 SenseVoiceSmall，遇超时/网络抖动自动重试主模型 Qwen3-ASR 兜底。
+     */
+    private String transcribeWavStandby(byte[] wavBytes) throws Exception {
+        try {
+            lastSttTag = "SV";
+            return transcribeWavWithModel(wavBytes, STT_FALLBACK_MODEL, 10000, true);
+        } catch (Exception firstErr) {
+            if (staleWorker()) throw firstErr;
+            String retryModel = System.currentTimeMillis() >= qwenSttDisabledUntilMs
+                    ? STT_PRIMARY_MODEL : STT_FALLBACK_MODEL;
+            lastSttTag = STT_PRIMARY_MODEL.equals(retryModel) ? "Qwen3" : "SV";
+            return transcribeWavWithModel(wavBytes, retryModel, 10000, true);
+        }
+    }
+
+    /**
      * Primary: Flagship Qwen/Qwen3-ASR-1.7B (~370ms, per-second billing).
      * Auto-Fallback: Free FunAudioLLM/SenseVoiceSmall if balance runs out (HTTP 402) or error.
      */
@@ -2975,7 +2993,7 @@ public class NativePhoneAgentRunner {
         long now = System.currentTimeMillis();
         if (now >= qwenSttDisabledUntilMs) {
             try {
-                String txt = transcribeWavWithModel(wavBytes, STT_PRIMARY_MODEL, 7000);
+                String txt = transcribeWavWithModel(wavBytes, STT_PRIMARY_MODEL, 8000, false);
                 lastSttTag = "Qwen3";
                 return txt;
             } catch (Throwable primaryErr) {
@@ -2987,19 +3005,23 @@ public class NativePhoneAgentRunner {
             }
         }
         lastSttTag = "SV";
-        return transcribeWavWithModel(wavBytes, STT_FALLBACK_MODEL, 10000);
+        return transcribeWavWithModel(wavBytes, STT_FALLBACK_MODEL, 10000, true);
     }
 
     private String transcribeWavWithModel(byte[] wavBytes, String modelName, int readMs) throws Exception {
+        return transcribeWavWithModel(wavBytes, modelName, readMs, false);
+    }
+
+    private String transcribeWavWithModel(byte[] wavBytes, String modelName, int readMs, boolean forceClose) throws Exception {
         String boundary = "----PocketStt" + System.currentTimeMillis();
         HttpURLConnection conn = null;
         try {
             conn = openRequest(new URL(STT_URL));
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(4500);
+            conn.setConnectTimeout(8000);
             conn.setReadTimeout(readMs);
             conn.setDoOutput(true);
-            conn.setRequestProperty("Connection", "keep-alive");
+            conn.setRequestProperty("Connection", forceClose ? "close" : "keep-alive");
             conn.setRequestProperty("Authorization", "Bearer " + STT_KEY);
             conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
 

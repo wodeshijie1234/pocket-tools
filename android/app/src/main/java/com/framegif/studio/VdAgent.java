@@ -261,7 +261,7 @@ public class VdAgent {
             boolean done = false;
             int verifyFails = 0;
             int lastTapNx = -999, lastTapNy = -999, sameTapRepeats = 0;
-            int consecutiveWaits = 0, blackScreenEvents = 0;
+            int consecutiveWaits = 0, blackScreenEvents = 0, relaunchRecoveries = 0;
             byte[] jpeg = frame == null ? null : frame.jpeg;
             int[] sig = frame == null ? null : frame.sig;
 
@@ -331,7 +331,7 @@ public class VdAgent {
                 if (jpeg == null || jpeg.length == 0) throw new Exception("虚拟屏截图失败");
                 if (sig == null) sig = signatureOf(jpeg);
                 if (allBlack(sig)) {
-                    // 应用子页（如微信搜索页/安全窗口）在虚拟屏可能持续黑屏：短等一次确认不是过场动画，仍黑屏立刻切前台，不再烧 15 次视觉调用。
+                    // 应用子页黑屏或按返回键把应用退出虚拟屏：先短等过场动画，仍黑屏时尝试自动重新拉起目标应用一次自恢复。
                     Frame recovered = waitForContent(svc, 1200);
                     res.waitMsTotal += recovered.waitMs;
                     res.waitCount++;
@@ -339,11 +339,26 @@ public class VdAgent {
                         jpeg = recovered.jpeg;
                         sig = recovered.sig != null ? recovered.sig : signatureOf(jpeg);
                     }
+                    if (allBlack(sig) && relaunchRecoveries == 0) {
+                        relaunchRecoveries++;
+                        trace("🔄 第" + step + "步 虚拟屏黑屏，尝试重新拉起「" + appLabel + "」恢复画面");
+                        svc.exec("am start --display " + displayId + " -n " + appComp);
+                        Frame relaunched = waitForContent(svc, 2200);
+                        res.waitMsTotal += relaunched.waitMs;
+                        res.waitCount++;
+                        if (relaunched.jpeg != null && relaunched.jpeg.length > 0) {
+                            jpeg = relaunched.jpeg;
+                            sig = relaunched.sig != null ? relaunched.sig : signatureOf(jpeg);
+                        }
+                        if (!allBlack(sig)) {
+                            history.add(step + ". （上一步操作导致虚拟屏黑屏，已自动重新拉起「" + appLabel + "」，请改点应用内左上角返回箭头或直接搜索，不要再按系统返回键）");
+                        }
+                    }
                     if (allBlack(sig) || ++blackScreenEvents >= 2) {
-                        Log.i(TAG, "BLACK_SCREEN_GUARD step=" + step + " events=" + blackScreenEvents + " 虚拟屏持续黑屏，立即回落前台");
-                        trace("第" + step + "步 虚拟屏持续黑屏（当前页面不支持后台虚拟屏渲染），立即切回前台重试");
+                        Log.i(TAG, "BLACK_SCREEN_GUARD step=" + step + " events=" + blackScreenEvents + " 虚拟屏持续黑屏");
+                        trace("第" + step + "步 虚拟屏持续黑屏（当前应用或页面不支持后台虚拟屏渲染）");
                         res.ok = false;
-                        res.summary = "虚拟屏画面黑屏，切回前台重试";
+                        res.summary = "虚拟屏画面持续黑屏";
                         res.steps = step;
                         done = true;
                         continue;
@@ -394,9 +409,9 @@ public class VdAgent {
                         history.add(step + ". ⚠️ 同一位置已连点 " + sameTapRepeats + " 次，可能点错或没效果：立刻换策略（清空重来/换按键/换位置），不要再点这里");
                     }
                     if (sameTapRepeats >= 5) {
-                        Log.i(TAG, "LOOP_GUARD step=" + step + " 同一位置连续点击 " + sameTapRepeats + " 次无进展，提前结束回落前台");
+                        Log.i(TAG, "LOOP_GUARD step=" + step + " 同一位置连续点击 " + sameTapRepeats + " 次无进展");
                         res.ok = false;
-                        res.summary = "同一位置连续点击无进展，切回前台重试";
+                        res.summary = "同一位置连续点击无进展";
                         res.steps = step;
                         done = true;
                         continue;
@@ -435,18 +450,18 @@ public class VdAgent {
                             jpeg = next.jpeg;
                             sig = next.sig;
                             if (!next.changed) {
-                                Log.i(TAG, "TYPE_PASTE_FAIL step=" + step + " 粘贴后画面无变化，提前回落前台");
-                                trace("第" + step + "步 粘贴未生效（输入框未聚焦或环境限制），切回前台重试");
+                                Log.i(TAG, "TYPE_PASTE_FAIL step=" + step + " 粘贴后画面无变化");
+                                trace("第" + step + "步 粘贴未生效（输入框未聚焦或环境限制）");
                                 res.ok = false;
-                                res.summary = "虚拟屏粘贴中文未生效，切回前台重试";
+                                res.summary = "虚拟屏粘贴中文未生效";
                                 res.steps = step;
                                 done = true;
                             }
                         } else {
-                            Log.i(TAG, "TYPE_ABORT step=" + step + " text=[" + text + "] 写剪贴板失败(本App不在前台)，提前回落前台");
-                            trace("第" + step + "步 输入「" + text + "」：后台写剪贴板失败（App不在前台），切回前台重试");
+                            Log.i(TAG, "TYPE_ABORT step=" + step + " text=[" + text + "] 写剪贴板失败(本App不在前台)");
+                            trace("第" + step + "步 输入「" + text + "」：后台写剪贴板失败（App不在前台）");
                             res.ok = false;
-                            res.summary = "虚拟屏无法粘贴中文，切回前台重试";
+                            res.summary = "虚拟屏无法粘贴中文";
                             res.steps = step;
                             done = true;
                         }
@@ -496,10 +511,10 @@ public class VdAgent {
                     trace("第" + step + "步 等待界面｜" + thought);
                     history.add(step + ". 等待" + (thought.isEmpty() ? "" : " " + thought));
                     if (consecutiveWaits >= 3) {
-                        Log.i(TAG, "WAIT_LOOP_GUARD step=" + step + " 连续等待 " + consecutiveWaits + " 步无进展，提前回落前台");
-                        trace("第" + step + "步 虚拟屏连续等待无进展，立即切回前台重试");
+                        Log.i(TAG, "WAIT_LOOP_GUARD step=" + step + " 连续等待 " + consecutiveWaits + " 步无进展");
+                        trace("第" + step + "步 虚拟屏连续等待无进展");
                         res.ok = false;
-                        res.summary = "虚拟屏连续等待无进展，切回前台重试";
+                        res.summary = "虚拟屏连续等待无进展";
                         res.steps = step;
                         done = true;
                         continue;
@@ -980,7 +995,8 @@ public class VdAgent {
                 + "3. 计算器类任务：先点数字，再点运算符，再点等号；逐位核对输入的每个数字。按错/多按/漏按时：点 C 或 AC 清空，再把整条算式从头重新输入一遍；不要猜退格键的位置（退格图标一般在显示区右侧，没把握就别点）。\n"
                 + "4. 同一个位置不要连续点两次以上——点了之后画面没有朝目标前进，就换键或换思路（清空重来/返回/点别处）。\n"
                 + "5. 只有截图里已经显示结果后，才输出 finish 并把结果填到 result（finish 会再校验一次屏幕读数，对不上会被驳回）。\n"
-                + "6. 不要假设没显示的内容；目标里的“（后台）”表示在虚拟屏执行，忽略它。\n";
+                + "6. 不要假设没显示的内容；目标里的“（后台）”表示在虚拟屏执行，忽略它。\n"
+                + "7. 虚拟屏里没有系统桌面，尽量不要按 KEYCODE_BACK（在应用首页按返回键会直接关闭应用导致黑屏）；需要返回上一页时优先点击页面左上角的应用内返回箭头。\n";
     }
 
     private static String buildVerifySystemPrompt() {

@@ -1,9 +1,18 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.7';
+export const APP_VERSION = '5.14.8';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.8',
+    date: '2026-12-29',
+    title: '升级后台虚拟屏渲染能力与黑屏自恢复 + 修复待命唤醒识别超时',
+    items: [
+      '后台虚拟屏增强：创建虚拟屏时优先逐级申请 PUBLIC / OWN_CONTENT_ONLY / SECURE / SUPPORTS_TOUCH / TRUSTED 标志以提升应用子页渲染兼容性；遇到黑屏自动尝试重新拉起目标应用恢复画面，并约束操作优先点击应用内返回箭头，同时优化纯后台模式的提示文案；',
+      '待命唤醒识别加固：待命唤醒词识别改用短连接防 VPN/弱网陈旧连接假超时，连接超时放宽至 8 秒，首通道超时自动切换主听写模型重试一次，并在日志诊断中补充真实网络耗时。'
+    ]
+  },
   {
     version: '5.14.7',
     date: '2026-12-29',
