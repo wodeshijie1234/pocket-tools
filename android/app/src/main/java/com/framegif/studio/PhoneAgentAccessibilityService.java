@@ -707,6 +707,10 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                         v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                         QuietCallback cb = onQuietCallback;
                         if (cb != null) cb.onQuiet(false);
+                        else {
+                            hideMiniDot();
+                            showOverlay("正在执行任务…", "点「停止」随时结束", "running");
+                        }
                     });
                     WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                             dp(28), dp(28),
@@ -1127,6 +1131,10 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     stopBtn.setOnClickListener(v -> {
                         v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                         hideOverlay();
+                        hideMiniDot();
+                        if (ScheduledTaskExecutor.isRunning()) {
+                            ScheduledTaskExecutor.stopRunning();
+                        }
                         Runnable cb = onStopCallback;
                         if (cb != null) cb.run();
                     });
@@ -1151,6 +1159,10 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                         v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                         QuietCallback cb = onQuietCallback;
                         if (cb != null) cb.onQuiet(true);
+                        else {
+                            hideOverlay();
+                            showMiniDot("running");
+                        }
                     });
                     pill.addView(hideBtn, hideLp);
 
@@ -2775,24 +2787,41 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         } else return false;
         // A dispatched tap or a dismissed keyboard alone proves nothing. Never submit twice.
         lastTypeDebug = "submitUnconfirmed";
-        for (int i = 0; i < 12 && active.getAsBoolean(); i++) {
+        int lastCnt = prior;
+        boolean lastRef = false;
+        boolean lastWinSame = true;
+        boolean lastPeerOk = true;
+        String lastDraft = "";
+        for (int i = 0; i < 14 && active.getAsBoolean(); i++) {
             Thread.sleep(150);
             JSONObject after = captureScreenState(false);
             if (!pkg.equals(after.optString("packageName"))) return false;
             JSONArray nodes = after.optJSONArray("nodes");
             boolean refreshed = input.refresh();
-            if (!searching && (!showsPeer(after, peer) || after.optInt("windowId", -1) != before.optInt("windowId", -1)))
-                return false;
-            boolean verified = searching
-                    ? (nodes != null && nodes.length() > 0 && !screenLabels(old).equals(screenLabels(nodes))
+            boolean winSame = after.optInt("windowId", -1) == before.optInt("windowId", -1);
+            boolean peerOk = showsPeer(after, peer);
+            int curCnt = occurrenceCount(nodes, text);
+            String curDraft = refreshed ? fieldValue(input) : focusedDraft(pkg);
+            lastCnt = curCnt; lastRef = refreshed; lastWinSame = winSame; lastPeerOk = peerOk; lastDraft = curDraft;
+            if (!searching && !peerOk) continue;
+            boolean verified;
+            if (searching) {
+                verified = nodes != null && nodes.length() > 0 && !screenLabels(old).equals(screenLabels(nodes))
                         && (lastWindowStateMs > windowMark || !refreshed || !input.isFocused()
-                            || nodes.length() != (old == null ? 0 : old.length())))
-                    : AgentRules.submissionVisible(refreshed, fieldValue(input), prior, occurrenceCount(nodes, text));
+                            || nodes.length() != (old == null ? 0 : old.length()));
+            } else if (winSame && refreshed) {
+                verified = AgentRules.submissionVisible(true, curDraft, prior, curCnt);
+            } else {
+                // 新建短信（小米/三星/华为/OPPO/vivo/Google Messages）点发送后会切到会话窗口（windowId 变化且旧输入框销毁）
+                verified = peerOk && curDraft.isEmpty() && (curCnt > prior || (!winSame && curCnt >= 1));
+            }
             if (verified) {
                 lastTypeDebug = searching ? "searchResultsChanged" : "outgoingMessageVisible";
                 return true;
             }
         }
+        lastTypeDebug = "submitUnconfirmed(ref=" + lastRef + ",win=" + lastWinSame + ",peer=" + lastPeerOk
+                + ",cnt=" + lastCnt + "/" + prior + ",draftLen=" + lastDraft.length() + ")";
         return false;
     }
 

@@ -1,9 +1,18 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.2';
+export const APP_VERSION = '5.14.3';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.3',
+    date: '2026-12-29',
+    title: '修复定时任务右上角胶囊点不动 + 新建短信发送后切窗误报 submitUnconfirmed',
+    items: [
+      '修复定时任务执行期间右上角小彩球与悬浮胶囊「展开 / 收起 / 停止」点不动的问题：补齐无 WebView 回调时的原生直控与 ScheduledTaskExecutor 一键叫停；',
+      '修复全品牌新建短信页（小米、三星、华为、OPPO、vivo、Google Messages）点发送后跳转到会话窗口（windowId 变化）导致被误判 submitUnconfirmed 的问题，精准核验已发送消息落地。'
+    ]
+  },
   {
     version: '5.14.2',
     date: '2026-12-29',
