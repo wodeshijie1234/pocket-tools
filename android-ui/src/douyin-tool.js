@@ -353,7 +353,7 @@ export function createDouyinController({ showToast }) {
         const res = await parseAggregateLink(srcText, { http: probeHttp, timeoutMs: 22000 });
         if (res?.ok) fresh = mapAggregateResultToItem(res);
       }
-      if (!fresh?.ok || !fresh.videoUrl) return false;
+      if (!fresh?.ok || (!fresh.videoUrl && !fresh.images?.length)) return false;
       const keepVar = current?.selectedVariant ?? -1;
       if (keepVar >= 0 && Array.isArray(fresh.variants) && fresh.variants[keepVar]?.url) {
         fresh.selectedVariant = keepVar;

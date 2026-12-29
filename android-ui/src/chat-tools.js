@@ -539,33 +539,48 @@ async function runFetchWebpage(rawUrl) {
 }
 
 async function runSearchGithubAi(query) {
-  const q = String(query || '').trim() || 'ai agent';
+  const raw = String(query || '').trim();
+  const today = new Date();
+  const fmtDate = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const todayStr = fmtDate(today);
+  const weekAgo = new Date(today.getTime() - 7 * 86400000);
+  const isTrendingIntent = !raw || /热榜|热门|今日|今天|最近|最新|趋势|最火|榜单|trending|top\s*\d*/i.test(raw);
+  // GitHub Search API 不认识纯中文短语（如「今天最热门 AI 仓库」会返回 0 条），自动转成精准英文热榜检索式
+  const englishCore = raw.replace(/[\u4e00-\u9fa5]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const q = isTrendingIntent
+    ? `(ai OR llm OR agent OR mcp OR rag) pushed:>=${fmtDate(weekAgo)}`
+    : (englishCore || raw);
   const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&sort=stars&order=desc&per_page=8`;
   const res = await probeHttp({
     url,
     method: 'GET',
-    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'PocketTools/5.4' },
+    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'PocketTools/5.10' },
     timeoutMs: 12000
   });
   if (!res?.ok) return { ok: false, summary: `GitHub 检索失败 (HTTP ${res?.status || 0})`, result: { error: res?.error || `HTTP ${res?.status}` } };
   try {
     const data = JSON.parse(res.body || '{}');
-    const items = (data.items || []).slice(0, 8).map(r => ({
+    const items = (data.items || []).slice(0, 8).map((r, idx) => ({
+      rank: idx + 1,
       name: r.full_name,
       stars: r.stargazers_count,
       language: r.language || '',
-      description: String(r.description || '').slice(0, 140),
+      updatedAt: r.pushed_at || r.updated_at || '',
+      description: String(r.description || '').slice(0, 160),
       url: r.html_url
     }));
+    const source = isTrendingIntent
+      ? `GitHub 官方实时 API（近 7 天活跃 AI 开源热榜，统计日期 ${todayStr}，按 Star 数降序）`
+      : `GitHub 官方实时 API（关键词 "${q}"，统计日期 ${todayStr}，按 Star 数降序）`;
     return {
       ok: true,
-      summary: `检索到 ${items.length} 个热门仓库`,
-      result: { query: q, items },
+      summary: `已获取 ${items.length} 个热门 AI 仓库（${todayStr}）`,
+      result: { source, date: todayStr, query: q, totalCount: data.total_count || items.length, items },
       card: {
         kind: 'links',
-        title: `⭐ GitHub 热门项目：${q}`,
-        items: items.slice(0, 4).map(r => ({
-          title: `${r.name} (★ ${r.stars})`,
+        title: isTrendingIntent ? `⭐ 今日 GitHub AI 开源热榜（${todayStr}）` : `⭐ GitHub 热门项目：${raw || q}`,
+        items: items.slice(0, 5).map(r => ({
+          title: `#${r.rank} ${r.name} (★ ${r.stars})`,
           subtitle: [r.language, r.description].filter(Boolean).join(' · '),
           url: r.url
         }))
@@ -1034,7 +1049,9 @@ function parseToolArguments(rawArgs) {
 /** 定时任务：写入系统闹钟队列；到点由系统拉起执行（清后台也能触发）。 */
 async function runScheduleTask(args, request='') {
   const goal = String(args.goal || '').trim();
-  const type = String(args.type || 'agent') === 'notify' ? 'notify' : 'agent';
+  const isReminderIntent = /(?:提醒我|通知我|叫我起床|定时提醒|(?:加|添加|创建|设|新建)(?:一个|个)?.{0,12}提醒)/.test(request)
+    && !/(?:打开|启动|发送|发给|发消息|转发|分享|导出|保存|汇总|整理|截屏|调音量|签到)/.test(request);
+  const type = String(args.type || '').toLowerCase() === 'notify' || isReminderIntent ? 'notify' : 'agent';
   const repeat = /每天|每日/.test(request) || args.repeat === 'daily' ? 'daily' : 'once';
   if (!goal) return { ok: false, summary: '定时任务目标为空', result: { error: 'goal required' } };
   // Android uses one strict parser for voice and chat, including local day boundaries.

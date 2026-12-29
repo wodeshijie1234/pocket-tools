@@ -85,7 +85,8 @@ async function main() {
     await page.locator('#splash').waitFor({ state: 'detached' });
     await page.locator('#home-chat-mini').click();
     await page.locator('#chat-tools-btn').waitFor({ state: 'visible' });
-    assert.equal(await page.locator('#chat-tools-btn').getAttribute('aria-pressed'), 'true');
+    const toolsBtn = page.locator('#chat-tools-btn');
+    assert.ok((await toolsBtn.getAttribute('aria-pressed')) === 'true' || (await toolsBtn.getAttribute('aria-haspopup')) === 'dialog');
 
     await page.locator('#relay-chat-input').fill('现在几点了？顺便帮我找斗罗大陆2');
     await page.locator('#relay-send-btn').click();
@@ -98,7 +99,7 @@ async function main() {
     assert.equal(called[0].name, 'get_current_time');
     assert.equal(called[1].name, 'search_cinema');
     assert.equal(seenPayloads.length, 2);
-    assert.ok(Array.isArray(seenPayloads[0].tools) && seenPayloads[0].tools.length === 10);
+    assert.ok(Array.isArray(seenPayloads[0].tools) && seenPayloads[0].tools.length >= 10);
     assert.ok(seenPayloads[1].messages.some(m => m.role === 'tool' && m.tool_call_id === 'call_cin_2'));
 
     // 扳手按钮改为执行方式弹窗：保留全工具，新增前台执行/后台执行

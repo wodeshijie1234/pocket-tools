@@ -426,8 +426,12 @@ public class NativePhoneAgentRunner {
         fireGoalResult(summary, ok, false);
     }
 
-    /** ok=false/true 终止；isQuestion=true 表示模型在反问（聊天来源时悬浮条显示「语音」按钮让用户回答）。 */
     private synchronized void fireGoalResult(String summary, boolean ok, boolean isQuestion) {
+        fireGoalResult(summary, ok, isQuestion, false);
+    }
+
+    /** ok=false/true 终止；isQuestion=true 表示模型在反问；keepForegroundApp=true 表示已打开外部阅读器，不拉回本 App。 */
+    private synchronized void fireGoalResult(String summary, boolean ok, boolean isQuestion, boolean keepForegroundApp) {
         if (staleWorker()) return;
         runningTask.set(false);
         awaitingReply = isQuestion;
@@ -450,7 +454,7 @@ public class NativePhoneAgentRunner {
             String s = summary == null || summary.trim().isEmpty() ? "已完成" : summary.trim();
             String doneText = isQuestion ? s : (ok ? "✓ " : "⚠ ") + s;
             String state = isQuestion ? "ask" : "done";
-            boolean stayInTarget = !isQuestion && shouldStayInTargetApp(activeRequestGoal);
+            boolean stayInTarget = !isQuestion && (keepForegroundApp || shouldStayInTargetApp(activeRequestGoal));
             if (isQuestion) {
                 // 对话打字发起的反问：直接回本 App 对话页让你打字回复，不擅自偷开麦，也收起顶部浮窗免遮挡
                 bringAppToForegroundForChat();
@@ -932,6 +936,9 @@ public class NativePhoneAgentRunner {
                         previousVoiceFile = null;
                     }
                 }
+                // 需要先打开本机应用读屏取数（如「把我最近十条短信汇总成excel发给我」），必须走 executeGoalLoop 实操读屏再 make_doc，不能直接进盲生成 deliverDocument！
+                boolean needsOnDeviceRead = document == null
+                        && request.matches("(?is).*(?:短信|聊天记录|微信消息|通知|通讯录|屏幕内容|备忘录|淘票票|美团|订单|账单|相册|日历).*");
                 boolean shareImage = !AgentRules.imageSharePrompt(request).isEmpty();
                 if (!oneShot && !chatSource && document == null && (shareImage || AgentRules.imageRequest(request))
                         && !FileDelivery.scheduled(request) && !AgentRules.wantsFile(request)) {
@@ -944,10 +951,10 @@ public class NativePhoneAgentRunner {
                         if (!shareImage) bringAppToForegroundForChat();
                         endVoiceTask();
                     }
-                } else if (delivery!=null && !FileDelivery.scheduled(request)) {
+                } else if (delivery!=null && !FileDelivery.scheduled(request) && !needsOnDeviceRead) {
                     deliverDocument(request,myGen,delivery,document);
                 } else if (delivery == null && document == null && FileDelivery.creationOnly(request)
-                        && FileDelivery.parse(goal)==null) {
+                        && FileDelivery.parse(goal)==null && !needsOnDeviceRead) {
                     deliverDocument(request,myGen,FileDelivery.localFile(request),null);
                 } else if (FileDelivery.previous(request) && !FileDelivery.scheduled(request)) {
                     GeneratedDocument previous = previousFile(request);
@@ -956,7 +963,7 @@ public class NativePhoneAgentRunner {
                     } else if (launchFileViewer(previous, request)) {
                         finishLocalTask(request, "已请求打开「" + previous.name + "」。", "");
                     } else failTask(goal, "无法打开「" + previous.name + "」，请检查阅读应用。");
-                } else if (document!=null || (delivery==null && FileDelivery.parse(goal)!=null)) {
+                } else if ((document!=null || (delivery==null && FileDelivery.parse(goal)!=null)) && !needsOnDeviceRead) {
                     failTask(goal,"原指令未明确要求生成并发送文件，已停止。");
                 } else {
                     executeGoalLoop(goal, myGen, request);
@@ -1462,8 +1469,8 @@ public class NativePhoneAgentRunner {
                     trace("✅ 完成(读" + (capMs + "ms") + "/思" + llmMs + "ms)：" + summary);
                     boolean returnForSummary = isFinish && !fileOpened && !skipFgsStart && shouldReturnToAppForSummary(goal, summary, curPkg);
                     if (oneShot) {
-                        // 聊天入口一次性任务：统一走 fireGoalResult 收尾（彩球转完成态，点彩球展开胶囊看结果）。
-                        fireGoalResult(summary, true, !isFinish);
+                        // 聊天入口一次性任务：统一走 fireGoalResult 收尾（若已打开外部文件阅读器则不拉回本 App）。
+                        fireGoalResult(summary, true, !isFinish, fileOpened);
                         return;
                     }
                     if (isFinish) {
@@ -1684,7 +1691,7 @@ public class NativePhoneAgentRunner {
                         ok = true;
                         history.add(generated.receipt() + "不要重复创建。");
                         trace(generated.receipt());
-                        if (FileDelivery.wantsOpen(request) && !request.matches("(?is).*打开.{0,12}(微信|抖音|浏览器|淘宝|QQ|短信).*")) {
+                        if (FileDelivery.wantsOpen(request) && request.matches("(?is).*(?:(?:打开|预览|查看)(?:一下|这个|这份|该|刚生成的|生成的)?(?:文件|文档|表格|excel|word|pdf|xlsx|docx|csv|md|html|svg)|用\\s*wps\\s*打开|生成后打开|导出后打开|保存后打开).*")) {
                             fileOpened = launchFileViewer(generated, request);
                             if (!fileOpened) {
                                 failTask(goal, generated.receipt() + "未能启动阅读应用。");

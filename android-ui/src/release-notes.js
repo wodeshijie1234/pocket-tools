@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.10.0';
+export const APP_VERSION = '5.11.0';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.11.0',
+    date: '2026-12-29',
+    title: 'Shizuku 后台虚拟屏静默执行 + 全新首页与双列工具箱 + 13 项防闪退与功能修复',
+    items: ['融合 Shizuku 后台虚拟屏静默控机（支持执行方式三选一、失败自动回落前台、计算器极速通道与反循环保护）及极简无边框底部工具栏；上线全新蓝青渐变首页主卡、双列监控脉冲卡与 2 列工具箱；彻底修复图片识字闪退、文档转换/去水印/定时/语音 OOM 兜底、短信汇 Excel 与 GitHub AI 今日热榜等 13 项问题。']
+  },
   {
     version: '5.10.0',
     date: '2026-12-29',

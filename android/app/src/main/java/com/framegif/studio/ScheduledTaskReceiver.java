@@ -26,6 +26,7 @@ public class ScheduledTaskReceiver extends BroadcastReceiver {
             final PendingResult res = goAsync();
             new Thread(() -> {
                 try { ScheduledTaskStore.rearmAllPending(app); }
+                catch (Throwable ignored) {}
                 finally { res.finish(); }
             }, "sched-rearm").start();
             return;
@@ -37,6 +38,7 @@ public class ScheduledTaskReceiver extends BroadcastReceiver {
         new Thread(() -> {
             try {
                 ScheduledTaskExecutor.runById(app, id);
+            } catch (Throwable ignored) {
             } finally {
                 result.finish();
             }

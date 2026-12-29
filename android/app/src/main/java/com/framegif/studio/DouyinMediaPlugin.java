@@ -798,12 +798,19 @@ public class DouyinMediaPlugin extends Plugin {
                 chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 android.app.Activity act = getActivity();
                 if (act != null) {
-                    act.runOnUiThread(() -> getContext().startActivity(chooser));
+                    act.runOnUiThread(() -> {
+                        try {
+                            getContext().startActivity(chooser);
+                            call.resolve(new JSObject().put("ok", true));
+                        } catch (Throwable ex) {
+                            call.resolve(new JSObject().put("ok", false).put("error", "无法打开分享面板：" + (ex.getMessage() != null ? ex.getMessage() : "未知错误")));
+                        }
+                    });
                 } else {
                     getContext().startActivity(chooser);
+                    call.resolve(new JSObject().put("ok", true));
                 }
-                call.resolve(new JSObject().put("ok", true));
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.resolve(new JSObject().put("ok", false).put("error", "分享失败：" + (e.getMessage() != null ? e.getMessage() : "未知错误")));
             }
         });

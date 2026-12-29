@@ -1097,7 +1097,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const names = [];
     const seen = new Set();
     const push = raw => {
-      const n = String(raw || '').trim().replace(/[。！!，,；;）)】」"'\s]+$/, '');
+      const n = String(raw || '').trim().replace(/[。！!，,；;）)】」"'`*\]\s]+$/, '');
       if (n && !n.includes('/') && !n.includes('\\') && !n.includes('..') && !seen.has(n)) {
         seen.add(n);
         names.push(n);
@@ -1107,9 +1107,14 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       if (c?.kind === 'file' && c.filename) push(c.filename);
     }
     const txt = String(m.content || '');
-    const re = /(?:下载|Download)[/\\]口袋妖怪[/\\]([^\s。！!，,；;）)】」"'`<>]+)/gi;
+    const re = /(?:下载|Downloads?)[/\\]口袋妖怪[/\\]([^。！!，,；;】」"'`<>\r\n*]+?\.[a-zA-Z0-9]{1,8})(?=$|[\s。！!，,；;）)】」"'`<>*\]])/gi;
     let hit;
-    while ((hit = re.exec(txt)) !== null) push(hit[1]);
+    while ((hit = re.exec(txt)) !== null) {
+      const cand = hit[1].trim();
+      if (!names.some(existing => existing === cand || existing.startsWith(cand))) {
+        push(cand);
+      }
+    }
     return names;
   }
   function renderSavedFileCards(m) {

@@ -423,7 +423,7 @@ public class DocStudioPlugin extends Plugin {
                     .put("sizeBytes", outFile.length())
                     .put("pageCount", count)
                     .put("cachePath", "docstudio-out/" + outFile.getName()));
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.resolve(new JSObject().put("ok", false).put("error", "生成 PDF 失败：" + (e.getMessage() != null ? e.getMessage() : "处理异常")));
             } finally {
                 pdf.close();
@@ -467,7 +467,7 @@ public class DocStudioPlugin extends Plugin {
                     .put("sizeBytes", outFile.length())
                     .put("pageCount", list.size())
                     .put("cachePath", "docstudio-out/" + outFile.getName()));
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.resolve(new JSObject().put("ok", false).put("error", "生成 Word 失败：" + (e.getMessage() != null ? e.getMessage() : "处理异常")));
             }
         });
@@ -523,7 +523,7 @@ public class DocStudioPlugin extends Plugin {
                     .put("pageCount", pages.size())
                     .put("truncated", totalPages > limit)
                     .put("cachePath", "docstudio-out/" + outFile.getName()));
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.resolve(new JSObject().put("ok", false).put("error", "PDF 转 Word 失败：" + (e.getMessage() != null ? e.getMessage() : "文件可能已加密或损坏")));
             } finally {
                 if (renderer != null) try { renderer.close(); } catch (Exception ignored) {}
@@ -822,7 +822,7 @@ public class DocStudioPlugin extends Plugin {
                     .put("sizeBytes", outFile.length())
                     .put("pageCount", pageNum)
                     .put("cachePath", "docstudio-out/" + outFile.getName()));
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.resolve(new JSObject().put("ok", false).put("error", "Word 转 PDF 失败：" + (e.getMessage() != null ? e.getMessage() : "格式解析异常")));
             } finally {
                 pdf.close();
@@ -865,7 +865,7 @@ public class DocStudioPlugin extends Plugin {
                     .put("ok", true)
                     .put("text", sb.toString())
                     .put("paragraphCount", count));
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.resolve(new JSObject().put("ok", false).put("error", "解析 Word 失败：" + (e.getMessage() != null ? e.getMessage() : "文件损坏或已加密")));
             }
         });
@@ -942,7 +942,7 @@ public class DocStudioPlugin extends Plugin {
                     .put("sizeBytes", outFile.length())
                     .put("pageCount", Math.max(1, (paraCount + 14) / 15))
                     .put("cachePath", "docstudio-out/" + outFile.getName()));
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.resolve(new JSObject().put("ok", false).put("error", "导出 Word 失败：" + (e.getMessage() != null ? e.getMessage() : "写入异常")));
             }
         });
@@ -1081,7 +1081,7 @@ public class DocStudioPlugin extends Plugin {
                     .put("sizeBytes", outFile.length())
                     .put("pageCount", pageNum)
                     .put("cachePath", "docstudio-out/" + outFile.getName()));
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.resolve(new JSObject().put("ok", false).put("error", "导出 PDF 失败：" + (e.getMessage() != null ? e.getMessage() : "排版异常")));
             } finally {
                 pdf.close();
@@ -1146,7 +1146,7 @@ public class DocStudioPlugin extends Plugin {
                     .put("sizeBytes", outFile.length())
                     .put("pageCount", outPageNum)
                     .put("cachePath", "docstudio-out/" + outFile.getName()));
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.resolve(new JSObject().put("ok", false).put("error", "合并 PDF 失败：" + (e.getMessage() != null ? e.getMessage() : "文件可能已加密或损坏")));
             } finally {
                 pdf.close();
@@ -1221,7 +1221,7 @@ public class DocStudioPlugin extends Plugin {
                         .put("pageCount", outPageNum)
                         .put("cachePath", "docstudio-out/" + outFile.getName()));
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.resolve(new JSObject().put("ok", false).put("error", "拆分 PDF 失败：" + (e.getMessage() != null ? e.getMessage() : "页码格式错误")));
             } finally {
                 pdf.close();
@@ -1267,7 +1267,7 @@ public class DocStudioPlugin extends Plugin {
                         .put("pageCount", limit)
                         .put("truncated", total > limit));
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.resolve(new JSObject().put("ok", false).put("error", "PDF 转图片失败：" + (e.getMessage() != null ? e.getMessage() : "文件可能已加密或损坏")));
             }
         });
@@ -1296,7 +1296,7 @@ public class DocStudioPlugin extends Plugin {
                     .put("savedPath", savedPath)
                     .put("mimeType", mime)
                     .put("sizeBytes", bytes.length));
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.resolve(new JSObject().put("ok", false).put("error", "保存到相册失败：" + (e.getMessage() != null ? e.getMessage() : "写入异常")));
             }
         });
@@ -1367,7 +1367,7 @@ public class DocStudioPlugin extends Plugin {
                         stitched.recycle();
                     }
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.resolve(new JSObject().put("ok", false).put("error", "PDF 转长图失败：" + (e.getMessage() != null ? e.getMessage() : "内存不足或文件损坏")));
             }
         });
@@ -1430,7 +1430,7 @@ public class DocStudioPlugin extends Plugin {
                         .put("pageCount", limit)
                         .put("cachePath", "docstudio-out/" + outFile.getName()));
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.resolve(new JSObject().put("ok", false).put("error", "PDF 压缩失败：" + (e.getMessage() != null ? e.getMessage() : "文件可能已加密或损坏")));
             } finally {
                 pdf.close();
@@ -1494,7 +1494,7 @@ public class DocStudioPlugin extends Plugin {
                         .put("pageCount", limit)
                         .put("cachePath", "docstudio-out/" + outFile.getName()));
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.resolve(new JSObject().put("ok", false).put("error", "PDF 加水印失败：" + (e.getMessage() != null ? e.getMessage() : "文件可能已加密或损坏")));
             } finally {
                 pdf.close();

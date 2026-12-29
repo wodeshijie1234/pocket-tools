@@ -26,22 +26,45 @@
     <input id="file-input" type="file" multiple accept="video/*" hidden />
     <div id="maker">
     <section id="empty-state" class="home" aria-label="口袋妖怪首页">
-      <div class="home-inner home-3d">
+      <div class="home-inner home-3d home-wb">
         <header class="home-top home-top-3d">
-          <div class="brand"><img src="/app-icon.svg" alt="" width="36" height="36" /><span class="brand-name">口袋妖怪</span></div>
+          <div class="brand">
+            <img src="/app-icon.svg" alt="" width="40" height="40" />
+            <div class="brand-copy">
+              <span class="brand-name">口袋妖怪</span>
+              <small>YOUR EVERYDAY POCKET</small>
+            </div>
+          </div>
           <div class="home-meta home-meta-3d"><time id="home-date"></time>
             <button id="home-status" type="button" aria-label="打开服务状态监控"><span class="dot"></span><span>服务正常</span></button>
           </div>
         </header>
 
+        <button type="button" id="home-chat-mini" class="wb-hero-agent" data-tool="relay" data-home-relay="chat">
+          <div class="wb-hero-top">
+            <span class="wb-hero-pill">✦ 智能体工作台 · 全能模式</span>
+            <span class="wb-hero-enter">进入对话 ›</span>
+          </div>
+          <h2>说一句话，手机自动干活</h2>
+          <p>直连你的中转站大模型，支持跨应用控机、画交互动画、导出 Excel/Word 与后台定时执行。</p>
+          <div class="wb-hero-cta">
+            <span>💬 “帮我把今天短信汇总成 Excel 发给我”</span>
+            <span>→</span>
+          </div>
+        </button>
+
         <section class="home-section home-sd-sec" aria-labelledby="home-sched-title">
           <div class="home-section-head">
-            <h2 id="home-sched-title">定时任务</h2>
+            <h2 id="home-sched-title">⏰ 定时任务</h2>
             <button type="button" class="home-sec-more" id="home-sched-more" data-tool="schedtask"><span id="home-sched-count">全部</span><i data-lucide="chevron-right"></i></button>
           </div>
-          <div class="home-sd-card" id="home-sched-card">
+          <div class="home-sd-card wb-sched-card" id="home-sched-card">
             <div class="home-brief-placeholder">正在加载定时任务…</div>
           </div>
+        </section>
+
+        <section class="home-section home-mon-sec" aria-label="模型与站点状态监控">
+          <div class="wb-bento-2" id="home-mon-bento"></div>
         </section>
 
         <section class="home-section home-dd-sec" id="home-recent-section" aria-labelledby="home-recent-title">
@@ -54,7 +77,7 @@
 
         <section class="home-section home-brief-section" aria-labelledby="home-aihot-title">
           <div class="home-section-head">
-            <h2 id="home-aihot-title">今日 AI 开源风向标</h2>
+            <h2 id="home-aihot-title">🔥 今日 GitHub AI 开源风向标</h2>
             <button type="button" class="home-sec-more" id="home-aihot-more" data-tool="aihot"><span>完整热榜</span><i data-lucide="chevron-right"></i></button>
           </div>
           <div class="home-brief-card is-compact" id="home-aihot-preview">

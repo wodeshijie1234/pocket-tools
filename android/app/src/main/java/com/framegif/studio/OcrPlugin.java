@@ -33,51 +33,62 @@ public class OcrPlugin extends Plugin {
             return;
         }
         OCR_EXEC.execute(() -> {
-            byte[] bytes;
+            Bitmap bitmap = null;
+            TextRecognizer recognizer = null;
             try {
-                bytes = Base64.decode(b64, Base64.DEFAULT);
+                byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    call.resolve(err("图片无法解码"));
+                    return;
+                }
+                // Downscale to ~1600px longest edge: ML Kit accuracy plateaus well before that, speed & memory win.
+                int maxSide = Math.max(bounds.outWidth, bounds.outHeight);
+                int sample = 1;
+                while (maxSide / (sample * 2) >= 1600) sample *= 2;
+                BitmapFactory.Options o2 = new BitmapFactory.Options();
+                o2.inSampleSize = sample;
+                o2.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, o2);
+                if (bitmap == null) {
+                    call.resolve(err("图片无法解码"));
+                    return;
+                }
+                final Bitmap finalBmp = bitmap;
+                final TextRecognizer finalRec = TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build());
+                recognizer = finalRec;
+                InputImage image = InputImage.fromBitmap(finalBmp, 0);
+                finalRec.process(image)
+                        .addOnSuccessListener(visionText -> {
+                            try {
+                                JSObject ret = new JSObject();
+                                ret.put("ok", true);
+                                ret.put("text", visionText == null ? "" : visionText.getText());
+                                call.resolve(ret);
+                            } catch (Throwable t) {
+                                call.resolve(err("结果处理失败"));
+                            } finally {
+                                try { finalRec.close(); } catch (Throwable ignored) {}
+                                try { if (!finalBmp.isRecycled()) finalBmp.recycle(); } catch (Throwable ignored) {}
+                            }
+                        })
+                        .addOnFailureListener(e -> {
+                            try {
+                                String msg = e == null || e.getMessage() == null ? "识别失败" : e.getMessage();
+                                call.resolve(err(msg));
+                            } finally {
+                                try { finalRec.close(); } catch (Throwable ignored) {}
+                                try { if (!finalBmp.isRecycled()) finalBmp.recycle(); } catch (Throwable ignored) {}
+                            }
+                        });
             } catch (Throwable t) {
-                call.resolve(err("图片解码失败"));
-                return;
+                try { if (recognizer != null) recognizer.close(); } catch (Throwable ignored) {}
+                try { if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle(); } catch (Throwable ignored) {}
+                String msg = t.getMessage();
+                call.resolve(err("图片识字引擎异常：" + (msg == null || msg.trim().isEmpty() ? t.getClass().getSimpleName() : msg)));
             }
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                call.resolve(err("图片无法解码"));
-                return;
-            }
-            // Downscale to ~1600px longest edge: ML Kit accuracy plateaus well before that, speed wins.
-            int maxSide = Math.max(bounds.outWidth, bounds.outHeight);
-            int sample = 1;
-            while (maxSide / (sample * 2) >= 1600) sample *= 2;
-            BitmapFactory.Options o2 = new BitmapFactory.Options();
-            o2.inSampleSize = sample;
-            final Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, o2);
-            if (bitmap == null) {
-                call.resolve(err("图片无法解码"));
-                return;
-            }
-            final TextRecognizer recognizer =
-                    TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build());
-            InputImage image = InputImage.fromBitmap(bitmap, 0);
-            recognizer.process(image)
-                    .addOnSuccessListener(visionText -> {
-                        JSObject ret = new JSObject();
-                        ret.put("ok", true);
-                        ret.put("text", visionText == null ? "" : visionText.getText());
-                        recognizer.close();
-                        if (!bitmap.isRecycled()) bitmap.recycle();
-                        call.resolve(ret);
-                    })
-                    .addOnFailureListener(e -> {
-                        recognizer.close();
-                        if (!bitmap.isRecycled()) bitmap.recycle();
-                        JSObject ret = new JSObject();
-                        ret.put("ok", false);
-                        ret.put("error", e.getMessage() == null ? "识别失败" : e.getMessage());
-                        call.resolve(ret);
-                    });
         });
     }
 
