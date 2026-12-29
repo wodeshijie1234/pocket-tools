@@ -1,9 +1,19 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.3';
+export const APP_VERSION = '5.14.4';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.4',
+    date: '2026-12-29',
+    title: '修复满屏重复发短信误判失败 + 跳外部 App 返回卡「正在执行」+ 全路径日志落盘',
+    items: [
+      '修复同一会话满屏重复发送相同消息（如连续发多条「测试」）时，新消息顶掉顶部旧消息导致可见条数不变（如 4/4）而被误判 submitUnconfirmed 的问题；',
+      '修复对话发起「打开闲鱼」等跳转外部 App 任务后，手动返回本 App 一直卡在「正在执行」的问题：原生侧缓存完结结果并新增 pollGoalResult，切回前台瞬间自动同步完成状态；',
+      '补全控机入口与 stopSession 中止路径的诊断日志落盘，确保每一次调用（含取消/中止/跳转）均在「日志诊断」留存详细轨迹。'
+    ]
+  },
   {
     version: '5.14.3',
     date: '2026-12-29',

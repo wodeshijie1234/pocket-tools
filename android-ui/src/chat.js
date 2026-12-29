@@ -214,10 +214,23 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       let listenerHandle = null;
       let statusHandle = null;
       let traceHandle = null;
+      let pollTimer = null;
+      const pollNow = () => {
+        if (settled || typeof PhoneAgent.pollGoalResult !== 'function') return;
+        PhoneAgent.pollGoalResult({ requestId }).then(r => {
+          if (settled || !r?.done) return;
+          done(!!r.ok, String(r.summary || (r.ok ? '已完成' : '任务已结束')));
+        }).catch(() => {});
+      };
+      const onResumePoll = () => { pollNow(); };
+      window.addEventListener('frame-resume', onResumePoll);
+      pollTimer = setInterval(pollNow, 2000);
       const done = (ok, summary) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        window.removeEventListener('frame-resume', onResumePoll);
         for (const h of [listenerHandle, statusHandle, traceHandle]) {
           removeHandle(h);
         }

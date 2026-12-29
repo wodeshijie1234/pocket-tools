@@ -76,6 +76,8 @@ public class PhoneAgentPlugin extends Plugin {
     // pill's hide button reach the runner without going through the WebView bridge.
     private static volatile NativePhoneAgentRunner sRunner = null;
     private volatile String activeGoalId = "";
+    private final java.util.concurrent.ConcurrentHashMap<String, JSObject> completedGoalResults =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     public static void dispatchNotificationConfirm(boolean allowed) {
         NativePhoneAgentRunner r = sRunner;
@@ -1107,6 +1109,12 @@ public class PhoneAgentPlugin extends Plugin {
                     evt.put("summary", summary);
                     evt.put("ok", ok);
                     evt.put("requestId", requestId);
+                    evt.put("done", true);
+                    evt.put("ts", System.currentTimeMillis());
+                    if (!requestId.isEmpty()) {
+                        if (completedGoalResults.size() > 24) completedGoalResults.clear();
+                        completedGoalResults.put(requestId, evt);
+                    }
                     notifyListeners("goalResult", evt);
                 });
                 stopAudioCaptureInternal(true);
@@ -1118,6 +1126,30 @@ public class PhoneAgentPlugin extends Plugin {
         }
         JSObject ret = new JSObject();
         ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void pollGoalResult(PluginCall call) {
+        String requestId = call.getString("requestId", "").trim();
+        JSObject cached = requestId.isEmpty() ? null : completedGoalResults.get(requestId);
+        if (cached != null) {
+            call.resolve(cached);
+            return;
+        }
+        boolean running = nativeRunner != null && nativeRunner.isRunningTask();
+        boolean isCurrent = !requestId.isEmpty() && requestId.equals(activeGoalId);
+        JSObject ret = new JSObject();
+        if (!running && !isCurrent) {
+            ret.put("done", true);
+            ret.put("ok", false);
+            ret.put("summary", "任务已结束");
+            ret.put("requestId", requestId);
+        } else {
+            ret.put("done", false);
+            ret.put("running", running);
+            ret.put("requestId", requestId);
+        }
         call.resolve(ret);
     }
 

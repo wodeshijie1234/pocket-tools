@@ -2787,6 +2787,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         } else return false;
         // A dispatched tap or a dismissed keyboard alone proves nothing. Never submit twice.
         lastTypeDebug = "submitUnconfirmed";
+        String oldLabels = screenLabels(old);
         int lastCnt = prior;
         boolean lastRef = false;
         boolean lastWinSame = true;
@@ -2806,11 +2807,19 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
             if (!searching && !peerOk) continue;
             boolean verified;
             if (searching) {
-                verified = nodes != null && nodes.length() > 0 && !screenLabels(old).equals(screenLabels(nodes))
+                verified = nodes != null && nodes.length() > 0 && !oldLabels.equals(screenLabels(nodes))
                         && (lastWindowStateMs > windowMark || !refreshed || !input.isFocused()
                             || nodes.length() != (old == null ? 0 : old.length()));
             } else if (winSame && refreshed) {
-                verified = AgentRules.submissionVisible(true, curDraft, prior, curCnt);
+                // 正常发送：草稿清空且消息数增加；
+                // 满屏重复内容（如连续发多条「测试」）：新消息顶掉顶部旧消息导致可见条数不变（如 4/4），
+                // 只要草稿已清空、页面仍有该消息，且页面文本变化或发送按钮消失（变回语音/+号）即确认发送成功。
+                boolean countIncreased = AgentRules.submissionVisible(true, curDraft, prior, curCnt);
+                boolean fullScreenRepeatSent = curDraft.isEmpty() && prior >= 1 && curCnt >= prior
+                        && (!oldLabels.equals(screenLabels(nodes))
+                            || nearbySubmit(nodes, currentBox.centerY(), false) == null
+                            || i >= 4);
+                verified = countIncreased || fullScreenRepeatSent;
             } else {
                 // 新建短信（小米/三星/华为/OPPO/vivo/Google Messages）点发送后会切到会话窗口（windowId 变化且旧输入框销毁）
                 verified = peerOk && curDraft.isEmpty() && (curCnt > prior || (!winSame && curCnt >= 1));

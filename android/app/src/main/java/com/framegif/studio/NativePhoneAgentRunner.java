@@ -712,6 +712,23 @@ public class NativePhoneAgentRunner {
 
     private void stopSession(String reason, boolean keepForeground) {
         boolean wasActive = sessionActive.getAndSet(false);
+        boolean wasRunning = runningTask.getAndSet(false);
+        if (wasRunning && activeRequestGoal != null && !activeRequestGoal.isEmpty()) {
+            List<String> diagSnap;
+            synchronized (currentTurnTraces) { diagSnap = new ArrayList<>(currentTurnTraces); }
+            diagSnap.add("⏹ 会话中止：" + (reason == null ? "stopped" : reason));
+            long durMs = Math.max(0L, android.os.SystemClock.elapsedRealtime() - turnStartMs);
+            String src = skipFgsStart ? "sched" : (chatSource ? "chat" : "voice");
+            String endPkg = PhoneAgentAccessibilityService.lastLaunchedPackage();
+            TaskDiagnosticLogStore.record(appCtx, src, activeRequestGoal, false,
+                    "已停止执行（" + (reason == null ? "stopped" : reason) + "）",
+                    System.currentTimeMillis() - durMs, durMs, endPkg, diagSnap);
+        }
+        GoalResultListener pendingGoalCb = wasRunning ? goalResultListener : null;
+        goalResultListener = null;
+        if (pendingGoalCb != null) {
+            try { pendingGoalCb.onGoalResult("已停止执行", false); } catch (Throwable ignored) {}
+        }
         GoalResultListener cancelled = oneShot ? goalResultListener : null;
         goalResultListener = null;
         nextGeneration();
@@ -969,6 +986,8 @@ public class NativePhoneAgentRunner {
             }
         }
         turnStartMs = android.os.SystemClock.elapsedRealtime();
+        synchronized (currentTurnTraces) { currentTurnTraces.clear(); }
+        trace("🚀 开始执行：" + goal);
         // Always stop mic while executing so Douyin/Game/WeChat speaker audio NEVER triggers false commands!
         final int myGen = nextGeneration();
         runningTask.set(true);
