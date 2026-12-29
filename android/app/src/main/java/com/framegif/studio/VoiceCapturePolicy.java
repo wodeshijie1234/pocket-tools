@@ -12,6 +12,23 @@ final class VoiceCapturePolicy {
 
     VoiceCapturePolicy(boolean manual) { mayPause = manual; }
 
+    // Remember the working source for consecutive utterances, separately for
+    // foreground commands and wake-word detection. No device preference is persisted.
+    static final class InputRoute {
+        private final int primary, secondary;
+        private volatile int preferred;
+
+        InputRoute(int primary, int secondary) {
+            this.primary = preferred = primary;
+            this.secondary = secondary;
+        }
+
+        int preferred() { return preferred; }
+        int other(int source) { return source == primary ? secondary : primary; }
+        void signal(int source) { preferred = source; }
+        void failed(int source) { preferred = other(source); }
+    }
+
     boolean requestPause(long now, boolean playing) {
         if (!mayPause) return false;
         mayPause = false; // only on entry, never when the user starts another player later

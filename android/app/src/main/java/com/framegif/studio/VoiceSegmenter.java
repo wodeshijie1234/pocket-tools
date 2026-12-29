@@ -12,50 +12,105 @@ final class VoiceSegmenter {
     private final ArrayDeque<byte[]> preRoll = new ArrayDeque<>();
     private final boolean bargeIn;
     private AgentRules.VoiceGate gate;
-    private boolean first = true, blocked, speaking, overrun;
-    private int onset, voiced;
-    private long silenceMs, speechMs, zeroMs;
-    private double floor = 140, peak, max, sum, rms;
+    private boolean blocked, speaking, overrun, hasSignal, ready;
+    private static final int FRAME_MS = 64;
+    private static final int MAX_ONSET_GAP_MS = 128;
+    private static final double INITIAL_FLOOR = 14;
+    private int voiced;
+    private long silenceMs, speechMs, zeroMs, onsetGapMs, onsetSpanMs;
+    private double floor = INITIAL_FLOOR, peak, max, sum, rms;
+    private boolean lastBroadband;
 
     VoiceSegmenter(boolean bargeIn) { this.bargeIn = bargeIn; }
     boolean speaking() { return speaking; }
     double level() { return rms; }
     long duration() { return pcm.size() * 500L / SAMPLE_RATE; }
 
+    // Show low microphone levels even before the speech detector opens.
+    float meter() {
+        if (blocked || rms <= 1) return 0f;
+        return (float) Math.min(1, Math.log1p(Math.max(0, rms - floor * .75) / 25) / Math.log(61));
+    }
+
+    private void clearCandidate() {
+        voiced = 0;
+        speechMs = onsetGapMs = onsetSpanMs = 0;
+        peak = max = sum = 0;
+    }
+
     private void reset() {
         speaking = false;
-        silenceMs = speechMs = zeroMs = 0;
-        onset = voiced = 0;
-        rms = peak = max = sum = 0;
-        floor = 140;
+        silenceMs = zeroMs = 0;
+        rms = 0;
+        lastBroadband = false;
+        floor = INITIAL_FLOOR;
+        clearCandidate();
         pcm.reset();
         preRoll.clear();
     }
 
+    private void addVoiced(long ms) {
+        max = Math.max(max,rms);
+        peak = Math.max(rms,peak*.96+rms*.04);
+        sum += rms;
+        voiced++;
+        speechMs += ms;
+    }
+
     Event accept(short[] frame, int n, int sensitivity, boolean media) {
-        boolean changed = first || blocked != media;
+        boolean changed = blocked != media;
         if (changed) {
-            first = false;
+            ready = false;
             blocked = media;
             reset();
         }
         if (blocked) return changed ? Event.MEDIA : Event.NONE;
         if (!speaking) {
             AgentRules.VoiceGate next = AgentRules.VoiceGate.forLevel(bargeIn ? Math.max(1, sensitivity) : sensitivity);
-            if (gate != next) { gate = next; onset = 0; }
+            if (gate != next) { gate = next; clearCandidate(); }
         }
         long ms = Math.max(1L, n * 1000L / SAMPLE_RATE);
-        int crossings = 0;
+        // Remove DC bias before measuring level and zero crossings. A biased quiet mic
+        // otherwise never crosses zero and can turn even loud speech into "silence".
+        long total = 0;
         double squares = 0;
         for (int i=0; i<n; i++) {
+            total += frame[i];
             squares += (double)frame[i]*frame[i];
-            if (i>0 && (frame[i]>=0)!=(frame[i-1]>=0)) crossings++;
         }
-        rms = Math.sqrt(squares/n);
+        double mean = (double)total/n;
+        double lastLevel = rms;
+        rms = Math.sqrt(Math.max(0, squares/n - mean*mean));
         zeroMs = rms <= 1 ? zeroMs + ms : 0;
-        if (zeroMs >= 3500) return Event.MIC_SILENT;
+        boolean becameReady = !ready && rms > 1;
+        if (becameReady) ready = hasSignal = true;
+        // A silenced source at startup should be retried promptly. Normal quiet pauses
+        // from a working mic with a hardware noise gate must not keep reopening it.
+        if (zeroMs >= (hasSignal ? 8000 : 1536) && !speaking) return Event.MIC_SILENT;
+        // A steady mains hum or broadband hiss must not start a recording or
+        // indefinitely postpone the end of a real one. Keep all samples in the PCM.
+        int crossings = 0;
+        for (int i=1; i<n; i++) {
+            if ((frame[i]>=mean)!=(frame[i-1]>=mean)) crossings++;
+        }
+        double zcr = (double)crossings/Math.max(1,n-1);
+        boolean voiceBand = zcr >= .009 && zcr <= .42;
+        // At mic startup the room itself can be louder than the default floor.
+        // Learn steady broadband noise from consecutive similar frames, without
+        // waiting for a silent calibration period or sacrificing an opening vowel.
+        boolean broadband = zcr >= .1;
+        boolean steadyNoise = broadband && lastBroadband && lastLevel > 0
+                && Math.abs(rms - lastLevel) <= .22 * lastLevel;
+        lastBroadband = broadband;
+        boolean speechLike = voiceBand && !steadyNoise;
+        if (steadyNoise && !speaking && !overrun && voiced == 1 && max <= rms*1.3) {
+            // The first frame was also background. Otherwise freeze the noise
+            // estimate across gaps so a soft second syllable remains audible.
+            clearCandidate();
+            floor = Math.max(floor, rms);
+        }
         if (overrun) {
-            silenceMs = rms < gate.minOnset * 0.6 ? silenceMs + ms : 0;
+            silenceMs = !speechLike || rms < Math.max(gate.minOnset, floor*gate.holdRatio) ? silenceMs + ms : 0;
             return silenceMs >= VoiceCapturePolicy.END_PAUSE_MS ? Event.REJECT : Event.NONE;
         }
         byte[] raw = new byte[n*2];
@@ -66,24 +121,40 @@ final class VoiceSegmenter {
         if (!speaking) {
             preRoll.addLast(raw);
             if (preRoll.size() > 8) preRoll.removeFirst();
-            // Do not calibrate the noise floor on the user's opening syllables.
             double threshold = Math.max(gate.minOnset + (bargeIn ? 80 : 0), Math.min(gate.maxOnset, floor*gate.onsetRatio));
-            double zcr = (double) crossings / Math.max(1,n-1);
-            if (rms >= threshold && zcr >= .008 && zcr <= .52) {
-                if (++onset >= gate.frames) {
+            // Count voiced time across short syllable gaps. Do not lose the opening
+            // frames from the peak, mean or duration checks at the end of the phrase.
+            if (voiced > 0) onsetSpanMs += ms;
+            if (onsetSpanMs > gate.frames*FRAME_MS + MAX_ONSET_GAP_MS*2) clearCandidate();
+            // Once a syllable has crossed the opening threshold, count its quieter
+            // vowels against the hold threshold, not as another independent onset.
+            double required = voiced == 0 ? threshold
+                    : Math.max(Math.min(max*.08, gate.maxOnset*.5),
+                            Math.max(gate.minOnset*.75, Math.min(threshold, floor*gate.holdRatio)));
+            if (rms >= required && speechLike) {
+                if (voiced == 0) onsetSpanMs = ms;
+                onsetGapMs = 0;
+                addVoiced(ms);
+                int requiredMs = gate.frames*FRAME_MS;
+                if (max >= threshold*2.5 && !bargeIn) requiredMs = gate.minMs;
+                if (speechMs >= requiredMs) {
                     speaking = true;
-                    speechMs = gate.frames*ms;
-                    peak = max = sum = rms;
-                    voiced = 1;
                     for (byte[] chunk : preRoll) pcm.write(chunk,0,chunk.length);
                     preRoll.clear();
                     return Event.START;
                 }
             } else {
-                onset = 0;
-                floor = .90*floor + .10*Math.min(rms, gate == AgentRules.VoiceGate.SENSITIVE ? 420 : 880);
+                if (voiced > 0) {
+                    onsetGapMs += ms;
+                    if (onsetGapMs > MAX_ONSET_GAP_MS) clearCandidate();
+                }
+                if (voiced == 0) {
+                    double weight = rms < floor ? .28 : .10;
+                    double ambient = Math.min(rms, Math.max(48, floor * 3));
+                    floor = Math.max(4, floor + weight * (ambient - floor));
+                }
             }
-            return changed ? Event.READY : Event.NONE;
+            return becameReady ? Event.READY : Event.NONE;
         }
         pcm.write(raw,0,raw.length);
         if (duration() >= VoiceCapturePolicy.MAX_UTTERANCE_MS) {
@@ -91,20 +162,21 @@ final class VoiceSegmenter {
             reset();
             return Event.TOO_LONG;
         }
-        double hold = Math.max(Math.max(gate.minOnset*.58, floor*gate.holdRatio), Math.min(peak*.28, gate.maxOnset*.65));
-        if (rms >= hold) {
-            max = Math.max(max,rms);
-            peak = Math.max(rms,peak*.96+rms*.04);
-            sum += rms;
-            voiced++;
-            speechMs += ms;
+        double hold = Math.max(Math.max(gate.minOnset*.75, floor*gate.holdRatio), Math.min(peak*.18, gate.maxOnset*.65));
+        if (speechLike && rms >= hold) {
+            addVoiced(ms);
+            silenceMs = 0;
+        } else if (voiceBand && rms > lastLevel*1.1 && rms >= Math.max(gate.minOnset*.5, floor*1.22)
+                && rms >= Math.min(peak*.08, gate.maxOnset*.5)) {
+            // Once the speaker is established, let a quieter rising syllable
+            // postpone the endpoint without using it to qualify a new command.
             silenceMs = 0;
         } else silenceMs += ms;
         return VoiceCapturePolicy.complete(duration(),silenceMs,false) ? Event.END : Event.NONE;
     }
 
     byte[] finish(boolean manualEnd, boolean media) {
-        if (blocked || media || overrun || !speaking || pcm.size()<6400 || voiced==0
+        if (blocked || media || overrun || !speaking || pcm.size()<4096 || voiced==0
                 || !VoiceCapturePolicy.complete(duration(),silenceMs,manualEnd)
                 || !gate.accepts(speechMs,floor,max,sum/voiced)) return null;
         return pcm.toByteArray();

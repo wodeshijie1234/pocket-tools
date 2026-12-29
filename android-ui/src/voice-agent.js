@@ -389,9 +389,9 @@ export function createVoiceAgentController({ showToast, navigate }) {
     voiceLevel = 0;
     if (!sessionActive || showKeyboard) return;
     if (evt?.mediaDuring || evt?.empty || !evt?.base64) {
-      liveCaption = '持续聆听中，随时可以直接说…';
+      liveCaption = evt?.missingInput ? '暂未收到麦克风信号，正在切换录音通道…' : '正在准备麦克风…';
       renderOverlay();
-      scheduleNextListen(150);
+      scheduleNextListen(evt?.missingInput ? 500 : 150);
       return;
     }
     const mySttGen = runGen;
@@ -496,7 +496,9 @@ function withHardTimeout(promise, ms, errMsg) {
     listenersInitPromise = (async () => {
     try {
       listeners.push(await PhoneAgent.addListener('voiceLevel', evt => {
-        voiceLevel = Number(evt?.level || 0);
+        if (!sessionActive || showKeyboard || !listening || mediaBlocked ||
+            (evt?.captureId != null && evt.captureId !== (nativeMode ? 0 : captureId))) return;
+        voiceLevel = Math.max(0, Math.min(1, Number(evt?.level) || 0));
         updateWaveDom();
       }));
       listeners.push(await PhoneAgent.addListener('voiceImageCancelled', evt => {
@@ -553,7 +555,15 @@ function withHardTimeout(promise, ms, errMsg) {
       listeners.push(await PhoneAgent.addListener('voiceState', evt => {
         if (!sessionActive || showKeyboard || running || transcribing ||
             (evt?.captureId != null && (nativeMode ? evt.captureId !== 0 : evt.captureId !== captureId))) return;
+        if (evt?.state === 'no_signal') {
+          voiceLevel = 0;
+          mediaBlocked = speakingNow = false;
+          liveCaption = '暂未收到麦克风信号，正在切换录音通道…';
+          renderOverlay();
+          return;
+        }
         if (evt?.state === 'media' || evt?.state === 'too_long') {
+          voiceLevel = 0;
           speakingNow = false;
           listening = true;
           mediaBlocked = evt.state === 'media';
@@ -566,7 +576,7 @@ function withHardTimeout(promise, ms, errMsg) {
           speakingNow = false;
           listening = true;
           // The native runner may have just restored a question awaiting a spoken answer.
-          if (!nativeMode || !liveCaption || /准备麦克风|外放保护/.test(liveCaption)) liveCaption = '正在聆听，请说指令…';
+          if (!nativeMode || !liveCaption || /准备麦克风|外放保护|暂未收到麦克风信号/.test(liveCaption)) liveCaption = '正在聆听，请说指令…';
           renderOverlay();
           return;
         }
@@ -632,7 +642,7 @@ function withHardTimeout(promise, ms, errMsg) {
   function updateWaveDom() {
     const wave = overlay?.querySelector('#sd-wave');
     if (!wave) return;
-    wave.style.setProperty('--sd-lvl', String(listening ? Math.max(0.18, voiceLevel) : 0.2));
+    wave.style.setProperty('--sd-lvl', String(listening && !mediaBlocked ? voiceLevel : 0));
   }
 
   function scheduleNextListen(delayMs = 1100) {
@@ -718,6 +728,7 @@ function withHardTimeout(promise, ms, errMsg) {
   async function beginListening(manual = false) {
     if (!sessionActive || showKeyboard || running || transcribing || listening) return;
     const id = ++captureId;
+    voiceLevel = 0;
     const current = () => id === captureId && sessionActive && !showKeyboard && !running && !transcribing;
     if (typeof window.__mockPhoneAgent?.startAudioCapture === 'function') {
       listening = true;

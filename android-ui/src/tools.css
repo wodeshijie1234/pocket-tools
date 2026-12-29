@@ -273,11 +273,10 @@ body.in-tool {overflow:hidden}
 @keyframes skydive-pop {from{opacity:0;transform:translateY(14px) scale(.96)}to{opacity:1;transform:none}}
 .skydive-capsule {display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:999px;background:rgba(14,18,28,.9);color:#f8fafc;border:1px solid rgba(129,140,248,.45);box-shadow:0 14px 36px rgba(0,0,0,.42),0 0 24px rgba(129,140,248,.24);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}
 .sd-wave-btn {--sd-lvl:.35;width:36px;height:36px;border-radius:50%;border:0;padding:0;flex:none;background:conic-gradient(from 0deg,#38bdf8,#818cf8,#ec4899,#34d399,#38bdf8);display:flex;align-items:center;justify-content:center;gap:2.5px;cursor:pointer}
-.sd-wave-btn i {width:2.5px;height:14px;border-radius:99px;background:#fff;transform:scaleY(calc(.35 + var(--sd-lvl) * .85));transition:transform .09s ease}
-.skydive-layer.is-listening .sd-wave-btn i:nth-child(odd) {animation:sd-bar .55s ease-in-out infinite alternate}
-.skydive-layer.is-listening .sd-wave-btn i:nth-child(even) {animation:sd-bar .55s ease-in-out .22s infinite alternate}
+.sd-wave-btn i {width:2.5px;height:14px;border-radius:99px;background:#fff;transform:scaleY(calc(.22 + var(--sd-lvl) * 1.15));transition:transform .075s ease-out}
+.sd-wave-btn i:first-child,.sd-wave-btn i:last-child {height:9px}
+.sd-wave-btn i:nth-child(3) {height:19px}
 .skydive-layer.is-running .sd-wave-btn {background:linear-gradient(135deg,#ef4444,#f97316)}
-@keyframes sd-bar {from{height:6px}to{height:18px}}
 .sd-caption {flex:1;min-width:0;font-size:0.84rem;color:#f1f5f9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sd-icon-btn {width:32px;height:32px;border-radius:50%;border:0;background:rgba(255,255,255,.12);color:#e2e8f0;font-size:0.9rem;display:grid;place-items:center;flex:none;cursor:pointer}
 .sd-icon-btn.active {background:rgba(56,189,248,.28);color:#7dd3fc}

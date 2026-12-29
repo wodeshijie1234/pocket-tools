@@ -1,9 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.9.5';
+export const APP_VERSION = '5.9.6';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.9.6',
+    date: '2026-12-29',
+    title: '切后台不断流 + 纠偏发送 + 完成态绿勾彩球 + 语音收音分段重构',
+    items: ['新增后台流式保活、推理/过程标题吸顶、上滑停跟与回底小箭头、输出中纠偏发送；悬浮胶囊支持「收起」成彩球，聊天控机完成后彩球转绿勾完成态并自动还原屏幕；同步升级语音 PCM 收音分段与防干扰引擎。']
+  },
   {
     version: '5.9.5',
     date: '2026-12-29',

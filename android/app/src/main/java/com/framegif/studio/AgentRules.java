@@ -7,11 +7,12 @@ import java.util.regex.Pattern;
 final class AgentRules {
     private AgentRules() {}
 
-    // RMS thresholds for the AGC-off capture path. Freeze the profile at speech onset.
+    // RMS in signed 16-bit PCM. Keep the hardware floor low and discriminate by
+    // signal-to-noise ratio so quiet microphones do not have to reach a fixed loudness.
     enum VoiceGate {
-        SENSITIVE(380,1100,2.25,2,1.65,460,260,2.45,1.65,180),
-        BALANCED(580,1500,2.8,3,2.15,680,380,2.9,2.0,240),
-        STRONG(820,2100,3.25,4,2.45,1020,580,3.5,2.35,300);
+        SENSITIVE(32, 800,1.65,2,1.28, 52,24,1.95,1.40,128),
+        BALANCED (55,1150,2.05,3,1.48, 85,36,2.55,1.75,160),
+        STRONG   (85,1600,2.60,4,1.75,140,60,3.20,2.10,192);
 
         final int minOnset,maxOnset,frames,minPeak,minAverage,minMs;
         final double onsetRatio,holdRatio,peakRatio,averageRatio;

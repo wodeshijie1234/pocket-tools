@@ -245,7 +245,7 @@ with tempfile.TemporaryDirectory(prefix="share-check-") as temp:
         } catch(IllegalArgumentException expected) {}
     }
  }''')
- classes = ["SpreadsheetWriter","VoicePlaybackGuard","AgentRules","FileDelivery","FileShareDriver","TaskTime","VoiceCapturePolicy","VoiceSegmenter"]
+ classes = ["SpreadsheetWriter","VoicePlaybackGuard","AgentRules","FileDelivery","FileShareDriver","TaskTime","VoiceCapturePolicy","VoiceSegmenter","VoicePcm"]
  tests = ["AgentRulesTest","FileDeliveryTest","VoiceCapturePolicyTest"]
  subprocess.run([jdk_tool("javac"),"-encoding","UTF-8","-d",str(d),
                  *(str(J/(name+".java")) for name in classes),

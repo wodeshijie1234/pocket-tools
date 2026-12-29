@@ -61,7 +61,10 @@ public class PhoneAgentPlugin extends Plugin {
     private final java.util.concurrent.atomic.AtomicReference<AudioRecord> activeAudioRecord =
             new java.util.concurrent.atomic.AtomicReference<>();
     private volatile int antiInterferenceLevel = 1;
-    private final AtomicInteger consecutiveZeroBreaks = new AtomicInteger(0);
+    private final VoiceCapturePolicy.InputRoute commandInput = new VoiceCapturePolicy.InputRoute(
+            MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION);
+    private final VoiceCapturePolicy.InputRoute standbyInput = new VoiceCapturePolicy.InputRoute(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC);
     private volatile Thread audioThread;
     private NativePhoneAgentRunner nativeRunner;
 
@@ -1065,8 +1068,18 @@ public class PhoneAgentPlugin extends Plugin {
             if (minBuf <= 0) return "当前设备不支持 16kHz 麦克风录音";
             final AudioManager am = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
             final int bufBytes = Math.max(minBuf * 2, 6400);
-            AudioRecord opened = openAudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, sampleRate, bufBytes);
-            if (opened == null) opened = openAudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, bufBytes);
+            boolean standby = nativeCapture && nativeRunner.isWaitingForWakeWord();
+            // Preserve device gain for active commands. Some devices successfully open
+            // a source but return digital silence, so also switch on a failed read.
+            boolean filteredMode = standby || bargeInMode;
+            VoiceCapturePolicy.InputRoute route = filteredMode ? standbyInput : commandInput;
+            int source = route.preferred();
+            AudioRecord opened = openAudioRecord(source, sampleRate, bufBytes);
+            if (opened == null) {
+                source = route.other(source);
+                opened = openAudioRecord(source, sampleRate, bufBytes);
+            }
+            final int usedSource = source;
             if (opened == null) return "麦克风初始化失败，请检查是否被其他应用占用";
             final AudioRecord recorder = opened;
             final int mySeq = captureSeq.incrementAndGet();
@@ -1079,30 +1092,50 @@ public class PhoneAgentPlugin extends Plugin {
             audioThread = new Thread(() -> {
                 final short[] frame = new short[1024];
                 VoiceSegmenter audio = new VoiceSegmenter(bargeInMode);
-                final AcousticEchoCanceler aec = attachAec(recorder);
-                final NoiseSuppressor ns = attachNs(recorder);
-                final AutomaticGainControl agc = disableAgc(recorder);
+                // Extra hardware processing can mute an already quiet mic. The playback
+                // guard still runs in all modes, independently of these optional effects.
+                boolean extraFiltering = filteredMode && usedSource == MediaRecorder.AudioSource.VOICE_RECOGNITION;
+                final AcousticEchoCanceler aec = extraFiltering ? attachAec(recorder) : null;
+                final NoiseSuppressor ns = extraFiltering ? attachNs(recorder) : null;
+                final AutomaticGainControl agc = extraFiltering ? disableAgc(recorder) : null;
                 long lastLevelMs = 0L;
                 byte[] accepted = null;
+                boolean missingInput = false;
+                int filled = 0;
+                long lastFrameMs = android.os.SystemClock.elapsedRealtime();
                 try (VoicePlaybackGuard playback = new VoicePlaybackGuard(am, mainHandler, manual)) {
                     while (captureSeq.get() == mySeq && recordingAudio.get()) {
-                        int n = recorder.read(frame, 0, frame.length);
+                        // A blocking read may never return on a stalled input. Assemble
+                        // complete 64 ms frames so short reads never distort the detector.
+                        int n = recorder.read(frame, filled, frame.length - filled, AudioRecord.READ_NON_BLOCKING);
                         if (captureSeq.get() != mySeq || discardAudio.get()) return;
                         if (!recordingAudio.get()) break;
-                        if (n < 0) break;
-                        if (n == 0) continue;
+                        long readMs = android.os.SystemClock.elapsedRealtime();
+                        if (n < 0 || readMs - lastFrameMs > 1500) {
+                            missingInput = true;
+                            break;
+                        }
+                        filled += n;
+                        if (filled < frame.length) {
+                            android.os.SystemClock.sleep(Math.max(4, (frame.length - filled) * 1000 / sampleRate));
+                            continue;
+                        }
+                        filled = 0;
+                        lastFrameMs = readMs;
                         boolean blocked = playback.blocked(audio.speaking());
-                        VoiceSegmenter.Event event = audio.accept(frame, n, antiInterferenceLevel, blocked);
+                        VoiceSegmenter.Event event = audio.accept(frame, frame.length, antiInterferenceLevel, blocked);
                         if (captureSeq.get() != mySeq) return;
                         speechActiveNow = audio.speaking();
                         if (event == VoiceSegmenter.Event.END || event == VoiceSegmenter.Event.REJECT) break;
                         if (event == VoiceSegmenter.Event.MIC_SILENT) {
-                            if (consecutiveZeroBreaks.incrementAndGet() >= 2 && nativeCapture && nativeRunner.shouldListenOnResume())
-                                nativeRunner.notifyMicOccupied();
+                            missingInput = true;
                             break;
                         }
                         if (event == VoiceSegmenter.Event.MEDIA) captureState(nativeCapture, captureId, "media");
-                        if (event == VoiceSegmenter.Event.READY) captureState(nativeCapture, captureId, "ready");
+                        if (event == VoiceSegmenter.Event.READY) {
+                            route.signal(usedSource);
+                            captureState(nativeCapture, captureId, "ready");
+                        }
                         if (event == VoiceSegmenter.Event.TOO_LONG) captureState(nativeCapture, captureId, "too_long");
                         if (event == VoiceSegmenter.Event.START) {
                             if (bargeInMode && !nativeCapture) {
@@ -1115,11 +1148,11 @@ public class PhoneAgentPlugin extends Plugin {
                         long now = System.currentTimeMillis();
                         if (blocked || audio.level() > 1.0) lastAudioSignalMs = now;
                         if (blocked) continue;
-                        if (audio.level() > 1.0) consecutiveZeroBreaks.set(0);
-                        if (now - lastLevelMs >= 75L && (!nativeCapture || !nativeRunner.isWaitingForWakeWord())) {
+                        if (now - lastLevelMs >= 55L && (!nativeCapture || !nativeRunner.isWaitingForWakeWord())) {
                             lastLevelMs = now;
-                            float norm = Math.min(1f, (float)(audio.level() / 2200.0));
+                            float norm = audio.meter();
                             JSObject lvl = new JSObject();
+                            lvl.put("captureId", captureId);
                             lvl.put("level", norm);
                             notifyListeners("voiceLevel", lvl);
                             if (nativeCapture && nativeRunner.shouldListenOnResume()) {
@@ -1128,9 +1161,10 @@ public class PhoneAgentPlugin extends Plugin {
                             }
                         }
                     }
-                    if (captureSeq.get() == mySeq && !discardAudio.get())
+                    if (!missingInput && captureSeq.get() == mySeq && !discardAudio.get())
                         accepted = audio.finish(!recordingAudio.get(), playback.blocked(audio.speaking()));
                 } catch (RuntimeException failure) {
+                    missingInput = true;
                     accepted = null;
                 } finally {
                     if (captureSeq.get() == mySeq) {
@@ -1147,12 +1181,11 @@ public class PhoneAgentPlugin extends Plugin {
 
                 if (discardAudio.get() || captureSeq.get() != mySeq) return;
                 long elapsedMs = audio.duration();
-                byte[] wav = null;
-                if (accepted != null) {
-                    byte[] trimmed = trimSilencePcm(accepted, sampleRate);
-                    normalizePcmInPlace(trimmed);
-                    wav = wrapPcmAsWav(trimmed, sampleRate, 1, 16);
+                if (missingInput) {
+                    route.failed(usedSource);
+                    captureState(nativeCapture, captureId, "no_signal");
                 }
+                byte[] wav = VoicePcm.toWav(accepted);
                 if (captureSeq.get() != mySeq) return;
                 if (nativeCapture) {
                     synchronized (nativeRunner) {
@@ -1164,6 +1197,7 @@ public class PhoneAgentPlugin extends Plugin {
                 JSObject evt = new JSObject();
                 evt.put("captureId", captureId);
                 evt.put("empty", wav == null);
+                evt.put("missingInput", missingInput);
                 evt.put("durationMs", elapsedMs);
                 evt.put("bytes", wav == null ? 0 : wav.length);
                 if (wav != null) evt.put("base64", Base64.encodeToString(wav, Base64.NO_WRAP));
@@ -1292,113 +1326,6 @@ public class PhoneAgentPlugin extends Plugin {
         if (discard && recToStop != null && !isMain && t != null && t.isAlive() && t != Thread.currentThread()) {
             try { t.join(350L); } catch (InterruptedException ignored) {}
         }
-    }
-
-    /**
-     * Trims dead leading and trailing silence (leaving 120ms padding) so STT upload is smaller,
-     * faster, more accurate, and costs half as many billed seconds!
-     */
-    private static byte[] trimSilencePcm(byte[] pcm, int sampleRate) {
-        if (pcm == null || pcm.length < 6400) return pcm;
-        int winBytes = (sampleRate / 50) * 2; // 20ms window = 640 bytes
-        int totalWins = pcm.length / winBytes;
-        if (totalWins < 8) return pcm;
-        double[] winRms = new double[totalWins];
-        double maxRms = 0.0;
-        for (int w = 0; w < totalWins; w++) {
-            int off = w * winBytes;
-            double sum = 0.0;
-            int samples = winBytes / 2;
-            for (int i = 0; i < samples; i++) {
-                int s = (pcm[off + i * 2] & 0xff) | (pcm[off + i * 2 + 1] << 8);
-                sum += (double) s * (double) s;
-            }
-            winRms[w] = Math.sqrt(sum / samples);
-            if (winRms[w] > maxRms) maxRms = winRms[w];
-        }
-        double cut = Math.max(120.0, Math.min(320.0, maxRms * 0.14));
-        int startW = 0;
-        while (startW < totalWins - 1 && winRms[startW] < cut) startW++;
-        int endW = totalWins - 1;
-        while (endW > startW && winRms[endW] < cut) endW--;
-        int padWins = 6; // 120ms padding on both ends
-        int sByte = Math.max(0, (startW - padWins) * winBytes);
-        int eByte = Math.min(pcm.length, (endW + padWins + 1) * winBytes);
-        int len = (eByte - sByte) & ~1;
-        if (len < 3200 || len >= pcm.length - winBytes * 2) return pcm;
-        byte[] out = new byte[len];
-        System.arraycopy(pcm, sByte, out, 0, len);
-        return out;
-    }
-
-    private static void normalizePcmInPlace(byte[] pcm) {
-        int count = pcm.length / 2;
-        if (count < 16) return;
-        // 1. Remove microphone DC offset bias before peak-normalizing
-        long sum = 0L;
-        for (int i = 0; i + 1 < pcm.length; i += 2) {
-            short s = (short) ((pcm[i] & 0xff) | (pcm[i + 1] << 8));
-            sum += s;
-        }
-        int dc = (int) (sum / count);
-        int peak = 0;
-        for (int i = 0; i + 1 < pcm.length; i += 2) {
-            int s = (short) ((pcm[i] & 0xff) | (pcm[i + 1] << 8)) - dc;
-            if (s > 32767) s = 32767;
-            else if (s < -32768) s = -32768;
-            if (dc != 0) {
-                pcm[i] = (byte) (s & 0xff);
-                pcm[i + 1] = (byte) ((s >> 8) & 0xff);
-            }
-            int a = Math.abs(s);
-            if (a > peak) peak = a;
-        }
-        if (peak < 900 || peak >= 22000) return;
-        float gain = Math.min(2.2f, 22000f / peak);
-        if (gain <= 1.15f) return;
-        for (int i = 0; i + 1 < pcm.length; i += 2) {
-            int s = (pcm[i] & 0xff) | (pcm[i + 1] << 8);
-            int v = Math.round(s * gain);
-            if (v > 32767) v = 32767;
-            else if (v < -32768) v = -32768;
-            pcm[i] = (byte) (v & 0xff);
-            pcm[i + 1] = (byte) ((v >> 8) & 0xff);
-        }
-    }
-
-    private static byte[] wrapPcmAsWav(byte[] pcm, int sampleRate, int channels, int bitsPerSample) {
-        int dataLen = pcm.length;
-        int totalDataLen = dataLen + 36;
-        int byteRate = sampleRate * channels * bitsPerSample / 8;
-        int blockAlign = channels * bitsPerSample / 8;
-        byte[] out = new byte[44 + dataLen];
-        out[0] = 'R'; out[1] = 'I'; out[2] = 'F'; out[3] = 'F';
-        out[4] = (byte) (totalDataLen & 0xff);
-        out[5] = (byte) ((totalDataLen >> 8) & 0xff);
-        out[6] = (byte) ((totalDataLen >> 16) & 0xff);
-        out[7] = (byte) ((totalDataLen >> 24) & 0xff);
-        out[8] = 'W'; out[9] = 'A'; out[10] = 'V'; out[11] = 'E';
-        out[12] = 'f'; out[13] = 'm'; out[14] = 't'; out[15] = ' ';
-        out[16] = 16; out[17] = 0; out[18] = 0; out[19] = 0;
-        out[20] = 1; out[21] = 0; // PCM
-        out[22] = (byte) channels; out[23] = 0;
-        out[24] = (byte) (sampleRate & 0xff);
-        out[25] = (byte) ((sampleRate >> 8) & 0xff);
-        out[26] = (byte) ((sampleRate >> 16) & 0xff);
-        out[27] = (byte) ((sampleRate >> 24) & 0xff);
-        out[28] = (byte) (byteRate & 0xff);
-        out[29] = (byte) ((byteRate >> 8) & 0xff);
-        out[30] = (byte) ((byteRate >> 16) & 0xff);
-        out[31] = (byte) ((byteRate >> 24) & 0xff);
-        out[32] = (byte) blockAlign; out[33] = 0;
-        out[34] = (byte) bitsPerSample; out[35] = 0;
-        out[36] = 'd'; out[37] = 'a'; out[38] = 't'; out[39] = 'a';
-        out[40] = (byte) (dataLen & 0xff);
-        out[41] = (byte) ((dataLen >> 8) & 0xff);
-        out[42] = (byte) ((dataLen >> 16) & 0xff);
-        out[43] = (byte) ((dataLen >> 24) & 0xff);
-        System.arraycopy(pcm, 0, out, 44, dataLen);
-        return out;
     }
 
     private void destroyRecognizerLocked() {

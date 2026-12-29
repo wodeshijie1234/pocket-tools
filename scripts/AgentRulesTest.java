@@ -73,8 +73,12 @@ public class AgentRulesTest {
         check(!AgentRules.publicSearch("不要联网查今天的天气"), "no network request");
         check(AgentRules.lookupApps("用彩云天气看看气温")[0].equals("彩云天气"), "named weather app");
         AgentRules.VoiceGate low=AgentRules.VoiceGate.forLevel(0), normal=AgentRules.VoiceGate.forLevel(1), high=AgentRules.VoiceGate.forLevel(2);
-        check(low.accepts(210,100,500,300) && !normal.accepts(210,100,500,300),"quiet voice");
-        check(normal.accepts(300,150,800,410) && !high.accepts(300,150,800,410),"moderate voice");
+        check(low.accepts(210,100,500,300) && normal.accepts(210,100,500,300),"quiet voice can pass balanced");
+        check(normal.accepts(300,150,800,410) && high.accepts(300,150,800,410),"moderate voice can pass strong");
+        check(low.accepts(192,12,72,40) && !normal.accepts(192,12,72,40),"low-gain device, sensitive");
+        check(normal.accepts(256,30,125,75) && !high.accepts(256,30,125,75),"low-gain device, balanced");
+        check(low.accepts(320,140,310,215) && !normal.accepts(320,140,310,215),"distinguish noisy room");
+        check(normal.accepts(320,140,410,260) && !high.accepts(320,140,410,260),"strong rejects poor SNR");
         check(high.accepts(410,200,1300,780) && !high.accepts(410,480,1300,780),"strong noise protection");
         check(low.frames<normal.frames && normal.frames<high.frames && !low.accepts(90,10,3000,1000),"short impulses");
         check(AgentRules.VoiceGate.forLevel(99)==normal,"unknown voice level");

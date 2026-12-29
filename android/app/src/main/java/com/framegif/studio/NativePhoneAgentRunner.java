@@ -712,13 +712,18 @@ public class NativePhoneAgentRunner {
         if (!shouldListenOnResume()) return;
         boolean media = "media".equals(state);
         if (isWaitingForWakeWord()) {
-            if (media || "ready".equals(state)) VoiceAgentForegroundService.updateStatus(appCtx, media
+            if ("no_signal".equals(state)) {
+                VoiceAgentForegroundService.updateStatus(appCtx, "唤醒暂不可用 · 正在重试，请检查麦克风开关或占用情况");
+            } else if (media || "ready".equals(state)) VoiceAgentForegroundService.updateStatus(appCtx, media
                     ? "外放保护中 · 点「语音」或暂停播放后唤醒" : "语音唤醒待命中 · 喊「" + wakeWordPhrase + "」唤醒");
             return;
         }
         if (media) {
             showOverlay("已隔离外放声音", "点「语音」尝试暂停播放，或手动暂停后说话", "media");
             notifyStatus("外放保护中 · 点波形尝试暂停播放，或手动暂停后说话", "media");
+        } else if ("no_signal".equals(state)) {
+            showOverlay("暂未收到麦克风信号", "正在切换录音通道，请检查麦克风开关或占用情况", "listening");
+            notifyStatus("暂未收到麦克风信号，正在切换录音通道…", "listening");
         } else if ("too_long".equals(state)) {
             showOverlay("语音超过 30 秒，未执行", "请停顿后分段说", "listening");
             notifyStatus("语音超过 30 秒，未执行，请分段说", "listening");
