@@ -226,11 +226,11 @@ function authPage(st, p) {
       `<button type="button" class="sys-item auth-row" data-sys="shizuku-auth">${label('Shizuku 授权',
         s.shizukuRunning
           ? (s.shizukuGranted ? '已授权，后台任务直接执行不弹窗' : 'Shizuku 已运行但未授权，点此提前授权')
-          : (s.shizukuInstalled === false ? '未安装 Shizuku（ADB/无线调试授权需要它）' : 'Shizuku 未运行：请先用 ADB/无线调试启动 Shizuku'))}` +
+          : (s.shizukuInstalled === false ? '未安装 Shizuku（点下方「启动 Shizuku 应用」一键安装）' : 'Shizuku 未运行：请先用 ADB/无线调试启动 Shizuku'))}` +
         (!loaded ? '<span class="auth-badge is-wait">检测中…</span>'
           : s.shizukuGranted ? '<span class="auth-badge is-ok">✓ 已授权</span>'
           : '<span class="auth-badge is-off">去授权</span>') + icon(ChevronRight) + `</button>` +
-      row('启动 Shizuku 应用', '打开', 'shizuku-open', 'Shizuku 需先通过 ADB 或无线调试启动后才能授权') +
+      row('启动 Shizuku 应用', s.shizukuInstalled === false ? '安装' : '打开', 'shizuku-open', s.shizukuInstalled === false ? '未安装 Shizuku：点此自动安装（安装包已内置在 App 内，无需联网），装好后点此启动' : 'Shizuku 需先通过 ADB 或无线调试启动后才能授权') +
       toggle('vdBackend', '启用后台虚拟屏执行', pref.vdBackend !== false, '开启后带「（后台）」的指令在虚拟屏里执行，不占用主屏；失败自动切回前台重试'),
       '提前在设置页授权后，后台任务执行时不会再弹系统授权框（不会打断任务）。手机重启后需重新启动 Shizuku。'
     ),
@@ -311,7 +311,7 @@ function about() {
     section('使用说明',[
       ['AI 对话与工具链','进入「首页 → 对话」即可全能对话；底部「🔧」开关一键切换全能模式（自动联网、去水印、影院搜片、生图、倒计时、控手机与生成 Excel / Word 文档）或纯聊天模式。'],
       ['语音控机与助手','点语音球，看到「正在聆听」后说出指令，每次最长 30 秒。外放时会暂停识别，点波形或「语音」可尝试暂停播放。开启唤醒后，待命时检测到的人声片段会送到在线识别服务核对唤醒词。'],
-      ['影院与创作工具','「工具」页内置口袋影院（无广播放、弹幕、AI 找片）、全网去水印、离线中文图片识字、文档扫描转换、AI 表情包与动图工坊。'],
+      ['影院与创作工具','「工具」页内置口袋影院（无广播放、弹幕、AI 找片）、全网去水印、文档扫描转换、AI 表情包与动图工坊。'],
       ['监控与后台保活','「监控」页支持模型首字耗时与站点巡检；如需防系统杀后台或保活无障碍，请在「后台与权限」中放行电池优化与自启动。'],
       ['隐私与数据备份','聊天记录、密钥与作品均保存在本机；进入「存储与备份」可一键清理缓存或导出加密备份文件。']
     ].map(([q,a])=>`<details><summary>${q}${icon(ChevronRight)}</summary><p>${a}</p></details>`).join(''));
@@ -822,7 +822,13 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
             await refreshAuth();
             break;
           }
-          case 'shizuku-open': await PhoneAgent.openShizukuApp?.().catch?.(() => showToast('未安装或无法打开 Shizuku', true));break;
+          case 'shizuku-open': {
+            try {
+              const r = await PhoneAgent.openShizukuApp?.() || {};
+              if (r.installing) { showToast('已调起安装，请点「安装」，装完再回来点一次启动'); await refreshAuth(); }
+            } catch (e) { showToast(e?.message || '无法打开 Shizuku', true); }
+            break;
+          }
           case 'auth-mic': {
             const mr = await PhoneAgent.requestMicPermission?.().catch?.(() => null);
             if (mr?.granted) { showToast('麦克风权限已开启'); await refreshAuth(); }

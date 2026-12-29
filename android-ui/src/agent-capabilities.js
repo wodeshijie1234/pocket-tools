@@ -25,18 +25,18 @@ export const AGENT_CAPABILITY_GROUPS = [
     items: [
       { name: '定时提醒与闹钟通知', status: 'ready', desc: '支持相对延后（N 分钟后）与固定时刻（每天/明天/指定日期），清后台仍准时提醒', example: '「5分钟后提醒我喝水」「每天9点提醒开会」' },
       { name: '定时自动执行手机操作', status: 'ready', desc: '到点自动拉起控机引擎完成打开 App、发消息、整理信息等任务，并记录执行日志', example: '「明天8点打开微信给群里发早安」' },
-      { name: 'Shizuku 后台虚拟屏执行', status: 'ready', desc: '授权 Shizuku 后在后台虚拟屏静默控机，不占用当前主屏；失败自动切回前台重试', example: '左下角切换「后台执行」模式' }
+      { name: 'Shizuku 后台虚拟屏执行', status: 'ready', desc: '安装包内置 Shizuku 13.6.0 支持设置页一键安装；授权后在后台虚拟屏静默控机，不占用主屏，失败自动切回前台重试', example: '左下角切换「后台执行」模式' }
     ]
   },
   {
     id: 'chat_tools',
-    title: '对话内置工具（16 项直调）',
+    title: '对话内置工具（15 项直调）',
     items: [
       { name: '实时联网搜索 & 网页正文抓取', status: 'ready', desc: '查天气、新闻、排片、百科与文章总结，无需打开浏览器', example: '「查一下今天北京天气」' },
       { name: '文档与交互动画生成导出', status: 'ready', desc: '生成可预览 HTML/SVG 动画，或真实导出 Excel / Word / PDF / Markdown 到下载目录并一键分享', example: '「用 HTML+SVG 画个日落动画并保存」' },
-      { name: '口袋影院搜片 & 全网去水印', status: 'ready', desc: '对话里直接搜剧播放，或粘贴抖音/小红书/B站口令解析无水印视频直播与存相册', example: '粘贴抖音分享口令直接发送' },
+      { name: '口袋影院搜片 & 全网去水印', status: 'ready', desc: '对话里直接搜剧播放，或粘贴抖音/小红书/B站口令解析无水印视频播放与存相册', example: '粘贴抖音分享口令直接发送' },
       { name: 'AI 绘图 & 表情包生成', status: 'ready', desc: '直接按中文描述生成高清图或表情包展示在对话里', example: '「画一张赛博朋克风格的小猫」' },
-      { name: '实用随身工具联动', status: 'ready', desc: 'GitHub AI 热榜、服务/站点健康巡检、倒计时日程、二维码/Wi-Fi 码生成、牌局计分、离线图片识字、一键跳转任意内置工具', example: '「给我的 Wi-Fi 生成二维码」「张三+20分」' }
+      { name: '实用随身工具联动', status: 'ready', desc: 'GitHub AI 热榜、服务/站点健康巡检、倒计时日程、二维码/Wi-Fi 码生成、牌局计分、一键跳转任意内置工具', example: '「给我的 Wi-Fi 生成二维码」「张三+20分」' }
     ]
   },
   {

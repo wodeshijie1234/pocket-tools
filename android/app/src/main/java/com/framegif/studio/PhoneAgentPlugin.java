@@ -22,6 +22,7 @@ import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.util.Base64;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -31,6 +32,9 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -577,20 +581,63 @@ public class PhoneAgentPlugin extends Plugin {
     @PluginMethod
     public void openShizukuApp(PluginCall call) {
         mainHandler.post(() -> {
+            final android.content.Context ctx = getContext();
+            boolean installed;
             try {
-                Intent i = getContext().getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
-                if (i == null) {
-                    call.reject("未安装 Shizuku");
-                    return;
-                }
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                getContext().startActivity(i);
-                JSObject ret = new JSObject();
-                ret.put("ok", true);
-                call.resolve(ret);
-            } catch (Throwable t) {
-                call.reject("无法打开 Shizuku：" + (t.getMessage() == null ? t.toString() : t.getMessage()));
+                ctx.getPackageManager().getPackageInfo("moe.shizuku.privileged.api", 0);
+                installed = true;
+            } catch (Throwable ignored) {
+                installed = false;
             }
+            if (installed) {
+                try {
+                    Intent i = ctx.getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
+                    if (i == null) {
+                        call.reject("Shizuku 已安装但无法打开，请到桌面手动启动");
+                        return;
+                    }
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(i);
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("installed", true);
+                    ret.put("installing", false);
+                    call.resolve(ret);
+                } catch (Throwable t) {
+                    call.reject("无法打开 Shizuku：" + (t.getMessage() == null ? t.toString() : t.getMessage()));
+                }
+                return;
+            }
+            // 没装 Shizuku：把 APK 内置的安装包（assets/shizuku.apk）解到缓存目录，再调起系统安装器让用户点「安装」
+            IO.execute(() -> {
+                try {
+                    File apk = new File(ctx.getCacheDir(), "shizuku.apk");
+                    try (InputStream in = ctx.getAssets().open("shizuku.apk");
+                         FileOutputStream out = new FileOutputStream(apk)) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    }
+                    Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", apk);
+                    mainHandler.post(() -> {
+                        try {
+                            Intent install = new Intent(Intent.ACTION_VIEW);
+                            install.setDataAndType(uri, "application/vnd.android.package-archive");
+                            install.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            ctx.startActivity(install);
+                            JSObject ret = new JSObject();
+                            ret.put("ok", true);
+                            ret.put("installed", false);
+                            ret.put("installing", true);
+                            call.resolve(ret);
+                        } catch (Throwable t) {
+                            call.reject("无法调起 Shizuku 安装：" + (t.getMessage() == null ? t.toString() : t.getMessage()));
+                        }
+                    });
+                } catch (Throwable t) {
+                    call.reject("内置 Shizuku 安装包解包失败：" + (t.getMessage() == null ? t.toString() : t.getMessage()));
+                }
+            });
         });
     }
 

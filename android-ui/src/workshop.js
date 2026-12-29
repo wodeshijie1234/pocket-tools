@@ -9,7 +9,6 @@ import {createVoiceAgentController} from './voice-agent.js';
 import {onMonitorNotification} from './monitor-alerts.js';
 import {dismissToolDialog} from './tool-dialogs.js';
 import {createChengkongShell} from './chengkong-shell.js';
-import {createOcrToolController} from './ocr-tool.js';
 import {createScheduledTaskController} from './scheduled-task.js';
 import {recordTool} from './tool-usage.js';
 import {createSettings,settingsTitles} from './settings.js';
@@ -40,7 +39,6 @@ export function initWorkshop(showToast) {
   const routeHistory=[];
   const hooks = {showToast, onBentoUpdate: refresh};
   const net = createRelayAndMonitorController(hooks);
-  const ocrTool = createOcrToolController({ showToast });
   const schedTool = createScheduledTaskController({ showToast });
   const life = createLifeToolsController(hooks);
   const douyin = createDouyinController(hooks);
@@ -59,11 +57,11 @@ export function initWorkshop(showToast) {
     navigate: (route, sub) => openRoute(route, null, sub)
   });
   const renderers = {
-    relay: net.renderRelay, cinema: cinema.renderCinema, douyin: douyin.renderDouyin, docstudio: docstudio.renderDocStudio, ocrtool: ocrTool.renderOcr, schedtask: schedTool.renderScheduled, stickerai: stickerai.renderStickerStudio, aihot: aihot.renderAiHot, days: life.renderDays,
+    relay: net.renderRelay, cinema: cinema.renderCinema, douyin: douyin.renderDouyin, docstudio: docstudio.renderDocStudio, schedtask: schedTool.renderScheduled, stickerai: stickerai.renderStickerStudio, aihot: aihot.renderAiHot, days: life.renderDays,
     score: life.renderScore, vault: life.renderVault, qrflow: life.renderQrFlow
   };
   let opener;
-  const pageTitles={relay:'大模型服务状态健康巡检',monitor:'服务状态监控',cinema:'口袋影院',douyin:'全网去水印',docstudio:'文档转换',ocrtool:'图片识字',schedtask:'定时任务',stickerai:'AI 表情包',aihot:'GitHub AI 热榜',days:'纪念与倒数日',score:'牌局计分器',vault:'加密暗盒',qrflow:'跨屏快传码',tools:'工具',gif:'动图工坊',...settingsTitles};
+  const pageTitles={relay:'大模型服务状态健康巡检',monitor:'服务状态监控',cinema:'口袋影院',douyin:'全网去水印',docstudio:'文档转换',schedtask:'定时任务',stickerai:'AI 表情包',aihot:'GitHub AI 热榜',days:'纪念与倒数日',score:'牌局计分器',vault:'加密暗盒',qrflow:'跨屏快传码',tools:'工具',gif:'动图工坊',...settingsTitles};
   const shell=createChengkongShell({showToast,getSummaries:net.getBentoSummaries,getLifeSummaries:life.getBentoSummaries,getHomeData:net.getHomeData,resumeConversation:net.resumeConversation,loadAiHotPreview:aihot.loadTopPreview,
     navigate(name,trigger,sub) {openRoute(name,trigger,sub);},
     openGif(tab) {
@@ -128,7 +126,7 @@ export function initWorkshop(showToast) {
   }
 
   function updateNavigation(name,sub='') {
-    const active=name==='relay' && sub!=='probe' ? 'chat' : name==='monitor' ? 'home' : ['tools','cinema','gif','stickerai','douyin','docstudio','aihot','days','score','vault','qrflow','ocrtool','schedtask'].includes(name) ? 'tools' : Object.hasOwn(settingsTitles,name) ? 'settings' : 'home';
+    const active=name==='relay' && sub!=='probe' ? 'chat' : name==='monitor' ? 'home' : ['tools','cinema','gif','stickerai','douyin','docstudio','aihot','days','score','vault','qrflow','schedtask'].includes(name) ? 'tools' : Object.hasOwn(settingsTitles,name) ? 'settings' : 'home';
     for(const button of document.querySelectorAll('[data-pocket]')) {
       if(button.dataset.pocket===active) button.setAttribute('aria-current','page');
       else button.removeAttribute('aria-current');
