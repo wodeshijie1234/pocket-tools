@@ -676,10 +676,14 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     miniDotView = dot;
                     startMiniDotSpin(dot);
                 }
-                // 状态驱动：running 旋转；confirm/等待用户 暂停旋转（提示需要关注）
+                // 状态驱动：running 旋转；完成态必须停转并把旋转角归零（否则对勾会停在
+                // 上一次的任意旋转角度上，看起来像方向反了/歪了）；confirm/等待用户 暂停旋转。
                 if ("running".equals(state) || "listening".equals(state) || "speaking".equals(state)
                         || "ask".equals(state)) {
                     resumeMiniDotSpin();
+                } else if ("done".equals(state)) {
+                    cancelMiniDotSpin();
+                    if (miniDotView != null) miniDotView.setRotation(0f);
                 } else {
                     pauseMiniDotSpin();
                 }
@@ -711,6 +715,11 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     }
 
     private void resumeMiniDotSpin() {
+        // 完成态时 cancelMiniDotSpin() 已把动画器清空，新一轮任务开始要重建，否则不再旋转
+        if (miniDotSpin == null && miniDotView != null) {
+            startMiniDotSpin(miniDotView);
+            return;
+        }
         if (miniDotSpin != null && miniDotSpin.isPaused()) miniDotSpin.resume();
         if (miniDotBreathe != null && miniDotBreathe.isPaused()) miniDotBreathe.resume();
     }
