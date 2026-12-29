@@ -377,6 +377,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   }
   if (typeof window !== 'undefined') {
     if (typeof window.__pocketVoiceThreadCleanup === 'function') window.__pocketVoiceThreadCleanup();
+    // 当前语音会话线程（连续多句语音追加到同一条线程）
+    let voiceThreadId = '';
     const onVoiceThread = ev => {
       const detail = ev?.detail;
       const goal = String(detail?.goal || '').trim();
@@ -392,11 +394,24 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         ? (detail.ok !== false ? rawSum : `⚠️ 未完全完成\n\n${rawSum}`)
         : `${detail.ok !== false ? '✅' : '⚠️'} ${rawSum}`;
       const doneAt = clockTime(ts);
-      const vt = newThread([
-        { id: uid('m'), role: 'user', content: goal, ts: ts - (procMs || 0) },
-        { id: uid('m'), role: 'assistant', model: '语音助手', content: aiText, toolCards: Array.isArray(detail.toolCards) ? detail.toolCards : [], process: Array.isArray(detail.process) ? detail.process : [], ok: detail.ok !== false, doneAt, procMs, ts }
-      ], 0, 'voice', goal.slice(0, 36));
-      st.threads.push(vt);
+      const userMsg = { id: uid('m'), role: 'user', content: goal, ts: ts - (procMs || 0) };
+      const aiMsg = { id: uid('m'), role: 'assistant', model: '语音助手', content: aiText, toolCards: Array.isArray(detail.toolCards) ? detail.toolCards : [], process: Array.isArray(detail.process) ? detail.process : [], ok: detail.ok !== false, doneAt, procMs, ts };
+      // 同一段语音连续操控（接着说下一句 / 纠偏）：5 分钟内追加到同一个语音线程，返回对话页时是一条完整会话（含每步过程）
+      // 页面重载后 voiceThreadId 会丢，这时退而找最近一条 5 分钟内的语音线程接着追加
+      const prevVoice = voiceThreadId
+        ? st.threads.find(t => t.id === voiceThreadId)
+        : [...st.threads].reverse().find(t => t.source === 'voice' && ts - Number(t.updated || 0) <= 5 * 60 * 1000);
+      const appendToPrev = prevVoice && prevVoice.source === 'voice' && ts - Number(prevVoice.updated || 0) <= 5 * 60 * 1000;
+      let vt;
+      if (appendToPrev) {
+        vt = prevVoice;
+        vt.messages.push(userMsg, aiMsg);
+        vt.updated = ts;
+      } else {
+        vt = newThread([userMsg, aiMsg], 0, 'voice', goal.slice(0, 36));
+        st.threads.push(vt);
+      }
+      voiceThreadId = vt.id;
       const activeT = current(st);
       const isStreamingNow = activeT && pending.has(activeT.id);
       if (!isStreamingNow) st.chatId = vt.id;

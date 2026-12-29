@@ -311,6 +311,8 @@ public class PhoneAgentPlugin extends Plugin {
                 stopAudioCaptureInternal(true);
                 if (nativeRunner != null && nativeRunner.isSessionActive()) {
                     nativeRunner.closeAndRestoreWake("overlay_stop");
+                    // 用户按了「停止」：之后按系统返回 = 回到本 App 的语音对话页待命（5 分钟窗口；进本 App / 重新开语音 / 超时自动失效）
+                    PhoneAgentAccessibilityService.armBackToChat(300000L);
                 } else {
                     PhoneAgentAccessibilityService.setSessionActive(false);
                     VoiceAgentForegroundService.stop(getContext());
@@ -866,6 +868,7 @@ public class PhoneAgentPlugin extends Plugin {
                     call.reject("当前不能切换到语音模式");
                     return;
                 }
+                PhoneAgentAccessibilityService.disarmBackToChat();
                 if (standby) nativeRunner.startWakeStandby();
                 else nativeRunner.startSession();
             }
@@ -947,6 +950,7 @@ public class PhoneAgentPlugin extends Plugin {
                     call.resolve();
                     return;
                 }
+                PhoneAgentAccessibilityService.disarmBackToChat();
                 if (call.getBoolean("restoreWake", false) && hasMicPermission()) nativeRunner.closeAndRestoreWake("user_close");
                 else nativeRunner.stopSession("user_close");
             }

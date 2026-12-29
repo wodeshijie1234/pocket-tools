@@ -200,6 +200,13 @@ public class NativePhoneAgentRunner {
     private volatile boolean quietMode = false;
     private volatile String lastQuietCaption = "";
     private volatile String lastQuietState = "listening";
+    // 语音连续操控态：上一句已执行完、胶囊常驻并已在当前前台 App 重新开麦听下一句。
+    // 此时对识别结果做"无关闲聊"过滤（只放行像指令/算式的话），避免旁人对话被误执行。
+    private volatile boolean followUpListening = false;
+    private volatile String lastTurnSummary = "";
+    private volatile boolean lastTurnOk = true;
+    // 语音入口（runGoal）恒走前台无障碍操作：语音控机不启用虚拟屏后台，也不接受"后台执行"触发词。
+    private volatile boolean voiceForegroundOnly = false;
     private volatile String ovUrl = "";
     private volatile String ovKey = "";
     private volatile String ovModel = "";
@@ -305,6 +312,8 @@ public class NativePhoneAgentRunner {
     private boolean shouldReturnToAppForSummary(String goal, String summary, String curPkg) {
         String myPkg = appCtx.getPackageName();
         if (myPkg.equals(curPkg)) return false;
+        // 语音操控：任务完成后留在当前前台 App，胶囊常驻继续听下一句；只有点「停止」/说「退出语音」才结束，绝不自动回本 App。
+        if (!oneShot && !chatSource) return false;
         return !shouldStayInTargetApp(goal);
     }
 
@@ -401,6 +410,7 @@ public class NativePhoneAgentRunner {
     public synchronized void runGoalScheduled(String rawGoal) {
         oneShot = true;
         chatSource = true;
+        voiceForegroundOnly = false;
         quietMode = true;
         skipFgsStart = true;
         PhoneAgentAccessibilityService.quietOverlay = true;
@@ -412,6 +422,7 @@ public class NativePhoneAgentRunner {
         wakeStandbyMode = wakeAwake = awaitingReply = false;
         oneShot = true;
         chatSource = true;
+        voiceForegroundOnly = false;
         quietMode = false;
         PhoneAgentAccessibilityService.quietOverlay = false;
         preTaskPkg = "";
@@ -610,6 +621,8 @@ public class NativePhoneAgentRunner {
         nextGeneration();
         transcribing.set(false);
         awaitingReply = false;
+        followUpListening = false;
+        lastTurnSummary = "";
         listener.onStopListen();
         wakeStandbyMode = false;
         quietMode = false; // voice sessions always start in foreground pill mode
@@ -637,6 +650,8 @@ public class NativePhoneAgentRunner {
         nextGeneration();
         transcribing.set(false);
         awaitingReply = false;
+        followUpListening = false;
+        lastTurnSummary = "";
         listener.onStopListen();
         wakeStandbyMode = true;
         wakeAwake = false;
@@ -701,6 +716,8 @@ public class NativePhoneAgentRunner {
         runningTask.set(false);
         transcribing.set(false);
         awaitingReply = false;
+        followUpListening = false;
+        lastTurnSummary = "";
         oneShot = false;
         chatSource = false;
         quietMode = false;
@@ -795,6 +812,11 @@ public class NativePhoneAgentRunner {
             notifyStatus("语音超过 30 秒，未执行，请分段说", "listening");
         } else if ("speaking".equals(state)) {
             showOverlay("正在收音…", "说完停顿或点发送", "speaking");
+        } else if (followUpListening && !lastTurnSummary.isEmpty()) {
+            // 连续操控态：胶囊常驻显示上一句结果，同时在当前前台 App 继续收音（点「停止」才结束）
+            showOverlay((lastTurnOk ? "✓ " : "⚠ ") + lastTurnSummary,
+                    "持续聆听中 · 可继续说下一句，点「停止」结束", "listening");
+            notifyStatus(lastTurnSummary + " · 持续聆听中", "listening");
         } else {
             String hint = awaitingReply && !lastQuestion.isEmpty() ? lastQuestion : "请说指令";
             showOverlay("正在聆听…", hint, "listening");
@@ -857,6 +879,15 @@ public class NativePhoneAgentRunner {
                             text = rest;
                         }
                     }
+                    // 连续操控常驻聆听时过滤旁人闲聊/背景话：只放行像指令、算式的话（刚点语音球开口的第一句不受此限）
+                    if (!standby && followUpListening && !awaitingReply && isAmbientChatter(text)) {
+                        trace("🔇 忽略无关话：" + text);
+                        String cap = lastTurnSummary.isEmpty() ? "持续聆听中…"
+                                : (lastTurnOk ? "✓ " : "⚠ ") + lastTurnSummary;
+                        showOverlay(cap, "已忽略无关话 · 请说指令，点「停止」结束", "listening");
+                        notifyStatus("已忽略无关话，继续聆听…", "listening");
+                        return;
+                    }
                     // 主动点语音球/已唤醒状态下，只要不是纯单字语气词，所有短指令/短问答（如「查天气」「几点了」「你好」）一律放行，绝不误吞！
                     String cleanCheck = text == null ? "" : text.trim().replaceAll("[，。！？,.!?\\s]+", "");
                     if (cleanCheck.isEmpty()) {
@@ -911,14 +942,22 @@ public class NativePhoneAgentRunner {
     public synchronized void runGoal(final String rawGoal) {
         chatSource = false;
         oneShot = false;
+        // 语音控机恒走前台：不接受虚拟屏后台标记，目标里的"后台执行"字样直接剥掉。
+        voiceForegroundOnly = true;
+        followUpListening = false;
         runGoalInternal(rawGoal, rawGoal, null);
     }
 
     private void runGoalInternal(final String rawGoal, final String request, JSONObject document) {
-        final String goal = rawGoal == null ? "" : rawGoal.trim();
-        if (goal.isEmpty()) {
+        String goalText = rawGoal == null ? "" : rawGoal.trim();
+        if (goalText.isEmpty()) {
             return;
         }
+        if (voiceForegroundOnly && VdAgent.looksLikeBackendGoal(goalText)) {
+            goalText = VdAgent.stripBackendMarker(goalText);
+            if (goalText.isEmpty()) return;
+        }
+        final String goal = goalText;
         activeRequestGoal = request != null && !request.trim().isEmpty() ? request.trim() : goal;
         if (!sessionActive.get()) {
             sessionActive.set(true);
@@ -935,7 +974,7 @@ public class NativePhoneAgentRunner {
         listener.onStopListen();
         runWorker(myGen, () -> {
             try {
-                if (VdAgent.looksLikeBackendGoal(goal)) {
+                if (!voiceForegroundOnly && VdAgent.looksLikeBackendGoal(goal)) {
                     runVirtualDisplayGoal(goal, myGen);
                     return;
                 }
@@ -966,8 +1005,10 @@ public class NativePhoneAgentRunner {
                     if (staleWorker()) return;
                     if (!accepted) failTask(goal,"未收到绘图结果，请检查应用内的绘图配置和网络。");
                     else {
+                        // 图片结果只在对话页可见：先切回对话页看结果，语音会话保持常驻（胶囊不收起、可继续说下一句）
                         if (!shareImage) bringAppToForegroundForChat();
-                        endVoiceTask();
+                        fireVoiceTurn(goal, "图片已生成，请在对话查看。", true);
+                        finishVoiceTurnKeepAlive(goal, "图片已生成，请在对话查看。", true);
                     }
                 } else if (delivery!=null && !FileDelivery.scheduled(request) && !needsOnDeviceRead) {
                     deliverDocument(request,myGen,delivery,document);
@@ -1000,6 +1041,44 @@ public class NativePhoneAgentRunner {
         closeAndRestoreWake("task_done");
     }
 
+    /**
+     * 语音连续操控的保活收尾（通用，不限任何 App）：
+     * 一句话执行完，胶囊不收起、不返回本 App、不关会话——在当前前台 App 直接把麦克风续上听下一句，
+     * 胶囊常驻显示上一句结果。只有用户点「停止」/ 说「退出语音」才真正结束。
+     */
+    private synchronized void finishVoiceTurnKeepAlive(String goal, String summary, boolean ok) {
+        if (staleWorker()) return;
+        if (oneShot || chatSource) { endVoiceTask(); return; }
+        String s = summary == null ? "" : summary.trim();
+        if (s.isEmpty()) s = ok ? "已完成" : "未完成";
+        runningTask.set(false);
+        transcribing.set(false);
+        awaitingReply = false;
+        lastQuestion = "";
+        followUpListening = true;
+        lastTurnSummary = s;
+        lastTurnOk = ok;
+        showOverlay((ok ? "✓ " : "⚠ ") + s, "持续聆听中 · 可继续说下一句，点「停止」结束", "done");
+        notifyStatus(s, "done");
+        if (shouldListenOnResume()) {
+            trace("🎙 续听下一句（胶囊常驻 · 前台 " + PhoneAgentAccessibilityService.lastLaunchedPackage() + "）");
+            listener.onRequestListen(false);
+        }
+    }
+
+    /**
+     * 持续聆听时的旁人闲聊守门员：只有像指令/算式的话才放行。
+     * 判据宽进严出——凡含动作/查询/应用名/唤醒词、算式、常见追问句式一律放行，只有明显与控机无关的日常对话才忽略。
+     */
+    private boolean isAmbientChatter(String raw) {
+        if (raw == null) return true;
+        String s = raw.trim();
+        if (s.isEmpty()) return true;
+        if (looksLikeDirectedCommand(s, true)) return false;
+        if (CalcShortcut.looksLikeMath(s)) return false;
+        return !FOLLOW_UP_RE.matcher(s.replaceAll("[，。！？,.!?\\s]+", "")).matches();
+    }
+
     public synchronized void closeAndRestoreWake(String reason) {
         // Keep the already-authorized microphone service alive across a return to wake standby.
         boolean restore = wakeWordEnabled && !skipFgsStart && appCtx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
@@ -1016,18 +1095,8 @@ public class NativePhoneAgentRunner {
             fireGoalResult(reason, false);
         } else {
             fireVoiceTurn(goal, reason, false);
-            runningTask.set(false);
-            final int genSnap = runGen.get();
-            showOverlay("⚠ " + reason, "点「语音」重说 · 3秒后自动收起", "done");
-            notifyStatus(reason, "done");
-            worker.execute(() -> {
-                sleepQuiet(2800L);
-                synchronized (NativePhoneAgentRunner.this) {
-                    if (genSnap == runGen.get() && sessionActive.get() && !runningTask.get() && !transcribing.get()) {
-                        closeAndRestoreWake("task_failed");
-                    }
-                }
-            });
+            // 失败也保持胶囊常驻：留在当前前台 App，直接说下一句重试，或点「停止」结束
+            finishVoiceTurnKeepAlive(goal, reason, false);
         }
     }
 
@@ -1064,10 +1133,7 @@ public class NativePhoneAgentRunner {
                     fireGoalResult(res.summary, true);
                 } else {
                     fireVoiceTurn(goal, res.summary, true);
-                    PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
-                    if (svc != null) { svc.hideOverlay(); svc.hideMiniDot(); }
-                    bringAppToForegroundForChat();
-                    endVoiceTask();
+                    finishVoiceTurnKeepAlive(goal, res.summary, true);
                 }
                 return;
             }
@@ -1509,7 +1575,6 @@ public class NativePhoneAgentRunner {
                     recordRecentTurn(goal, summary, curPkg);
                     svc.hapticTick(true);
                     trace("✅ 完成(读" + (capMs + "ms") + "/思" + llmMs + "ms)：" + summary);
-                    boolean returnForSummary = isFinish && !fileOpened && !skipFgsStart && shouldReturnToAppForSummary(goal, summary, curPkg);
                     if (oneShot) {
                         // 聊天入口一次性任务：统一走 fireGoalResult 收尾（若已打开外部文件阅读器则不拉回本 App）。
                         fireGoalResult(summary, true, !isFinish, fileOpened);
@@ -1517,30 +1582,8 @@ public class NativePhoneAgentRunner {
                     }
                     if (isFinish) {
                         fireVoiceTurn(goal, summary, true);
-                        if (returnForSummary) {
-                            svc.hideOverlay();
-                            svc.hideMiniDot();
-                            bringAppToForegroundForChat();
-                            endVoiceTask();
-                            return;
-                        }
-                        // 停留在目标 App 时先在顶部胶囊短暂展示结果（1.6 秒），让用户明确看到「已完成」，再自动收起并恢复唤醒待命
-                        final int doneGen;
-                        synchronized (this) {
-                            if (staleWorker()) return;
-                            runningTask.set(false);
-                            doneGen = runGen.get();
-                        }
-                        showOverlay("✓ " + summary, "任务已完成 · 即将自动收起", "done");
-                        notifyStatus(summary, "done");
-                        worker.execute(() -> {
-                            sleepQuiet(4000L);
-                            synchronized (NativePhoneAgentRunner.this) {
-                                if (doneGen == runGen.get() && sessionActive.get() && !runningTask.get() && !transcribing.get()) {
-                                    closeAndRestoreWake("task_done");
-                                }
-                            }
-                        });
+                        // 语音连续操控：任何 App 里任务做完都留在当前前台页，胶囊常驻并把麦克风续上听下一句（不再自动收起/拉回本 App）
+                        finishVoiceTurnKeepAlive(goal, summary, true);
                         return;
                     }
                     // 仅当模型输出 reply 反问用户时，保持麦克风开启等待用户回答
@@ -1689,7 +1732,7 @@ public class NativePhoneAgentRunner {
                                 trace("⚠ 对话未确认接收，未自动重发");
                                 new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
                                     android.widget.Toast.makeText(appCtx, "对话未确认接收，请查看当前草稿和模型配置。未自动重发。", android.widget.Toast.LENGTH_LONG).show());
-                                endVoiceTask();
+                                finishVoiceTurnKeepAlive(goal, "对话未确认接收，未自动重发。", false);
                                 return;
                             }
                             failTask(goal, "当前对话正在执行任务，无法向自身重复发送。");
@@ -1879,6 +1922,10 @@ public class NativePhoneAgentRunner {
         String label = null;
         String app = null;
 
+        // 通用算术快捷：人已经在计算器类 App 里，继续说算式 → 本地按屏幕按键 + 读屏校验，不联网（毫秒级）。
+        // 只按"当前前台是不是计算器类 App + 这句话是不是算式"判断，不针对任何具体 App 写死。
+        if (tryArithmeticShortcut(svc, g, myGen)) return true;
+
         if (g.matches("^(回到桌面|返回桌面|回桌面|去桌面|主屏幕)$")) { action = "home"; label = "回到桌面"; }
         else if (g.matches("^(返回|返回上一页|退回|后退)$")) { action = "back"; label = "返回上一页"; }
         else if (g.matches("^(打开最近任务|最近任务|切换应用)$")) { action = "recents"; label = "打开最近任务"; }
@@ -1997,6 +2044,62 @@ public class NativePhoneAgentRunner {
         return true;
     }
 
+    /**
+     * 通用算术快捷：当前前台是计算器类 App（包名含 calculator/calc）且这句话能解析成算式时，
+     * 按无障碍节点找数字/运算符/等号键点按，再从屏幕上读回结果核对。任何计算器 App 通用。
+     */
+    private boolean tryArithmeticShortcut(PhoneAgentAccessibilityService svc, String g, int myGen) {
+        String curPkg = svc.getActivePackageName();
+        if (!VdAgent.isCalcApp(curPkg)) return false;
+        String expr = CalcShortcut.extractExpression(g);
+        if (expr == null || expr.indexOf('(') >= 0 || expr.indexOf(')') >= 0) return false; // 带括号交回完整规划链路
+        String expect = VdAgent.evalExpression(expr);
+        if (expect == null) return false;
+        String shown = expr.replace("*", "×").replace("/", "÷").replace("-", "−");
+        showOverlay("计算 " + shown, "本地快捷 · 0ms 直按", "running");
+        boolean ok = pressCalculatorKeys(svc, expr, expect);
+        if (myGen != runGen.get() || !sessionActive.get()) return true;
+        String label = ok ? "计算 " + shown + " = " + expect : "计算未通过校验 " + shown;
+        finishLocalShortcut(svc, g, label, ok, myGen, curPkg);
+        return true;
+    }
+
+    /** 在计算器里逐键点按并核对结果；任何一步找不到键/对不上数都返回 false（由上层回落完整规划）。 */
+    private boolean pressCalculatorKeys(PhoneAgentAccessibilityService svc, String expr, String expect) {
+        JSONObject screen = svc.captureScreenState(false);
+        JSONArray nodes = screen.optJSONArray("nodes");
+        if (nodes == null) return false;
+        java.util.function.BooleanSupplier active = actionActive();
+        // 先校验每个键都在屏幕上，缺键就不动屏幕，避免按到一半把算式按残
+        JSONObject clear = CalcShortcut.findKey(nodes, "C");
+        JSONObject eq = CalcShortcut.findKey(nodes, "=");
+        if (eq == null) return false;
+        JSONObject[] keys = new JSONObject[expr.length()];
+        for (int i = 0; i < expr.length(); i++) {
+            keys[i] = CalcShortcut.findKey(nodes, String.valueOf(expr.charAt(i)));
+            if (keys[i] == null) return false;
+        }
+        if (clear != null) {
+            svc.tap(clear.optInt("x"), clear.optInt("y"), 40L, active);
+            sleepQuiet(80);
+        }
+        for (JSONObject k : keys) {
+            if (!active.getAsBoolean()) return false;
+            svc.tap(k.optInt("x"), k.optInt("y"), 45L, active);
+            sleepQuiet(45);
+        }
+        if (!active.getAsBoolean()) return false;
+        svc.tap(eq.optInt("x"), eq.optInt("y"), 45L, active);
+        svc.waitForUiSettle("", 120, 450);
+        for (int attempt = 0; attempt < 5; attempt++) {
+            if (!active.getAsBoolean()) return false;
+            JSONObject after = svc.captureScreenState(false);
+            if (CalcShortcut.showsResult(after.optJSONArray("nodes"), expect)) return true;
+            sleepQuiet(110);
+        }
+        return false;
+    }
+
     private synchronized void finishLocalShortcut(
             PhoneAgentAccessibilityService svc, String g, String label, boolean ok, int myGen, String pkg) {
         if (myGen != runGen.get() || !sessionActive.get()) return;
@@ -2008,10 +2111,10 @@ public class NativePhoneAgentRunner {
             fireGoalResult((ok ? "已" : "未生效：") + label, ok);
             return;
         }
-        fireVoiceTurn(g, (ok ? "已" : "未生效：") + label, ok);
-        svc.hideOverlay();
-        svc.hideMiniDot();
-        endVoiceTask();
+        String summary = (ok ? "已" : "未生效：") + label;
+        fireVoiceTurn(g, summary, ok);
+        // 语音连续操控：本地快捷做完不收起胶囊、不返回本 App，留在当前前台 App 继续听下一句
+        finishVoiceTurnKeepAlive(g, summary, ok);
     }
 
     /** Bing web search for the planner: returns compact top results (title + snippet). */
@@ -2334,7 +2437,7 @@ public class NativePhoneAgentRunner {
         if (oneShot) fireGoalResult(result,true);
         else {
             fireVoiceTurn(request,result,true);
-            endVoiceTask();
+            finishVoiceTurnKeepAlive(request,result,true);
         }
     }
 
@@ -3062,6 +3165,11 @@ public class NativePhoneAgentRunner {
         // 均衡模式下，带问号的较完整提问放行，纯短闲聊拦截
         return raw.contains("？") || raw.contains("?");
     }
+
+    /** 连续追问时最常见的短指令开头（「再来一个」「快一点」这类不在 COMMAND_INTENT_RE 里的口语命令）。 */
+    private static final Pattern FOLLOW_UP_RE = Pattern.compile(
+            "^(?:再|重新|换一?个|换一张|换一批|下一步|上一页|下一页|确认|确定|提交|发送|保存|放大|缩小|"
+            + "快一点|慢一点|大一点|小一点|大声点|小声点|选中|勾选|全选|返回|回退|往下|往上|继续一下).*");
 
     private static boolean isFillerNoise(String raw) {
         if (raw == null) return true;

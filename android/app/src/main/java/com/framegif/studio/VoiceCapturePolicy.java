@@ -6,8 +6,8 @@ final class VoiceCapturePolicy {
     static final long MAX_UTTERANCE_MS = 30000;
     static final long FOCUS_LIMIT_MS = 40000;
     static final long END_PAUSE_MS = 768;
-    /** 主动点语音球/唤醒后收音：0.95 秒句末停顿，兼顾流畅换气与说完即识的干脆响应。 */
-    static final long ACTIVE_END_PAUSE_MS = 950;
+    /** 主动点语音球/唤醒后收音：0.55 秒句末停顿，说完尽快进入识别，不让人等。 */
+    static final long ACTIVE_END_PAUSE_MS = 550;
     private long blockedUntil;
     private long focusStart = -1;
     private boolean mayPause;

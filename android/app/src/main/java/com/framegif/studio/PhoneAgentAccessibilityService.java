@@ -35,6 +35,7 @@ import android.util.TypedValue;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -114,6 +115,53 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     private volatile long lastDotPulseMs = 0L;
     private volatile long lastUiEventMs = 0L;
     private volatile long lastWindowStateMs = 0L;
+    // 语音会话刚被用户点「停止」后的短暂窗口：这期间用户按系统返回 = 「回到语音对话页待命」。
+    // 两条路兜底：① 系统把返回键派给 onKeyEvent（能拦到的机型）直接拉起本 App 的对话页；
+    // ② 拦不到返回键的机型（部分厂商屏蔽无障碍按键过滤）——返回键退出前台 App 后，本 App 自然回到前台，
+    //    MainActivity.onResume 调 consumeBackToChatArm() 发现还在窗口内 → 自动切到语音对话页。
+    private volatile long backToChatArmedUntil = 0L;
+
+    /** 停止语音后武装「返回即回对话页」窗口：windowMs 内按返回会回到本 App 的语音对话页（超时自动失效，不影响正常返回）。 */
+    public static void armBackToChat(long windowMs) {
+        PhoneAgentAccessibilityService s = getInstance();
+        if (s == null) return;
+        s.backToChatArmedUntil = android.os.SystemClock.uptimeMillis() + Math.max(2000L, windowMs);
+    }
+
+    /** 取消返回键拦截（用户已回本 App / 又开始新任务时调用）。 */
+    public static void disarmBackToChat() {
+        PhoneAgentAccessibilityService s = getInstance();
+        if (s != null) s.backToChatArmedUntil = 0L;
+    }
+
+    /** 本 App 回到前台时调用：窗口仍有效则消费掉这次武装并返回 true（自动切到语音对话页）。 */
+    public static boolean consumeBackToChatArm() {
+        PhoneAgentAccessibilityService s = getInstance();
+        if (s == null) return false;
+        long armed = s.backToChatArmedUntil;
+        s.backToChatArmedUntil = 0L;
+        return armed > 0L && android.os.SystemClock.uptimeMillis() <= armed;
+    }
+
+    @Override
+    public boolean onKeyEvent(KeyEvent event) {
+        if (event == null || event.getKeyCode() != KeyEvent.KEYCODE_BACK) return false;
+        long armed = backToChatArmedUntil;
+        if (armed <= 0L) return false;
+        if (android.os.SystemClock.uptimeMillis() > armed) { backToChatArmedUntil = 0L; return false; }
+        // 已经在本 App 里就不拦，让返回键按正常页面导航走
+        if (getPackageName().equals(getActivePackageName())) { backToChatArmedUntil = 0L; return false; }
+        if (event.getAction() == KeyEvent.ACTION_UP) {
+            backToChatArmedUntil = 0L;
+            try {
+                Intent i = new Intent(this, MainActivity.class);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                i.putExtra("pocket_navigate", "chat");
+                startActivity(i);
+            } catch (Throwable ignored) {}
+        }
+        return true; // 按下与抬起都吞掉：这一次返回只用来回语音对话页，不把当前 App 退掉
+    }
     private volatile String lastWindowPkg = "";
     private volatile String lastTypeDebug = "";
     private volatile long lastScreenshotMs = 0L;
@@ -1657,6 +1705,8 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                         item.put("t", "图标");
                         item.put("ico", 1);
                     }
+                    // 文本与无障碍描述不一致时额外带上描述（如计算器按键 text="×" desc="乘法"）
+                    if (!ownDesc.isEmpty() && !ownDesc.equals(label)) item.put("d", ownDesc.length() > 24 ? ownDesc.substring(0, 24) : ownDesc);
                     item.put("w",r.width());
                     item.put("h",r.height());
                     if (node.isChecked() || node.isSelected()) item.put("selected",true);

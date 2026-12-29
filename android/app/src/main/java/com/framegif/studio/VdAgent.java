@@ -699,14 +699,14 @@ public class VdAgent {
     // ------------------------------------------------------------- input helpers
 
     /** 已知计算器类 App（包名含 calculator/calc）。 */
-    private static boolean isCalcApp(String pkg) {
+    static boolean isCalcApp(String pkg) {
         if (pkg == null) return false;
         String p = pkg.toLowerCase();
         return p.contains("calculator") || p.contains("calc");
     }
 
     /** 从"打开计算器算 144÷12"这类目标里抠出纯算式（只接受 数字 + - * / . ( )），拿不到返回 null。 */
-    private static String extractArithmetic(String goal) {
+    static String extractArithmetic(String goal) {
         if (goal == null) return null;
         String g = stripBackendMarker(goal);
         int idx = -1;
@@ -763,7 +763,7 @@ public class VdAgent {
     }
 
     /** 本地算出算式的期望结果（四则运算+括号，整数/最多 10 位小数；除零等非法算式返回 null）。 */
-    private static String evalExpression(String expr) {
+    static String evalExpression(String expr) {
         try {
             double v = new ExprParser(expr).parseAll();
             if (Double.isNaN(v) || Double.isInfinite(v) || Math.abs(v) >= 1e15) return null;
