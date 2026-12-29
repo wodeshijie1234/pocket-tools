@@ -15,42 +15,62 @@ final class VoicePlaybackGuard extends AudioManager.AudioPlaybackCallback implem
     private final AudioManager audio;
     private final VoiceCapturePolicy policy;
     private final boolean hardGate;
+    private final boolean duckOnly;
     private volatile AudioFocusRequest focus;
     private final Handler handler;
     private final Runnable focusTimeout = this::releaseFocus;
     private volatile boolean lostFocus;
+    private volatile boolean lastPublicPlaying;
     private volatile String blockReason = "";
     private boolean registered;
 
     VoicePlaybackGuard(AudioManager audio, Handler handler, boolean manual, boolean hardGate) {
+        this(audio, handler, manual, hardGate, false);
+    }
+
+    VoicePlaybackGuard(AudioManager audio, Handler handler, boolean manual, boolean hardGate, boolean duckOnly) {
         this.audio = audio;
         this.handler = handler;
         this.hardGate = hardGate;
-        policy = new VoiceCapturePolicy(manual);
+        this.duckOnly = duckOnly;
+        policy = new VoiceCapturePolicy(manual, duckOnly);
         try {
             audio.registerAudioPlaybackCallback(this, handler);
             registered = true;
         } catch (RuntimeException ignored) { /* polling remains active */ }
         boolean playing = playing();
+        lastPublicPlaying = playing;
         long now = SystemClock.elapsedRealtime();
         if (playing) policy.onPlayback(now);
-        if (policy.requestPause(now, playing) && audio != null) {
-            try {
-                AudioFocusRequest req = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                        .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                        .setOnAudioFocusChangeListener(change -> {
-                            if (change < 0) {
-                                lostFocus = true;
-                                policy.onPlayback(SystemClock.elapsedRealtime());
-                            }
-                        }, handler).build();
-                if (audio.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-                    focus = req;
-                    // A blocked microphone read must not hold audio focus indefinitely.
-                    if (handler != null && !handler.postDelayed(focusTimeout, VoiceCapturePolicy.FOCUS_LIMIT_MS)) releaseFocus();
-                }
-            } catch (RuntimeException ignored) { /* continue gating */ }
+        maybeAcquireFocus(now, playing);
+    }
+
+    private synchronized void maybeAcquireFocus(long now, boolean playing) {
+        if (audio == null || focus != null) return;
+        if (!policy.requestPause(now, playing)) return;
+        try {
+            int gain = duckOnly
+                    ? AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                    : AudioManager.AUDIOFOCUS_GAIN_TRANSIENT;
+            AudioFocusRequest req = new AudioFocusRequest.Builder(gain)
+                    .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                    .setOnAudioFocusChangeListener(change -> {
+                        if (change < 0) {
+                            lostFocus = true;
+                            policy.onPlayback(SystemClock.elapsedRealtime());
+                        }
+                    }, handler).build();
+            if (audio.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                lostFocus = false;
+                focus = req;
+                // A blocked microphone read must not hold audio focus indefinitely.
+                if (handler != null && !handler.postDelayed(focusTimeout, VoiceCapturePolicy.FOCUS_LIMIT_MS)) releaseFocus();
+            } else {
+                policy.clearFocusTracking();
+            }
+        } catch (RuntimeException ignored) {
+            policy.clearFocusTracking();
         }
     }
 
@@ -133,16 +153,21 @@ final class VoicePlaybackGuard extends AudioManager.AudioPlaybackCallback implem
 
     String lastBlockReason() { return blockReason; }
 
+    boolean isPublicPlaying() { return lastPublicPlaying; }
+
     boolean blocked(boolean speaking) {
         boolean playing = playing();
+        lastPublicPlaying = playing;
         long now = SystemClock.elapsedRealtime();
         if (focus != null && (lostFocus || policy.releasePause(now, playing, speaking))) releaseFocus();
-        // 用户主动点语音球/唤醒后收音时，只礼貌请求 AudioFocus 暂停媒体，绝不硬锁麦克风导致「无法语音」！
+        if (duckOnly && playing && focus == null) maybeAcquireFocus(now, true);
+        // 用户主动点语音球/唤醒后收音时，使用 MAY_DUCK 临时压低外放（不暂停视频），绝不硬锁麦克风导致「无法语音」！
         if (!hardGate) return false;
         return policy.blocked(now, playing);
     }
 
     private synchronized void releaseFocus() {
+        policy.clearFocusTracking();
         if (focus == null) return;
         if (handler != null) handler.removeCallbacks(focusTimeout);
         try { audio.abandonAudioFocusRequest(focus); } catch (RuntimeException ignored) {}

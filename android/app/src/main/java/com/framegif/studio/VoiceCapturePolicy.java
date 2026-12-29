@@ -4,15 +4,25 @@ package com.framegif.studio;
 final class VoiceCapturePolicy {
     static final long TAIL_MS = 800;
     static final long MAX_UTTERANCE_MS = 30000;
+    /** 扬声器外放期间主动聆听单段上限：6 秒强制切段送检/校准，杜绝连续视频外放卡死在「正在收音…」。 */
+    static final long ACTIVE_MEDIA_MAX_UTTERANCE_MS = 6000;
+    /** overrun 状态最长等待静音时间：超过即强制复位并重校底噪，绝不永久死等静音。 */
+    static final long OVERRUN_MAX_WAIT_MS = 1200;
     static final long FOCUS_LIMIT_MS = 40000;
     static final long END_PAUSE_MS = 768;
-    /** 主动点语音球/唤醒后收音：0.95 秒句末停顿，防止说话中间自然换气被提前截断导致后半句需求漏录。 */
-    static final long ACTIVE_END_PAUSE_MS = 950;
+    /** 主动点语音球/唤醒后收音：0.80 秒句末停顿，兼顾自然换气不截断与快速响应。 */
+    static final long ACTIVE_END_PAUSE_MS = 800;
     private long blockedUntil;
     private long focusStart = -1;
+    private long lastDuckAttemptMs = -1;
     private boolean mayPause;
+    private final boolean duckOnly;
 
-    VoiceCapturePolicy(boolean manual) { mayPause = manual; }
+    VoiceCapturePolicy(boolean manual) { this(manual, false); }
+    VoiceCapturePolicy(boolean manual, boolean duckOnly) {
+        this.mayPause = manual;
+        this.duckOnly = duckOnly;
+    }
 
     // Remember the working source for consecutive utterances, separately for
     // foreground commands and wake-word detection. No device preference is persisted.
@@ -32,6 +42,14 @@ final class VoiceCapturePolicy {
     }
 
     boolean requestPause(long now, boolean playing) {
+        if (duckOnly) {
+            if (!playing) return false;
+            if (focusStart >= 0) return false;
+            if (lastDuckAttemptMs >= 0 && now - lastDuckAttemptMs < 3000L) return false;
+            lastDuckAttemptMs = now;
+            focusStart = now;
+            return true;
+        }
         if (!mayPause) return false;
         mayPause = false; // only on entry, never when the user starts another player later
         if (playing) focusStart = now;
@@ -41,9 +59,18 @@ final class VoiceCapturePolicy {
     boolean releasePause(long now, boolean playing, boolean speaking) {
         if (focusStart < 0) return false;
         long age = now - focusStart;
+        if (duckOnly) {
+            if (age < (playing ? FOCUS_LIMIT_MS : 2500L)) return false;
+            focusStart = -1;
+            return true;
+        }
         if (age < (playing ? 1500 : speaking ? FOCUS_LIMIT_MS : 8500)) return false;
         focusStart = -1;
         return true;
+    }
+
+    void clearFocusTracking() {
+        focusStart = -1;
     }
 
     synchronized void onPlayback(long now) {

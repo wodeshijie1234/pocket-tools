@@ -2553,6 +2553,266 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         return -2;
     }
 
+    /** Reads system clipboard text safely on main thread (works when our app has window focus or on Android <= 9). */
+    public String readClipboardText() {
+        final AtomicReference<String> ref = new AtomicReference<>("");
+        Runnable read = () -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm == null || !cm.hasPrimaryClip()) return;
+                ClipData clip = cm.getPrimaryClip();
+                if (clip == null || clip.getItemCount() <= 0) return;
+                CharSequence cs = clip.getItemAt(0).coerceToText(this);
+                if (cs == null) return;
+                String s = cs.toString().trim();
+                if (s.length() > 1500) s = s.substring(0, 1500);
+                ref.set(s);
+            } catch (Throwable ignored) {}
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            read.run();
+            return ref.get();
+        }
+        final CountDownLatch done = new CountDownLatch(1);
+        Runnable task = () -> {
+            try { read.run(); } finally { done.countDown(); }
+        };
+        mainHandler.post(task);
+        try { done.await(600, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        mainHandler.removeCallbacks(task);
+        return ref.get();
+    }
+
+    /**
+     * System-level cross-app paste into ANY foreground app's input field without requiring background clipboard read:
+     * Tier 1: AccessibilityNodeInfo.ACTION_PASTE -> Tier 2: Android 13+ Live IME paste -> Tier 3: Long-press + tap "粘贴".
+     */
+    public boolean pasteClipboardIntoField(float tapX, float tapY, boolean submit, boolean searching,
+                                           BooleanSupplier active, String expectedPkg, String peer) {
+        lastTypeDebug = "";
+        lastPeerDiag = "";
+        AccessibilityNodeInfo target = null;
+        try {
+            if (active == null || !active.getAsBoolean()) {
+                lastTypeDebug = "inactive";
+                return false;
+            }
+            JSONObject initialState = captureScreenState(false);
+            String pkg = initialState.optString("packageName", "");
+            if (pkg.isEmpty() || (expectedPkg != null && !expectedPkg.isEmpty() && !expectedPkg.equals(pkg))) {
+                lastTypeDebug = "windowChanged";
+                return false;
+            }
+            if (submit && !searching && peer != null && !peer.isEmpty() && !showsPeer(initialState, peer)) {
+                lastTypeDebug = "recipientChanged";
+                return false;
+            }
+            JSONArray initialNodes = initialState.optJSONArray("nodes");
+            if (tapX > 0 && tapY > 0) {
+                if (!tap(tapX, tapY, 45L, active)) {
+                    lastTypeDebug = "focusTapFailed";
+                    return false;
+                }
+                try { Thread.sleep(160); } catch (InterruptedException ignored) {}
+            }
+            if (!active.getAsBoolean()) {
+                lastTypeDebug = "inactive";
+                return false;
+            }
+            // Locate focused or near-point editable target
+            AccessibilityNodeInfo focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (focused != null) {
+                if (focused.isVisibleToUser() && isNodeEditable(focused)
+                        && pkg.equals(String.valueOf(focused.getPackageName()))) {
+                    target = focused;
+                } else {
+                    try { focused.recycle(); } catch (Throwable ignored) {}
+                }
+            }
+            if (target == null && tapX > 0 && tapY > 0) {
+                AccessibilityNodeInfo root = getRootInActiveWindow();
+                if (root != null) {
+                    try { target = findEditableNearPoint(root, tapX, tapY, 0); }
+                    finally { try { root.recycle(); } catch (Throwable ignored) {} }
+                }
+            }
+            boolean pasted = false;
+            String landedText = "";
+            int imeAction = 0;
+
+            // Tier 1: Native Accessibility ACTION_PASTE
+            if (target != null) {
+                if (target.isPassword()) {
+                    lastTypeDebug = "invalidTarget";
+                    return false;
+                }
+                String before = fieldValue(target);
+                target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                if (target.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
+                    try { Thread.sleep(160); } catch (InterruptedException ignored) {}
+                    target.refresh();
+                    String after = fieldValue(target);
+                    if (!after.isEmpty() && !after.equals(before)) {
+                        pasted = true;
+                        landedText = after;
+                        lastTypeDebug = "pasteActionOK";
+                    }
+                }
+            }
+
+            // Tier 2: Android 13+ Live IME context-menu paste (works on opaque WebView/WeChat/Flutter inputs!)
+            if (!pasted && Build.VERSION.SDK_INT >= 33 && active.getAsBoolean()) {
+                ImeSnapshot beforeSnap = inspectLiveIme(pkg);
+                if (beforeSnap != null && beforeSnap.connected) {
+                    if (beforeSnap.password) {
+                        lastTypeDebug = "invalidTarget";
+                        return false;
+                    }
+                    imeAction = beforeSnap.imeAction;
+                    final CountDownLatch done = new CountDownLatch(1);
+                    final boolean[] dispatched = { false };
+                    Runnable doPaste = () -> {
+                        try {
+                            InputMethod ime = getInputMethod();
+                            if (ime == null) return;
+                            InputMethod.AccessibilityInputConnection ic = ime.getCurrentInputConnection();
+                            android.view.inputmethod.EditorInfo ei = ime.getCurrentInputEditorInfo();
+                            if (ic != null && ei != null && pkg.equals(ei.packageName) && !isPasswordInputType(ei.inputType)) {
+                                ic.performContextMenuAction(android.R.id.paste);
+                                dispatched[0] = true;
+                            }
+                        } catch (Throwable ignored) {} finally { done.countDown(); }
+                    };
+                    mainHandler.post(doPaste);
+                    try { done.await(900, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+                    mainHandler.removeCallbacks(doPaste);
+                    if (dispatched[0]) {
+                        try { Thread.sleep(180); } catch (InterruptedException ignored) {}
+                        ImeSnapshot afterSnap = inspectLiveIme(pkg);
+                        if (afterSnap != null && !afterSnap.draft.isEmpty() && !afterSnap.draft.equals(beforeSnap.draft)) {
+                            pasted = true;
+                            landedText = afterSnap.draft;
+                            imeAction = afterSnap.imeAction;
+                            lastTypeDebug = "pasteImeOK";
+                        } else if (target != null) {
+                            target.refresh();
+                            String after = fieldValue(target);
+                            if (!after.isEmpty()) {
+                                pasted = true;
+                                landedText = after;
+                                lastTypeDebug = "pasteImeNodeOK";
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Tier 3: Universal Long-Press -> Tap "粘贴" popup button
+            if (!pasted && active.getAsBoolean() && tapX > 0 && tapY > 0) {
+                if (tap(tapX, tapY, 650L, active)) {
+                    try { Thread.sleep(360); } catch (InterruptedException ignored) {}
+                    if (active.getAsBoolean() && pkg.equals(captureScreenState(false).optString("packageName"))
+                            && clickPastePopupButton(pkg, active)) {
+                        try { Thread.sleep(160); } catch (InterruptedException ignored) {}
+                        if (target != null) {
+                            target.refresh();
+                            landedText = fieldValue(target);
+                        }
+                        if (landedText.isEmpty()) {
+                            ImeSnapshot afterSnap = inspectLiveIme(pkg);
+                            if (afterSnap != null) landedText = afterSnap.draft;
+                        }
+                        pasted = true;
+                        lastTypeDebug = "pastePopupOK";
+                    }
+                }
+            }
+
+            if (!pasted) {
+                lastTypeDebug = "pasteUnconfirmed";
+                return false;
+            }
+            if (!submit) {
+                if (lastTypeDebug.isEmpty()) lastTypeDebug = "pasteVerified";
+                return true;
+            }
+            String checkText = landedText.isEmpty() ? readClipboardText() : landedText;
+            if (target != null) {
+                return submitAndVerify(checkText, pkg, target, imeAction, searching, active, peer, initialNodes);
+            }
+            // Opaque IME target (e.g. WeChat MMEditText / WebView / Flutter with no Accessibility EditText node):
+            // trigger visible submit button or live IME editor action and verify!
+            JSONObject beforeSubmit = captureScreenState(false);
+            if (!pkg.equals(beforeSubmit.optString("packageName"))) {
+                lastTypeDebug = "windowChanged";
+                return false;
+            }
+            int sh = beforeSubmit.optInt("screenHeight", 2400);
+            JSONObject btn = findVisibleSubmitButton(beforeSubmit.optJSONArray("nodes"), sh, searching);
+            boolean sent = false;
+            if (btn != null) {
+                sent = tap(btn.optInt("x"), btn.optInt("y"), 45L, active);
+            } else {
+                int[] rawPt = findRawSubmitPointInWindows(pkg, sh, searching);
+                if (rawPt != null) sent = tap(rawPt[0], rawPt[1], 45L, active);
+            }
+            if (!sent && Build.VERSION.SDK_INT >= 33 && imeAction > 0) {
+                final int actId = imeAction;
+                final CountDownLatch done = new CountDownLatch(1);
+                final boolean[] okIme = { false };
+                Runnable sendIme = () -> {
+                    try {
+                        InputMethod ime = getInputMethod();
+                        if (ime != null && ime.getCurrentInputConnection() != null) {
+                            ime.getCurrentInputConnection().performEditorAction(actId);
+                            okIme[0] = true;
+                        }
+                    } catch (Throwable ignored) {} finally { done.countDown(); }
+                };
+                mainHandler.post(sendIme);
+                try { done.await(800, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+                mainHandler.removeCallbacks(sendIme);
+                sent = okIme[0];
+            }
+            if (!sent) {
+                lastTypeDebug = "pasteNoSubmitControl";
+                return false;
+            }
+            int beforeHits = checkText.isEmpty() ? 0 : occurrenceCount(initialNodes, checkText);
+            for (int r = 0; r < 6; r++) {
+                try { Thread.sleep(160); } catch (InterruptedException ignored) {}
+                if (!active.getAsBoolean()) return false;
+                JSONObject after = captureScreenState(false);
+                if (!pkg.equals(after.optString("packageName"))) {
+                    lastTypeDebug = "pasteSubmitNavigated";
+                    return true;
+                }
+                if (searching && hasLiveSearchResults(initialNodes, after.optJSONArray("nodes"), checkText)) {
+                    lastTypeDebug = "pasteSearchResultsVisible";
+                    return true;
+                }
+                if (!checkText.isEmpty() && occurrenceCount(after.optJSONArray("nodes"), checkText) > beforeHits) {
+                    lastTypeDebug = "pasteOutgoingVisible";
+                    return true;
+                }
+                if (Build.VERSION.SDK_INT >= 33) {
+                    ImeSnapshot postSnap = inspectLiveIme(pkg);
+                    if (postSnap != null && postSnap.draft.isEmpty()) {
+                        lastTypeDebug = "pasteImeCleared";
+                        return true;
+                    }
+                }
+            }
+            lastTypeDebug = "pasteSubmitUnconfirmed";
+            return false;
+        } catch (Throwable t) {
+            lastTypeDebug = "pasteErr:" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+            return false;
+        } finally {
+            if (target != null) try { target.recycle(); } catch (Throwable ignored) {}
+        }
+    }
+
     public boolean typeText(String text, float tapX, float tapY, boolean submit) {
         return typeText(text, tapX, tapY, submit, false, () -> true);
     }
@@ -3905,6 +4165,27 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         if (ctx == null || query == null || query.trim().isEmpty()) return "";
         String q = query.trim().toLowerCase(Locale.ROOT);
         PackageManager pm = ctx.getPackageManager();
+        // 0. 自身应用自反识别：绝不让「口袋妖怪 / 本应用 / 自身包名」误匹配或启动失败
+        String ownPkg = ctx.getPackageName();
+        String ownLabel = "";
+        try {
+            CharSequence lbl = ctx.getApplicationInfo().loadLabel(pm);
+            if (lbl != null) ownLabel = lbl.toString().trim();
+        } catch (Throwable ignored) {}
+        String ownLow = ownLabel.toLowerCase(Locale.ROOT);
+        if (q.equals(ownPkg.toLowerCase(Locale.ROOT))
+                || (!ownLow.isEmpty() && q.equals(ownLow))
+                || "口袋妖怪".equals(q) || "口袋".equals(q) || "本应用".equals(q) || "当前应用".equals(q)) {
+            Intent selfLaunch = pm.getLaunchIntentForPackage(ownPkg);
+            if (selfLaunch != null) {
+                try {
+                    selfLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                    ctx.startActivity(selfLaunch);
+                    lastLaunchedPackage = ownPkg;
+                    return ownLabel.isEmpty() ? "口袋妖怪" : ownLabel;
+                } catch (Throwable ignored) {}
+            }
+        }
         // 1. Direct package name or well-known Chinese app alias (works across all OEMs & locales!)
         String knownPkg = resolveKnownAppPackage(q);
         Intent direct = pm.getLaunchIntentForPackage(knownPkg.isEmpty() ? query.trim() : knownPkg);

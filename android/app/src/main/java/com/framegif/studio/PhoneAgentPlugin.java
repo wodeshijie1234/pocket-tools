@@ -1443,22 +1443,24 @@ public class PhoneAgentPlugin extends Plugin {
 
             audioThread = new Thread(() -> {
                 final short[] frame = new short[1024];
-                // 主动点语音球/唤醒后收音始终使用灵敏门槛 + 1.25s 句末停顿，确保低增益麦克风也能秒收音不吞话；待命唤醒与插话维持极强防干扰。
+                // 主动点语音球/唤醒后收音使用自适应门槛 + 0.80s 句末停顿 + 外放防卡死 6s 截断；待命唤醒与插话维持防干扰。
                 VoiceSegmenter audio = new VoiceSegmenter(bargeInMode, !filteredMode);
                 final int effectiveGateLevel = filteredMode ? antiInterferenceLevel : 0;
-                // Extra hardware processing (especially disableAgc) can crush low-gain mics in standby!
-                // Only apply aggressive hardware filtering during barge-in; standby relies on VoicePlaybackGuard + VAD.
-                boolean extraFiltering = bargeInMode && usedSource == MediaRecorder.AudioSource.VOICE_RECOGNITION;
-                final AcousticEchoCanceler aec = extraFiltering ? attachAec(recorder) : null;
-                final NoiseSuppressor ns = extraFiltering ? attachNs(recorder) : null;
-                final AutomaticGainControl agc = extraFiltering ? disableAgc(recorder) : null;
+                // 主动聆听与插话均启用硬件 AEC+NS 抵消扬声器外放回声与稳态环境噪；保留 AGC（仅插话禁用）以免压低低增益麦克风灵敏度。
+                boolean useAecNs = !standby;
+                boolean disableHardwareAgc = bargeInMode && usedSource == MediaRecorder.AudioSource.VOICE_RECOGNITION;
+                final AcousticEchoCanceler aec = useAecNs ? attachAec(recorder) : null;
+                final NoiseSuppressor ns = useAecNs ? attachNs(recorder) : null;
+                final AutomaticGainControl agc = disableHardwareAgc ? disableAgc(recorder) : null;
                 long lastLevelMs = 0L;
                 long mediaBlockedSinceMs = 0L;
+                boolean notifiedMediaDuck = false;
                 byte[] accepted = null;
                 boolean missingInput = false;
                 int filled = 0;
                 long lastFrameMs = android.os.SystemClock.elapsedRealtime();
-                try (VoicePlaybackGuard playback = new VoicePlaybackGuard(am, mainHandler, manual || !standby, standby)) {
+                boolean duckOnly = !standby && !bargeInMode;
+                try (VoicePlaybackGuard playback = new VoicePlaybackGuard(am, mainHandler, manual || !standby, standby, duckOnly)) {
                     while (captureSeq.get() == mySeq && recordingAudio.get()) {
                         // A blocking read may never return on a stalled input. Assemble
                         // complete 64 ms frames so short reads never distort the detector.
@@ -1478,7 +1480,24 @@ public class PhoneAgentPlugin extends Plugin {
                         filled = 0;
                         lastFrameMs = readMs;
                         boolean blocked = playback.blocked(audio.speaking());
-                        VoiceSegmenter.Event event = audio.accept(frame, frame.length, effectiveGateLevel, blocked);
+                        boolean mediaPlaying = !standby && playback.isPublicPlaying();
+                        if (mediaPlaying && !notifiedMediaDuck) {
+                            notifiedMediaDuck = true;
+                            captureState(nativeCapture, captureId, "media_duck");
+                            long nowLog = System.currentTimeMillis();
+                            if (nowLog - sLastWakeMediaLogMs >= 15_000L) {
+                                sLastWakeMediaLogMs = nowLog;
+                                appendVoiceChainEvent(getContext(), "语音控机聆听", true,
+                                        "检测到扬声器外放，已启用压低外放与回声消除收音", "",
+                                        java.util.Arrays.asList(String.format(Locale.ROOT,
+                                                "🔊 检测到扬声器外放(%s) · 已启用压低外放+回声消除(AEC=%s,NS=%s) · 通道=%s",
+                                                playback.lastBlockReason(), aec != null ? "开" : "无", ns != null ? "开" : "无",
+                                                audioSourceName(usedSource))), true);
+                            }
+                        } else if (!mediaPlaying && notifiedMediaDuck && !audio.speaking()) {
+                            notifiedMediaDuck = false;
+                        }
+                        VoiceSegmenter.Event event = audio.accept(frame, frame.length, effectiveGateLevel, blocked, mediaPlaying);
                         if (captureSeq.get() != mySeq) return;
                         speechActiveNow = audio.speaking();
                         if (standby) {
@@ -1533,7 +1552,14 @@ public class PhoneAgentPlugin extends Plugin {
                                 }
                             }
                         }
-                        if (event == VoiceSegmenter.Event.TOO_LONG) captureState(nativeCapture, captureId, "too_long");
+                        if (event == VoiceSegmenter.Event.TOO_LONG) {
+                            captureState(nativeCapture, captureId, "too_long");
+                            if (!standby) {
+                                appendVoiceChainEvent(getContext(), "语音控机聆听", true,
+                                        "单段收音达到上限，已自动复位继续聆听", "",
+                                        java.util.Arrays.asList("⏱ 主动收音达上限自动复位 · 通道=" + audioSourceName(usedSource)), true);
+                            }
+                        }
                         if (event == VoiceSegmenter.Event.START) {
                             if (standby) {
                                 pushWakeTimeline("VAD_START", String.format(Locale.ROOT,
@@ -1612,6 +1638,16 @@ public class PhoneAgentPlugin extends Plugin {
                     pushWakeTimeline("VAD_END", String.format(Locale.ROOT,
                             "人声通过门限 dur=%dms speech=%dms max=%.0f avg=%.0f floor=%.0f → 送听写",
                             elapsedMs, audio.speechDurationMs(), audio.maxLevel(), audio.avgLevel(), audio.floorLevel()));
+                } else if (!standby && accepted == null && !audio.lastRejectReason().isEmpty()) {
+                    long nowMs = System.currentTimeMillis();
+                    if (nowMs - sLastWakeRejectLogMs >= 6_000L) {
+                        sLastWakeRejectLogMs = nowMs;
+                        appendVoiceChainEvent(getContext(), "语音控机聆听", true,
+                                "主动收音本地过滤：" + audio.lastRejectReason(), "",
+                                java.util.Arrays.asList(String.format(Locale.ROOT,
+                                        "🎛 主动收音本地过滤 · %s · 通道=%s · 录音=%dms · 底噪=%.1f",
+                                        audio.lastRejectReason(), audioSourceName(usedSource), elapsedMs, audio.floorLevel())), true);
+                    }
                 } else if (standby && accepted == null && !audio.lastRejectReason().isEmpty()) {
                     sWakeRejectCount++;
                     sWakeLastEvent = "语音未过门限:" + audio.lastRejectReason();

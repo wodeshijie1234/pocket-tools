@@ -15,12 +15,12 @@ final class VoiceSegmenter {
     private final long endPauseMs;
     private final long maxUtteranceMs;
     private AgentRules.VoiceGate gate;
-    private boolean blocked, speaking, overrun, hasSignal, ready;
+    private boolean blocked, speaking, overrun, hasSignal, ready, mediaActiveDuringSpeech;
     private static final int FRAME_MS = 64;
     private static final int MAX_ONSET_GAP_MS = 128;
     private static final double INITIAL_FLOOR = 14;
     private int voiced, warmupFrames;
-    private long silenceMs, speechMs, zeroMs, onsetGapMs, onsetSpanMs;
+    private long silenceMs, speechMs, zeroMs, onsetGapMs, onsetSpanMs, overrunMs;
     private double floor = INITIAL_FLOOR, peak, max, sum, rms, lastZcr;
     private boolean lastBroadband;
     private int totalFrames, nonZeroFrames;
@@ -59,6 +59,7 @@ final class VoiceSegmenter {
 
     private void reset() {
         speaking = false;
+        mediaActiveDuringSpeech = false;
         silenceMs = zeroMs = 0;
         warmupFrames = 0;
         rms = 0;
@@ -78,10 +79,16 @@ final class VoiceSegmenter {
     }
 
     Event accept(short[] frame, int n, int sensitivity, boolean media) {
+        return accept(frame, n, sensitivity, media, false);
+    }
+
+    Event accept(short[] frame, int n, int sensitivity, boolean media, boolean mediaPlaying) {
         boolean changed = blocked != media;
         if (changed) {
             ready = false;
             blocked = media;
+            overrun = false;
+            overrunMs = 0;
             reset();
         }
         if (blocked) return changed ? Event.MEDIA : Event.NONE;
@@ -134,14 +141,23 @@ final class VoiceSegmenter {
             floor = Math.max(floor, rms);
         }
         if (overrun) {
+            overrunMs += ms;
             silenceMs = !speechLike || rms < Math.max(gate.minOnset, floor*gate.holdRatio) ? silenceMs + ms : 0;
-            return silenceMs >= VoiceCapturePolicy.END_PAUSE_MS ? Event.REJECT : Event.NONE;
+            if (silenceMs >= VoiceCapturePolicy.END_PAUSE_MS || overrunMs >= VoiceCapturePolicy.OVERRUN_MAX_WAIT_MS) {
+                overrun = false;
+                overrunMs = 0;
+                floor = Math.max(INITIAL_FLOOR, Math.min(rms, 2400));
+                lastRejectReason = "overrun_reset";
+                return Event.REJECT;
+            }
+            return Event.NONE;
         }
         byte[] raw = new byte[n*2];
         for (int i=0; i<n; i++) {
             raw[2*i] = (byte)frame[i];
             raw[2*i+1] = (byte)(frame[i] >> 8);
         }
+        boolean activeMedia = activeCommand && mediaPlaying;
         if (!speaking) {
             preRoll.addLast(raw);
             if (preRoll.size() > 8) preRoll.removeFirst();
@@ -149,12 +165,14 @@ final class VoiceSegmenter {
             int needWarmup = activeCommand ? 2 : (bargeIn ? 0 : 1);
             if (warmupFrames < needWarmup) {
                 warmupFrames++;
-                if (rms > floor) floor = Math.min(rms, 600);
+                if (rms > floor) floor = Math.min(rms, activeMedia ? 2400 : 600);
                 return becameReady ? Event.READY : Event.NONE;
             }
-            double threshold = activeCommand
-                    ? Math.max(18, Math.min(gate.maxOnset * .65, floor * 1.40))
-                    : Math.max(gate.minOnset + (bargeIn ? 80 : 0), Math.min(gate.maxOnset, floor*gate.onsetRatio));
+            double threshold = activeMedia
+                    ? Math.max(120, Math.min(2800, floor * 1.55))
+                    : (activeCommand
+                        ? Math.max(26, Math.min(gate.maxOnset * .65, floor * 1.60))
+                        : Math.max(gate.minOnset + (bargeIn ? 80 : 0), Math.min(gate.maxOnset, floor*gate.onsetRatio)));
             // Count voiced time across short syllable gaps. Do not lose the opening
             // frames from the peak, mean or duration checks at the end of the phrase.
             if (voiced > 0) onsetSpanMs += ms;
@@ -162,18 +180,23 @@ final class VoiceSegmenter {
             // Once a syllable has crossed the opening threshold, count its quieter
             // vowels against the hold threshold, not as another independent onset.
             double required = voiced == 0 ? threshold
-                    : (activeCommand
-                        ? Math.max(14, Math.min(threshold, floor * 1.15))
-                        : Math.max(Math.min(max*.08, gate.maxOnset*.5),
-                                Math.max(gate.minOnset*.75, Math.min(threshold, floor*gate.holdRatio))));
+                    : (activeMedia
+                        ? Math.max(90, Math.min(threshold, floor * 1.25))
+                        : (activeCommand
+                            ? Math.max(18, Math.min(threshold, floor * 1.20))
+                            : Math.max(Math.min(max*.08, gate.maxOnset*.5),
+                                    Math.max(gate.minOnset*.75, Math.min(threshold, floor*gate.holdRatio)))));
             if (rms >= required && speechLike) {
                 if (voiced == 0) onsetSpanMs = ms;
                 onsetGapMs = 0;
                 addVoiced(ms);
-                int requiredMs = activeCommand ? 96 : gate.frames*FRAME_MS;
-                if (max >= threshold*2.5 && !bargeIn) requiredMs = Math.min(requiredMs, gate.minMs);
+                int requiredMs = activeMedia ? 160 : (activeCommand ? 128 : gate.frames*FRAME_MS);
+                if (max >= threshold*(activeMedia ? 1.9 : 2.5) && !bargeIn) {
+                    requiredMs = Math.min(requiredMs, activeMedia ? 128 : gate.minMs);
+                }
                 if (speechMs >= requiredMs) {
                     speaking = true;
+                    mediaActiveDuringSpeech = activeMedia;
                     for (byte[] chunk : preRoll) pcm.write(chunk,0,chunk.length);
                     preRoll.clear();
                     return Event.START;
@@ -184,24 +207,32 @@ final class VoiceSegmenter {
                     if (onsetGapMs > MAX_ONSET_GAP_MS) clearCandidate();
                 }
                 if (voiced == 0) {
-                    double weight = rms < floor ? .28 : .10;
-                    double ambient = Math.min(rms, Math.max(48, floor * 3));
-                    floor = Math.max(4, floor + weight * (ambient - floor));
+                    double weight = activeMedia ? (rms < floor ? .22 : .18) : (rms < floor ? .28 : .10);
+                    double ambient = activeMedia ? Math.min(rms, 2400) : Math.min(rms, Math.max(48, floor * 3));
+                    floor = Math.max(activeMedia ? 14 : 4, floor + weight * (ambient - floor));
                 }
             }
             return becameReady ? Event.READY : Event.NONE;
         }
+        if (activeMedia) mediaActiveDuringSpeech = true;
         pcm.write(raw,0,raw.length);
-        if (duration() >= maxUtteranceMs) {
-            // 待命模式下超过 7 秒直接截断返回已录片段去识别，不永久丢弃也不拖到 30 秒超时
-            if (!activeCommand && !bargeIn) return Event.END;
+        long effectiveMaxMs = (activeCommand && (activeMedia || mediaActiveDuringSpeech))
+                ? VoiceCapturePolicy.ACTIVE_MEDIA_MAX_UTTERANCE_MS : maxUtteranceMs;
+        if (duration() >= effectiveMaxMs) {
+            // 待命模式达上限、或外放期间主动模式达 6 秒上限：直接切段送检/校验，绝不卡死在 30s overrun！
+            if ((!activeCommand && !bargeIn) || (activeCommand && (activeMedia || mediaActiveDuringSpeech))) {
+                return Event.END;
+            }
             overrun = true;
+            overrunMs = 0;
             reset();
             return Event.TOO_LONG;
         }
-        double hold = activeCommand
-                ? Math.max(20, Math.max(floor * 1.35, Math.min(peak * .24, gate.maxOnset * .50)))
-                : Math.max(Math.max(gate.minOnset*.80, floor*gate.holdRatio), Math.min(peak*.26, gate.maxOnset*.65));
+        double hold = (activeCommand && (activeMedia || mediaActiveDuringSpeech))
+                ? Math.max(Math.max(80, floor * 1.25), Math.min(peak * .30, 2600))
+                : (activeCommand
+                    ? Math.max(22, Math.max(floor * 1.35, Math.min(peak * .24, gate.maxOnset * .50)))
+                    : Math.max(Math.max(gate.minOnset*.80, floor*gate.holdRatio), Math.min(peak*.26, gate.maxOnset*.65)));
         if (speechLike && rms >= hold) {
             addVoiced(ms);
             silenceMs = 0;
@@ -217,8 +248,10 @@ final class VoiceSegmenter {
     byte[] finish(boolean manualEnd, boolean media) {
         lastRejectReason = "";
         boolean reachedStandbyCap = !activeCommand && !bargeIn && duration() >= maxUtteranceMs;
+        boolean reachedActiveMediaCap = activeCommand && mediaActiveDuringSpeech
+                && duration() >= VoiceCapturePolicy.ACTIVE_MEDIA_MAX_UTTERANCE_MS;
         if (blocked || media || overrun || !speaking || pcm.size()<4096 || voiced==0
-                || (!reachedStandbyCap && !VoiceCapturePolicy.complete(duration(),silenceMs,manualEnd,endPauseMs))) {
+                || (!reachedStandbyCap && !reachedActiveMediaCap && !VoiceCapturePolicy.complete(duration(),silenceMs,manualEnd,endPauseMs))) {
             if (speaking && !blocked && !media) {
                 lastRejectReason = String.format(java.util.Locale.ROOT,
                         "short/incomplete(pcm=%d,voiced=%d,dur=%dms,pause=%dms)", pcm.size(), voiced, duration(), silenceMs);
@@ -226,8 +259,14 @@ final class VoiceSegmenter {
             return null;
         }
         if (activeCommand) {
+            // 扬声器外放期间若全程只是平坦稳态 BGM（未出现高出外放底噪的人声突峰），本地直接丢弃，避免空耗 STT 造成盲窗
+            if (mediaActiveDuringSpeech && !manualEnd && max < Math.max(90, floor * 1.35)) {
+                lastRejectReason = String.format(java.util.Locale.ROOT,
+                        "media_steady(dur=%dms,max=%.0f,floor=%.0f)", duration(), max, floor);
+                return null;
+            }
             // 主动指令收音已进入 speaking，避免低增益麦克风在句末被严格的 peakRatio/averageRatio 静默丢弃
-            if (!manualEnd && (speechMs < 96 || max < Math.max(20, floor * 1.30))) {
+            if (!manualEnd && (speechMs < 128 || max < Math.max(24, floor * 1.35))) {
                 lastRejectReason = String.format(java.util.Locale.ROOT,
                         "active_low(speech=%dms,max=%.0f,floor=%.0f)", speechMs, max, floor);
                 return null;
