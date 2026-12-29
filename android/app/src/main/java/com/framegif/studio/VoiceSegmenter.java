@@ -121,8 +121,8 @@ final class VoiceSegmenter {
         // At mic startup the room itself can be louder than the default floor.
         // Learn steady broadband noise from consecutive similar frames, without
         // waiting for a silent calibration period or sacrificing an opening vowel.
-        // 中文唤醒词含大量清擦音/送气音（如「小袋」「贾维斯」），ZCR 常在 0.12~0.24，待命阈值提升至 0.22 避免吞掉唤醒词，同时仍拦住 0.30+ 嘶嘶风扇底噪
-        boolean broadband = zcr >= (activeCommand ? .30 : .22);
+        // 中文唤醒词含大量清擦音/送气音（如「小袋」「贾维斯」），待命 ZCR 阈值放宽至 0.28，避免吞掉软音首字，同时仍拦住 0.32+ 稳态嘶嘶风扇底噪
+        boolean broadband = zcr >= (activeCommand ? .32 : .28);
         boolean steadyNoise = broadband && lastBroadband && lastLevel > 0
                 && Math.abs(rms - lastLevel) <= .22 * lastLevel;
         lastBroadband = broadband;

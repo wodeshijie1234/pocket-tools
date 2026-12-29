@@ -282,10 +282,9 @@ public class NativePhoneAgentRunner {
         }
         long durMs = Math.max(0L, android.os.SystemClock.elapsedRealtime() - turnStartMs);
         String endPkg = PhoneAgentAccessibilityService.lastLaunchedPackage();
-        // 聚合进同一张「语音唤醒链路」卡片（含前面的待命/唤醒/听写 + 本轮控机全部步骤），执行完成后开启下一轮新链路 ID！
+        // 聚合进同一张「语音唤醒链路」卡片（同一次唤醒后的连续多轮对话全部留在同一张卡里，直到用户点「停止」/退出待命时再开启新链路）
         PhoneAgentPlugin.appendVoiceChainEvent(appCtx, goal == null ? "" : goal, ok,
                 summary == null ? "" : summary, endPkg, snap);
-        PhoneAgentPlugin.resetVoiceChain();
         VoiceTurnListener l = voiceTurnListener;
         if (l == null) return;
         try { l.onVoiceTurn(goal == null ? "" : goal, summary == null ? "" : summary, ok, snap, durMs); } catch (Throwable ignored) {}
@@ -887,6 +886,9 @@ public class NativePhoneAgentRunner {
         final boolean standby = isWaitingForWakeWord();
         if (wavBytes == null || wavBytes.length < 44 || recMs >= VoiceCapturePolicy.MAX_UTTERANCE_MS) {
             if (!standby && wavBytes == null && recMs >= 450 && recMs < VoiceCapturePolicy.MAX_UTTERANCE_MS) {
+                PhoneAgentPlugin.appendVoiceChainEvent(appCtx, "语音控机聆听", false,
+                        "收音音量偏低未通过门限（录音 " + recMs + "ms），已自动续听", "",
+                        java.util.Arrays.asList("🎤 主动收音未通过门限 · 录音=" + recMs + "ms（请靠近一点再说）"));
                 showOverlay("声音太轻没听清", "请靠近一点再说", "listening");
                 notifyStatus("声音太轻没听清，请靠近一点再说…", "listening");
             }
@@ -924,6 +926,9 @@ public class NativePhoneAgentRunner {
                         if (standby) {
                             PhoneAgentPlugin.pushWakeTimeline("WAKE_FILTER", "过滤语气词=「" + (text == null ? "" : text.trim()) + "」");
                         } else {
+                            PhoneAgentPlugin.appendVoiceChainEvent(appCtx, "语音控机聆听", true,
+                                    "已过滤语气词「" + (text == null ? "" : text.trim()) + "」，继续聆听", "",
+                                    java.util.Arrays.asList("🔇 主动聆听过滤语气词 · 录音=" + recMs + "ms · 模型=" + lastSttTag + " · 耗时=" + sttCostMs + "ms · 原文=「" + (text == null ? "" : text.trim()) + "」"));
                             showOverlay("正在聆听…", "已过滤杂音，请说指令", "listening");
                             notifyStatus("正在聆听，请说指令…", "listening");
                         }
@@ -964,19 +969,26 @@ public class NativePhoneAgentRunner {
                             text = rest;
                         }
                     }
-                    // 连续操控常驻聆听时过滤旁人闲聊/背景话：只放行像指令、算式的话（刚点语音球开口的第一句不受此限）
-                    if (!standby && followUpListening && !awaitingReply && isAmbientChatter(text)) {
-                        trace("🔇 忽略无关话：" + text);
+                    // 已唤醒/已点语音球的连续对话态：用户正在直接和助手对话，不再用严苛的关键词白名单拦截自然需求！
+                    // 仅在「强抗干扰」档位(level==2)拦截明显极短无意图的旁人闲聊，且完整写入语音唤醒链路日志方便追溯。
+                    if (!standby && followUpListening && !awaitingReply && antiInterferenceLevel >= 2 && isAmbientChatter(text)) {
+                        trace("🔇 强抗干扰忽略无关话：" + text);
+                        PhoneAgentPlugin.appendVoiceChainEvent(appCtx, "语音控机聆听", false,
+                                "强抗干扰模式忽略「" + text + "」（可在设置改为均衡/灵敏）", "",
+                                java.util.Arrays.asList("🔇 强抗干扰过滤后续语音 · 原文=「" + text + "」 · 录音=" + recMs + "ms · 听写=" + sttCostMs + "ms"));
                         String cap = lastTurnSummary.isEmpty() ? "持续聆听中…"
                                 : (lastTurnOk ? "✓ " : "⚠ ") + lastTurnSummary;
                         showOverlay(cap, "已忽略无关话 · 请说指令，点「停止」结束", "listening");
                         notifyStatus("已忽略无关话，继续聆听…", "listening");
                         return;
                     }
-                    // 主动点语音球/已唤醒状态下，只要不是纯单字语气词，所有短指令/短问答（如「查天气」「几点了」「你好」）一律放行，绝不误吞！
+                    // 主动点语音球/已唤醒状态下，只要不是纯单字语气词，所有自然指令/需求（如「帮我看看本月花了多少」「给老婆发个晚安」「点右上角」）全部放行！
                     String cleanCheck = text == null ? "" : text.trim().replaceAll("[，。！？,.!?\\s]+", "");
                     if (cleanCheck.isEmpty()) {
                         if (!standby) {
+                            PhoneAgentPlugin.appendVoiceChainEvent(appCtx, "语音控机聆听", false,
+                                    "听写结果为空（录音 " + recMs + "ms · 模型=" + lastSttTag + "），请再说一次", "",
+                                    java.util.Arrays.asList("⚠ 听写返回空文本 · 录音=" + recMs + "ms · 模型=" + lastSttTag + " · 耗时=" + sttCostMs + "ms"));
                             showOverlay("正在聆听…", "没听清，请再说一次", "listening");
                             notifyStatus("没听清，请再说一次…", "listening");
                         }
@@ -1189,6 +1201,7 @@ public class NativePhoneAgentRunner {
         boolean restore = wakeWordEnabled && !skipFgsStart && appCtx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
                 == android.content.pm.PackageManager.PERMISSION_GRANTED;
         stopSession(reason,restore);
+        PhoneAgentPlugin.resetVoiceChain();
         if (restore) startWakeStandby();
     }
 
@@ -3193,20 +3206,25 @@ public class NativePhoneAgentRunner {
     }
 
     /**
-     * 待命唤醒词识别：强制新建短连接（避免 VPN / 5G 闲置后复用陈旧 keep-alive 套接字导致假超时），
-     * 首选免费 SenseVoiceSmall，遇超时/网络抖动自动重试主模型 Qwen3-ASR 兜底。
+     * 待命唤醒词识别：优先使用高精度主力模型 Qwen3-ASR-1.7B（短唤醒词准确率远高于 SenseVoiceSmall，且响应仅 ~370ms），
+     * 强制短连接防 VPN/5G 闲置陈旧套接字假超时；遇 402/403/网络波动自动秒切免费 SenseVoiceSmall 兜底重试。
      */
     private String transcribeWavStandby(byte[] wavBytes) throws Exception {
-        try {
-            lastSttTag = "SV";
-            return transcribeWavWithModel(wavBytes, STT_FALLBACK_MODEL, 10000, true);
-        } catch (Exception firstErr) {
-            if (staleWorker()) throw firstErr;
-            String retryModel = System.currentTimeMillis() >= qwenSttDisabledUntilMs
-                    ? STT_PRIMARY_MODEL : STT_FALLBACK_MODEL;
-            lastSttTag = STT_PRIMARY_MODEL.equals(retryModel) ? "Qwen3" : "SV";
-            return transcribeWavWithModel(wavBytes, retryModel, 10000, true);
+        long now = System.currentTimeMillis();
+        if (now >= qwenSttDisabledUntilMs) {
+            try {
+                lastSttTag = "Qwen3";
+                return transcribeWavWithModel(wavBytes, STT_PRIMARY_MODEL, 9000, true);
+            } catch (Exception firstErr) {
+                if (staleWorker()) throw firstErr;
+                String msg = firstErr.getMessage() == null ? "" : firstErr.getMessage();
+                if (msg.contains("402") || msg.contains("403")) {
+                    qwenSttDisabledUntilMs = System.currentTimeMillis() + 600_000L;
+                }
+            }
         }
+        lastSttTag = "SV";
+        return transcribeWavWithModel(wavBytes, STT_FALLBACK_MODEL, 10000, true);
     }
 
     /**

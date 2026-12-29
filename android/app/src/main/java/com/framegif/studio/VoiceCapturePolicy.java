@@ -6,8 +6,8 @@ final class VoiceCapturePolicy {
     static final long MAX_UTTERANCE_MS = 30000;
     static final long FOCUS_LIMIT_MS = 40000;
     static final long END_PAUSE_MS = 768;
-    /** 主动点语音球/唤醒后收音：0.55 秒句末停顿，说完尽快进入识别，不让人等。 */
-    static final long ACTIVE_END_PAUSE_MS = 550;
+    /** 主动点语音球/唤醒后收音：0.95 秒句末停顿，防止说话中间自然换气被提前截断导致后半句需求漏录。 */
+    static final long ACTIVE_END_PAUSE_MS = 950;
     private long blockedUntil;
     private long focusStart = -1;
     private boolean mayPause;
@@ -78,7 +78,7 @@ final class VoiceCapturePolicy {
         }
         mapIdx[norm.length()] = raw.length();
         String normStr = norm.toString();
-        // Homophone normalization for default wake word "小袋" (SenseVoiceSmall frequent homophones)
+        // Homophone normalization for default wake word "小袋" (ASR frequent homophones)
         String normHomo = normStr
                 .replace("小代", "小袋")
                 .replace("小带", "小袋")
@@ -91,7 +91,11 @@ final class VoiceCapturePolicy {
                 .replace("小大", "小袋")
                 .replace("消袋", "小袋")
                 .replace("校袋", "小袋")
-                .replace("晓代", "小袋");
+                .replace("晓代", "小袋")
+                .replace("小德", "小袋")
+                .replace("小得", "小袋")
+                .replace("小豆", "小袋")
+                .replace("口袋", "小袋");
         int bestEnd = -1;
         int bestLen = 0;
         for (String p : phrases) {

@@ -67,8 +67,9 @@ public class PhoneAgentPlugin extends Plugin {
     private volatile int antiInterferenceLevel = 1;
     private final VoiceCapturePolicy.InputRoute commandInput = new VoiceCapturePolicy.InputRoute(
             MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION);
+    // 待命唤醒同样优先使用高增益 MIC 通道（三星/小米的 VOICE_RECOGNITION 通道增益普遍低 6~12dB 导致喊唤醒词吃力），无信号时自动切回备选通道
     private final VoiceCapturePolicy.InputRoute standbyInput = new VoiceCapturePolicy.InputRoute(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC);
+            MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION);
     private volatile Thread audioThread;
     private NativePhoneAgentRunner nativeRunner;
 

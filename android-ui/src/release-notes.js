@@ -1,9 +1,19 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.12';
+export const APP_VERSION = '5.14.13';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.13',
+    date: '2026-12-30',
+    title: '彻底修复唤醒后连续对话听不到需求 + 语音唤醒灵敏度与准确率大幅提升',
+    items: [
+      '修复唤醒后后续指令失效：解除连续对话态在灵敏/均衡档位下的严苛词表拦截，自然口语需求全部直通执行；将主动收音句末停顿由 550ms 延长至 950ms，杜绝换气时提前截断漏录后半句；',
+      '语音唤醒灵敏度与准确率升级：待命监听改为优先使用高增益 MIC 通道（无声自动切备选），进一步放宽灵敏/均衡门限与清辅音 ZCR 上限，待命听写优先使用高精度主力模型 Qwen3-ASR（异常自动回落 SenseVoiceSmall），并扩展常见同音词容错；',
+      '连续语音链路完整留痕：唤醒 → 打开应用 → 后续多轮指令全程保留在同一张「语音唤醒链路」卡片内，主动收音时的音量过滤、空听写与过滤详情全部记录可查。'
+    ]
+  },
   {
     version: '5.14.12',
     date: '2026-12-30',
