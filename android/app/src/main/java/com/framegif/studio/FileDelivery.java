@@ -121,7 +121,11 @@ final class FileDelivery {
         if (notify) return !hasRealPhoneAction(request) && !hasRealPhoneAction(goal)
                 && !request.matches("(?s).*(?:定时发送|定时发给|自动发送|自动发给).*")
                 && (parse(request) == null || request.matches("(?s).*(?:提醒|通知|叫我).*"));
-        if ((scheduled(goal) && !isCompoundAlarmAction(goal)) || managesSchedule(goal) || previous(goal) || previous(request)) return false;
+        // 用户明确说「2分钟后把这个文件发给微信的cc」时，允许目标里出现「刚才生成的文档」这类指代
+        boolean requestRefsFile = request != null && (previous(request)
+                || request.matches("(?is).*(?:文件|文档|表格|附件|刚才|这个|这份|那个|那份).*"));
+        if ((scheduled(goal) && !isCompoundAlarmAction(goal)) || managesSchedule(goal) || previous(request)
+                || (previous(goal) && !requestRefsFile)) return false;
         if (AgentRules.messageRequested(goal)) {
             String originalPeer = AgentRules.messagePeer(request);
             if (!originalPeer.isEmpty()) {
@@ -203,6 +207,18 @@ final class FileDelivery {
     static FileDelivery localFile(String raw) {
         String type = format(raw);
         return new FileDelivery(Mode.SAVE_ONLY,"","",type.isEmpty() ? "docx" : type,"");
+    }
+
+    /** 短跟进指令（「发」「现在发给cc」「发吧」「把它发给cc」）本身省略了文件与 App，可结合控机目标补全。 */
+    static boolean anaphoricSend(String raw) {
+        if (raw == null) return false;
+        String s = raw.trim().replaceAll("\\s+", "");
+        if (s.isEmpty() || s.length() > 24) return false;
+        if (s.matches(".*(?:不要|别|不用|无需|取消|先不|暂不|禁止).*")) return false;
+        return s.matches("^(?:(?:嗯|好|好的|可以|行|对|请|帮我|麻烦|那|那就|现在|就|直接)[，,]?)*"
+                + "(?:把(?:它|这个|这份|那个|那份|刚才的)?)?"
+                + "(?:发|发送|转发|分享|传)(?:一下|出去|吧|掉)?"
+                + "(?:(?:给|到|向)[\\p{L}\\p{N}_·.\\-]{0,20})?(?:吧|啊|呀|哈|一下)?$");
     }
 
     static boolean previous(String raw) {

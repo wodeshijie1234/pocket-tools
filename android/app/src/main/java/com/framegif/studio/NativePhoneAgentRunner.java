@@ -1109,7 +1109,12 @@ public class NativePhoneAgentRunner {
                     return;
                 }
                 FileDelivery delivery=FileDelivery.parse(request);
-                if (!FileDelivery.previous(request)) {
+                // 用户只回了「发 / 现在发给cc / 发吧」这类短跟进时，用控机目标（模型对上一轮语境的复述）补全文件与收件人
+                boolean anaphoricSend = delivery == null && FileDelivery.anaphoricSend(request);
+                if (anaphoricSend) delivery = FileDelivery.parse(goal);
+                boolean deliveryFromGoal = anaphoricSend && delivery != null;
+                boolean refPrevious = FileDelivery.previous(request) || (deliveryFromGoal && FileDelivery.previous(goal));
+                if (!refPrevious) {
                     synchronized (this) {
                         if (staleWorker()) return;
                         previousVoiceFile = null;
@@ -1122,7 +1127,7 @@ public class NativePhoneAgentRunner {
                         && ((delivery != null && delivery.mode == FileDelivery.Mode.SAVE_ONLY)
                             || (delivery == null && document == null && FileDelivery.creationOnly(request) && FileDelivery.parse(goal) == null));
                 if (isPureLocalSave) {
-                    deliverDocument(request, myGen, delivery != null ? delivery : FileDelivery.localFile(request), document);
+                    deliverDocument(request, goal, myGen, delivery != null ? delivery : FileDelivery.localFile(request), document, false);
                     return;
                 }
                 if ("bg".equals(mode)) {
@@ -1152,11 +1157,13 @@ public class NativePhoneAgentRunner {
                         finishVoiceTurnKeepAlive(goal, "图片已生成，请在对话查看。", true);
                     }
                 } else if (delivery!=null && !FileDelivery.scheduled(request) && !needsOnDeviceRead) {
-                    deliverDocument(request,myGen,delivery,document);
-                } else if (FileDelivery.previous(request) && !FileDelivery.scheduled(request)) {
-                    GeneratedDocument previous = previousFile(request);
+                    deliverDocument(request, goal, myGen, delivery, document, refPrevious);
+                } else if ((refPrevious || FileDelivery.previous(request)) && !FileDelivery.scheduled(request)) {
+                    GeneratedDocument previous = resolveExistingDelivery(request, goal);
                     if (previous == null || !FileDelivery.wantsOpen(request) || request.matches("(?s).*(发给|发送|转发|分享).*")) {
-                        failTask(goal,"请指定刚生成的文件和操作，未打开或发送其他文件。");
+                        failTask(goal, previous == null
+                                ? "未找到刚才生成的文件，未打开或发送。请先确认文件已保存，或直接说明文件名。"
+                                : "请指定刚生成的文件和操作，未打开或发送其他文件。");
                     } else if (launchFileViewer(previous, request)) {
                         finishLocalTask(request, "已请求打开「" + previous.name + "」。", "");
                     } else failTask(goal, "无法打开「" + previous.name + "」，请检查阅读应用。");
@@ -2790,10 +2797,30 @@ public class NativePhoneAgentRunner {
         if (uri == null) throw new java.io.IOException("未写入下载目录，请检查可用空间和权限。");
         if ("file".equals(uri.getScheme())) uri = FileProvider.getUriForFile(appCtx, appCtx.getPackageName()+".fileprovider",file);
         GeneratedDocument result = new GeneratedDocument(file.getName(), uri);
+        RecentFilesStore.record(appCtx, result.name, result.mime, uri.toString());
         synchronized (this) {
             if (!staleWorker() && !oneShot && !chatSource) previousVoiceFile = result;
         }
         return result;
+    }
+
+    /** 找回要发送的本地文件：优先上一轮语音生成的原件，其次最近保存登记表/明确路径/明确文件名。 */
+    private GeneratedDocument resolveExistingDelivery(String request, String goalHint) {
+        GeneratedDocument doc = previousFile(request);
+        if (doc != null) return doc;
+        String hint = (goalHint == null ? "" : goalHint) + "\n" + (request == null ? "" : request);
+        RecentFilesStore.Entry e = RecentFilesStore.resolve(appCtx, hint);
+        if (e == null) return null;
+        Uri uri = Uri.parse(e.uri);
+        if ("file".equals(uri.getScheme()) || e.uri.startsWith("/")) {
+            try {
+                java.io.File f = new java.io.File(e.uri.startsWith("/") ? e.uri : uri.getPath());
+                uri = androidx.core.content.FileProvider.getUriForFile(appCtx, appCtx.getPackageName() + ".fileprovider", f);
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+        return new GeneratedDocument(e.name, uri);
     }
 
     private GeneratedDocument previousFile(String request) {
@@ -2805,7 +2832,7 @@ public class NativePhoneAgentRunner {
     }
 
     /** One task, one generated artifact. Only local code interprets the sharing destination. */
-    private void deliverDocument(String request,int generation,FileDelivery target,JSONObject document) {
+    private void deliverDocument(String request, String goalHint, int generation, FileDelivery target, JSONObject document, boolean refPrevious) {
         java.util.function.BooleanSupplier active=()->generation==runGen.get() && sessionActive.get();
         if (!active.getAsBoolean()) return;
         if (target.mode==FileDelivery.Mode.BLOCKED) {
@@ -2823,11 +2850,19 @@ public class NativePhoneAgentRunner {
         }
         String saved="";
         try {
-            GeneratedDocument artifact;
-            if (FileDelivery.previous(request)) {
-                artifact = previousFile(request);
-                if (artifact == null || (target.mode != FileDelivery.Mode.DELIVER && target.mode != FileDelivery.Mode.CHOOSER)) {
-                    failTask(request,"无法唯一确认上次语音生成的文件或收件人，未发送。");
+            GeneratedDocument artifact = null;
+            boolean useExisting = refPrevious;
+            if (target.mode != FileDelivery.Mode.SAVE_ONLY) {
+                artifact = resolveExistingDelivery(request, goalHint);
+                if (artifact != null) useExisting = true;
+            }
+            if (useExisting) {
+                if (artifact == null) {
+                    failTask(request,"未找到刚才生成的文件，未发送。请先确认文件已保存，或直接说明完整文件名。");
+                    return;
+                }
+                if (target.mode != FileDelivery.Mode.DELIVER && target.mode != FileDelivery.Mode.CHOOSER) {
+                    failTask(request,"无法唯一确认上次生成的文件或收件人，未发送。");
                     return;
                 }
             } else {

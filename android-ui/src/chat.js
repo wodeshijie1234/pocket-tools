@@ -1677,6 +1677,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     // 当前话题绑定的项目文件夹（对话页标题下方显示项目名称小字）
     const curProj = t.projectId ? getProject(t.projectId) : null;
     const projectBound=Boolean(t.projectId);
+    // 空话题（还没发过消息）允许随时更换或解除项目路径；发出第一条消息后才固定
+    const projectLocked=projectBound && t.messages.length>0;
     return `
       <div class="chat-top">
         <div class="thread-head">
@@ -1757,13 +1759,13 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           <div id="chat-add-menu" hidden>
             <button type="button" class="chat-menu-shade" aria-label="关闭添加菜单"></button>
             <div class="chat-menu-panel">
-              <button type="button" class="chat-proj-entry" id="chat-project-pick" ${projectBound?'disabled title="当前话题的项目路径已固定，请在目标项目中创建新话题"':''}>
+              <button type="button" class="chat-proj-entry" id="chat-project-pick" ${projectLocked?'disabled title="当前话题的项目路径已固定，请在目标项目中创建新话题"':''}>
                 <span class="chat-proj-entry-ico">${icon(Folder)}</span>
                 <span class="chat-proj-entry-meta">
-                  <strong>项目路径${projectBound?' · 已固定':''}</strong>
+                  <strong>项目路径${projectLocked?' · 已固定':''}</strong>
                   <small>${curProj?esc(curProj.name)+' · '+esc(curProj.dir):projectBound?'项目记录不可用':'未选择项目，点此选择手机文件夹'}</small>
                 </span>
-                ${projectBound?'':`<span class="chat-proj-entry-chev">${icon(ChevronRight)}</span>`}
+                ${projectLocked?'':`<span class="chat-proj-entry-chev">${icon(ChevronRight)}</span>`}
               </button>
               <div class="chat-photo-row">
                 <button type="button" data-choose="chat-album">${icon(Images)}相册</button>
@@ -1827,9 +1829,12 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           ${WORK_MODES.map(([key,label,hint])=>`<button type="button" data-workmode="${key}" aria-pressed="${key===workMode()}"><span>${esc(label)}</span><small>${esc(hint)}</small></button>`).join('')}
         </div>
       </dialog>
-      ${projectBound?'':`<dialog id="chat-project-dialog" class="tool-dialog chat-project-dialog" aria-label="项目路径">
+      ${projectLocked?'':`<dialog id="chat-project-dialog" class="tool-dialog chat-project-dialog" aria-label="项目路径">
         <header><h2>项目路径</h2><button type="button" data-close-proj aria-label="关闭">${icon(X)}</button></header>
-        <div class="proj-dlg-cur">绑定后，此话题的项目路径将固定。要使用其他路径，请新建话题。</div>
+        <div class="proj-dlg-cur">${projectBound
+          ? `当前话题已选项目路径，还没发过消息，可随时更换或解除绑定；发送第一条消息后将固定。`
+          : `绑定后，此话题的读写都会限定在所选文件夹；发送消息后路径将固定，空话题可随时更换。`}</div>
+        ${projectBound?`<button type="button" class="text-btn" id="proj-unbind-btn">解除绑定，改用其他路径</button>`:''}
         <button type="button" class="proj-pick-btn" id="proj-pick-btn">${icon(Folder)}<span>选择手机文件夹</span>${icon(ChevronRight)}</button>
         <p class="proj-dlg-tip" id="proj-dlg-tip" hidden></p>
         <button type="button" class="proj-perm-btn" id="proj-perm-btn" hidden>去开启「所有文件访问权限」</button>
@@ -3108,12 +3113,13 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         return d.split('/').filter(Boolean).pop()||'项目';
       };
       const bindProject=p=>{
-        if (!p || t.projectId || !projDialog.open) return;
+        if (!p || !projDialog.open || (t.projectId && t.messages.length>0)) return;
+        const prevId=t.projectId;
         t.projectId=p.id;
-        if (!save()) { delete t.projectId; return; }
+        if (!save()) { if (prevId) t.projectId=prevId; else delete t.projectId; return; }
         projDialog.close();
         render();
-        showToast(`已绑定项目「${p.name}」`);
+        showToast(prevId && prevId!==p.id ? `已切换项目「${p.name}」` : `已绑定项目「${p.name}」`);
       };
       const refreshProjDialog=()=>{
         const list=listProjects();
@@ -3176,8 +3182,20 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         finally { btn.disabled=false; }
       };
       projDialog.querySelector('[data-close-proj]').onclick=()=>projDialog.close();
+      const projUnbindBtn=$('#proj-unbind-btn');
+      if (projUnbindBtn) projUnbindBtn.onclick=()=>{
+        if (t.messages.length) return;
+        const prevId=t.projectId;
+        delete t.projectId;
+        if (!save()) { if (prevId) t.projectId=prevId; return; }
+        projDialog.close();
+        render();
+        showToast('已解除项目路径绑定');
+      };
       const projEntry=$('#chat-project-pick');
-      if (projEntry && !t.projectId) projEntry.onclick=()=>{ toggle(false); openProjDialog(); };
+      // 空话题（还没有消息）即使已选路径也允许重新打开弹窗更换/解绑
+      const projectLocked=Boolean(t.projectId) && t.messages.length>0;
+      if (projEntry && !projectLocked) projEntry.onclick=()=>{ toggle(false); openProjDialog(); };
     }
     $('.chat-menu-shade').onclick=()=>toggle(false);
     for (const btn of form.querySelectorAll('[data-choose]')) {

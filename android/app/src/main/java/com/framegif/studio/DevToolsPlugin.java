@@ -1089,6 +1089,10 @@ public class DevToolsPlugin extends Plugin {
             byte[] bytes = Files.readAllBytes(generated.toPath());
             writeBytes(target, bytes);
             generated.delete();
+            try {
+                Uri savedUri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", target);
+                RecentFilesStore.record(getContext(), target.getName(), SimpleDocWriter.mimeFor(target.getName()), savedUri.toString());
+            } catch (Throwable ignored) {}
 
             boolean chooserStarted = false;
             if (openAfter || shareAfter) {

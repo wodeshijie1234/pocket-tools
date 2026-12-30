@@ -246,7 +246,7 @@ export const CHAT_TOOL_SCHEMAS = [
     type: 'function',
     function: {
       name: 'control_phone',
-      description: '在安卓手机上执行真实操控指令（打开任意 App、发微信消息、刷抖音、调音量、截屏、返回桌面等）。仅当用户明确要求操控手机时调用。禁止为了查询信息而擅自打开浏览器，应改用 web_search。在「全工具」模式下可通过 mode 自主选择后台或前台执行。',
+      description: '在安卓手机上执行真实操控指令（打开任意 App、发微信/QQ 消息、把本地文件发给微信/QQ 好友、刷抖音、调音量、截屏、返回桌面等）。仅当用户明确要求操控手机时调用。要把已保存的文件发给指定好友时，直接在 goal 里写清文件完整路径或文件名与好友名，例如「把 /storage/emulated/0/口袋妖怪日志分析/报告.md 通过微信发给好友cc」，原生引擎会自动作为附件发送并核对收件人；不要用 save_file 的 shareAfter 代替（那只弹分享面板，需用户手动选人，不算发送成功）。禁止为了查询信息而擅自打开浏览器，应改用 web_search。在「全工具」模式下可通过 mode 自主选择后台或前台执行。',
       parameters: {
         type: 'object',
         properties: {
@@ -290,7 +290,7 @@ export const CHAT_TOOL_SCHEMAS = [
           usePreviousContent: { type: 'boolean', description: '是否直接 100% 完整复用前文最近一次长回复内容导出为文件（强烈推荐用于把前文长文转成 md/docx/html/pdf/txt，避免截断或卡顿）' },
           docType: { type: 'string', description: '可选扩展名：html / svg / md / txt / csv / json / xlsx / docx / pdf' },
           openAfter: { type: 'boolean', description: '是否在保存后立即弹出系统浏览器/WPS 打开该文件' },
-          shareAfter: { type: 'boolean', description: '是否在保存后立即弹出系统分享面板（便于直接转发给微信好友）' }
+          shareAfter: { type: 'boolean', description: '是否在保存后弹出系统分享面板（仅便于用户手动选择转发目标，不等于已发给指定好友；要直接发给微信/QQ好友请改用 control_phone 并在 goal 中写明文件路径和好友名）' }
         },
         required: ['filename']
       }
@@ -1989,7 +1989,11 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
       }
       case 'save_file': {
         const intent = String(request).replace(/\s+/g,'');
-        if (!/(导出|保存|下载到|(?:制作|生成|整理|做|给我|发我|要|写|转|输出|存|把(?:这个|这份|上面|该)|将(?:这个|这份|上面|该)).{0,80}(?:文档|表格|文件|excel|word|xlsx|docx|markdown|md|csv|txt|html|svg|json|pdf))/i.test(intent)
+        const deliverable = '(?:文档|表格|文件|excel|word|xlsx|docx|markdown|md|csv|txt|html|svg|json|pdf|apk|网页|页面|动画|游戏|应用|app|程序|脚本|源码|代码)';
+        // 用户要求开发/制作游戏、网页、程序，或指名要 HTML/APK 等成品时，同样视为明确要文件，不能误拦保存
+        const wantsFile = new RegExp('(?:导出|保存|下载到|制作|生成|整理|做|给我|发我|要|写|转|输出|存|开发|实现|创建|编写|把|将).{0,80}' + deliverable, 'i').test(intent)
+          || new RegExp('(?:发|传|分享)(?:给)?我.{0,16}' + deliverable, 'i').test(intent);
+        if (!wantsFile
             || /(?:不要|不需要|不用|无需|别|不必|禁止).{0,8}(?:生成|文件|表格|文档|保存|导出|excel|word)/i.test(intent)) {
           return {ok:false, summary:'未要求文件，请直接在对话里汇总',result:{error:'请直接在对话里汇总，不要生成或分享文件'}};
         }

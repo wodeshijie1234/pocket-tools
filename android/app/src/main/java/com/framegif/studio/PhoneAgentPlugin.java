@@ -2310,6 +2310,7 @@ public class PhoneAgentPlugin extends Plugin {
                     call.reject("文件未写入下载目录，请检查可用空间和存储权限");
                     return;
                 }
+                RecentFilesStore.record(ctx, file.getName(), mime, dlUri.toString());
                 JSObject ret = new JSObject();
                 ret.put("ok", true);
                 ret.put("filename", file.getName());
