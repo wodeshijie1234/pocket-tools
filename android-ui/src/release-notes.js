@@ -1,9 +1,18 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.18';
+export const APP_VERSION = '5.14.19';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.19',
+    date: '2026-12-30',
+    title: '语音三档灵敏度全链路联动 + 后台虚拟屏全句应用识别修复',
+    items: [
+      '三档语音灵敏度统一联动：修复唤醒后主动收音固定使用 0 档的问题，灵敏 / 均衡 / 强抗干扰三档同时作用于离线唤醒与唤醒后收音的起振门槛、句末停顿和外放抗干扰比例，并平滑强抗干扰过渡跨度；',
+      '修复后台虚拟屏无法识别非「打开」开头指令的应用：升级全句通用应用解析，支持「查看短信…」「给微信好友发消息…」「在备忘录里写…」等任意自然句式准确识别并拉起目标应用。'
+    ]
+  },
   {
     version: '5.14.18',
     date: '2026-12-30',

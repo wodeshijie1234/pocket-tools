@@ -78,11 +78,27 @@ final class VoiceSegmenter {
         speechMs += ms;
     }
 
+    private long activeEndPauseMs(int sensitivity) {
+        if (!activeCommand) return endPauseMs;
+        return sensitivity <= 0 ? 850L : (sensitivity >= 2 ? 650L : 750L);
+    }
+
+    private double activeMinOnset(int sensitivity) {
+        return sensitivity <= 0 ? 20.0 : (sensitivity >= 2 ? 55.0 : 32.0);
+    }
+
+    private double activeOnsetRatio(int sensitivity) {
+        return sensitivity <= 0 ? 1.45 : (sensitivity >= 2 ? 1.95 : 1.65);
+    }
+
+    private int lastSensitivity = 1;
+
     Event accept(short[] frame, int n, int sensitivity, boolean media) {
         return accept(frame, n, sensitivity, media, false);
     }
 
     Event accept(short[] frame, int n, int sensitivity, boolean media, boolean mediaPlaying) {
+        lastSensitivity = Math.max(0, Math.min(2, sensitivity));
         boolean changed = blocked != media;
         if (changed) {
             ready = false;
@@ -168,10 +184,11 @@ final class VoiceSegmenter {
                 if (rms > floor) floor = Math.min(rms, activeMedia ? 2400 : 600);
                 return becameReady ? Event.READY : Event.NONE;
             }
+            double mediaRatio = lastSensitivity <= 0 ? 1.45 : (lastSensitivity >= 2 ? 1.75 : 1.55);
             double threshold = activeMedia
-                    ? Math.max(120, Math.min(2800, floor * 1.55))
+                    ? Math.max(120, Math.min(2800, floor * mediaRatio))
                     : (activeCommand
-                        ? Math.max(26, Math.min(gate.maxOnset * .65, floor * 1.60))
+                        ? Math.max(activeMinOnset(lastSensitivity), Math.min(gate.maxOnset * .75, floor * activeOnsetRatio(lastSensitivity)))
                         : Math.max(gate.minOnset + (bargeIn ? 80 : 0), Math.min(gate.maxOnset, floor*gate.onsetRatio)));
             // Count voiced time across short syllable gaps. Do not lose the opening
             // frames from the peak, mean or duration checks at the end of the phrase.
@@ -183,14 +200,14 @@ final class VoiceSegmenter {
                     : (activeMedia
                         ? Math.max(90, Math.min(threshold, floor * 1.25))
                         : (activeCommand
-                            ? Math.max(18, Math.min(threshold, floor * 1.20))
+                            ? Math.max(activeMinOnset(lastSensitivity) * .72, Math.min(threshold, floor * (lastSensitivity >= 2 ? 1.38 : 1.20)))
                             : Math.max(Math.min(max*.08, gate.maxOnset*.5),
                                     Math.max(gate.minOnset*.75, Math.min(threshold, floor*gate.holdRatio)))));
             if (rms >= required && speechLike) {
                 if (voiced == 0) onsetSpanMs = ms;
                 onsetGapMs = 0;
                 addVoiced(ms);
-                int requiredMs = activeMedia ? 160 : (activeCommand ? 128 : gate.frames*FRAME_MS);
+                int requiredMs = activeMedia ? 160 : (activeCommand ? (lastSensitivity >= 2 ? 160 : 128) : gate.frames*FRAME_MS);
                 if (max >= threshold*(activeMedia ? 1.9 : 2.5) && !bargeIn) {
                     requiredMs = Math.min(requiredMs, activeMedia ? 128 : gate.minMs);
                 }
@@ -231,7 +248,7 @@ final class VoiceSegmenter {
         double hold = (activeCommand && (activeMedia || mediaActiveDuringSpeech))
                 ? Math.max(Math.max(80, floor * 1.25), Math.min(peak * .30, 2600))
                 : (activeCommand
-                    ? Math.max(22, Math.max(floor * 1.35, Math.min(peak * .24, gate.maxOnset * .50)))
+                    ? Math.max(activeMinOnset(lastSensitivity) * .85, Math.max(floor * (lastSensitivity >= 2 ? 1.50 : 1.35), Math.min(peak * .24, gate.maxOnset * .55)))
                     : Math.max(Math.max(gate.minOnset*.80, floor*gate.holdRatio), Math.min(peak*.26, gate.maxOnset*.65)));
         if (speechLike && rms >= hold) {
             addVoiced(ms);
@@ -242,16 +259,17 @@ final class VoiceSegmenter {
             // postpone the endpoint without using it to qualify a new command.
             silenceMs = 0;
         } else silenceMs += ms;
-        return VoiceCapturePolicy.complete(duration(),silenceMs,false,endPauseMs) ? Event.END : Event.NONE;
+        return VoiceCapturePolicy.complete(duration(),silenceMs,false,activeEndPauseMs(lastSensitivity)) ? Event.END : Event.NONE;
     }
 
     byte[] finish(boolean manualEnd, boolean media) {
         lastRejectReason = "";
+        long curEndPauseMs = activeEndPauseMs(lastSensitivity);
         boolean reachedStandbyCap = !activeCommand && !bargeIn && duration() >= maxUtteranceMs;
         boolean reachedActiveMediaCap = activeCommand && mediaActiveDuringSpeech
                 && duration() >= VoiceCapturePolicy.ACTIVE_MEDIA_MAX_UTTERANCE_MS;
         if (blocked || media || overrun || !speaking || pcm.size()<4096 || voiced==0
-                || (!reachedStandbyCap && !reachedActiveMediaCap && !VoiceCapturePolicy.complete(duration(),silenceMs,manualEnd,endPauseMs))) {
+                || (!reachedStandbyCap && !reachedActiveMediaCap && !VoiceCapturePolicy.complete(duration(),silenceMs,manualEnd,curEndPauseMs))) {
             if (speaking && !blocked && !media) {
                 lastRejectReason = String.format(java.util.Locale.ROOT,
                         "short/incomplete(pcm=%d,voiced=%d,dur=%dms,pause=%dms)", pcm.size(), voiced, duration(), silenceMs);
@@ -265,10 +283,11 @@ final class VoiceSegmenter {
                         "media_steady(dur=%dms,max=%.0f,floor=%.0f)", duration(), max, floor);
                 return null;
             }
-            // 主动指令收音已进入 speaking，避免低增益麦克风在句末被严格的 peakRatio/averageRatio 静默丢弃
-            if (!manualEnd && (speechMs < 128 || max < Math.max(24, floor * 1.35))) {
+            // 主动指令收音按所选灵敏度档位过滤低能量误触发（灵敏 20/1.30x · 均衡 32/1.45x · 强抗干扰 55/1.75x）
+            double minMax = Math.max(activeMinOnset(lastSensitivity), floor * (lastSensitivity <= 0 ? 1.30 : (lastSensitivity >= 2 ? 1.75 : 1.45)));
+            if (!manualEnd && (speechMs < 128 || max < minMax)) {
                 lastRejectReason = String.format(java.util.Locale.ROOT,
-                        "active_low(speech=%dms,max=%.0f,floor=%.0f)", speechMs, max, floor);
+                        "active_low_L%d(speech=%dms,max=%.0f,floor=%.0f)", lastSensitivity, speechMs, max, floor);
                 return null;
             }
             return pcm.toByteArray();

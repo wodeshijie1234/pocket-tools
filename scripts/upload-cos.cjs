@@ -108,7 +108,16 @@ async function putObject(creds, bucket, region, localPath, objectKey, contentTyp
   };
   if (cacheControl) headers['Cache-Control'] = cacheControl;
   const t0 = Date.now();
-  const res = await cosRequest({ method: 'PUT', host, pathname, headers, body, timeoutMs: 90000 });
+  let res;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      res = await cosRequest({ method: 'PUT', host, pathname, headers, body, timeoutMs: 240000 });
+      if (res.status >= 200 && res.status < 300) break;
+    } catch (err) {
+      if (attempt === 2) throw err;
+      console.log(`[PUT] retry ${objectKey} (${err.message})`);
+    }
+  }
   const ms = Date.now() - t0;
   if (res.status < 200 || res.status >= 300) {
     throw new Error(`Upload ${objectKey} to ${bucket} failed (HTTP ${res.status}): ${res.text.slice(0, 260)}`);

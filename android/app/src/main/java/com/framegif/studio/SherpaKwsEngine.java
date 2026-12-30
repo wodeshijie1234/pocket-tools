@@ -101,8 +101,8 @@ final class SherpaKwsEngine {
                     cfg.setKeywordsScore(1.8f);
                     cfg.setKeywordsThreshold(0.18f);
                 } else if (lvl == 2) {
-                    cfg.setKeywordsScore(1.2f);
-                    cfg.setKeywordsThreshold(0.35f);
+                    cfg.setKeywordsScore(1.25f);
+                    cfg.setKeywordsThreshold(0.33f);
                 } else {
                     cfg.setKeywordsScore(1.5f);
                     cfg.setKeywordsThreshold(0.25f);

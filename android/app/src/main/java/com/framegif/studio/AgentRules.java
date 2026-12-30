@@ -12,7 +12,7 @@ final class AgentRules {
     enum VoiceGate {
         SENSITIVE(18, 650,1.38,2,1.15, 32,15,1.55,1.20, 96),
         BALANCED (28, 900,1.58,2,1.25, 50,22,1.85,1.35, 96),
-        STRONG   (70,1450,2.35,3,1.60,120,48,2.80,1.85,192);
+        STRONG   (55,1300,2.05,3,1.48, 95,40,2.40,1.65,160);
 
         final int minOnset,maxOnset,frames,minPeak,minAverage,minMs;
         final double onsetRatio,holdRatio,peakRatio,averageRatio;

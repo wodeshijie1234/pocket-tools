@@ -1443,9 +1443,9 @@ public class PhoneAgentPlugin extends Plugin {
 
             audioThread = new Thread(() -> {
                 final short[] frame = new short[1024];
-                // 主动点语音球/唤醒后收音使用自适应门槛 + 0.80s 句末停顿 + 外放防卡死 6s 截断；待命唤醒与插话维持防干扰。
+                // 主动收音与待命唤醒统一联动三档灵敏度（0=灵敏，1=均衡，2=强抗干扰），不再把主动收音硬锁在 0 档
                 VoiceSegmenter audio = new VoiceSegmenter(bargeInMode, !filteredMode);
-                final int effectiveGateLevel = filteredMode ? antiInterferenceLevel : 0;
+                final int effectiveGateLevel = antiInterferenceLevel;
                 // 主动聆听与插话均启用硬件 AEC+NS 抵消扬声器外放回声与稳态环境噪；保留 AGC（仅插话禁用）以免压低低增益麦克风灵敏度。
                 boolean useAecNs = !standby;
                 boolean disableHardwareAgc = bargeInMode && usedSource == MediaRecorder.AudioSource.VOICE_RECOGNITION;

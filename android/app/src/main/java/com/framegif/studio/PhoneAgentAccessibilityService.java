@@ -4059,7 +4059,7 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         String lower = g.toLowerCase(Locale.ROOT);
         if (lower.isEmpty()) return null;
         String rest = "";
-        for (String verb : new String[]{"打开", "启动", "进入", "开启", "点开"}) {
+        for (String verb : new String[]{"打开", "启动", "进入", "开启", "点开", "查看", "看看", "检查", "用", "在", "去"}) {
             if (lower.startsWith(verb)) {
                 rest = lower.substring(verb.length()).replaceFirst("^[，,\\s]+", "");
                 break;
@@ -4068,75 +4068,124 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         // 剥离「手机/系统/自带/内置/本机」等泛化修饰词以及中英文引号，防止「打开「用钱计划」App」匹配不到应用！
         rest = rest.replaceFirst("^(?:我的)?(?:手机上?的?|系统|内置|本机|安卓)?(?:自带的?)?[的\\s「」『』“”\"'《》【】]*", "");
         rest = rest.replaceAll("[「」『』“”\"'《》【】]", "").trim();
-        if (rest.isEmpty() || rest.startsWith("我的") || rest.startsWith("这个") || rest.startsWith("那个")
+        if (rest.startsWith("我的") || rest.startsWith("这个") || rest.startsWith("那个")
                 || rest.startsWith("第一") || rest.startsWith("第二") || rest.startsWith("全部")
-                || rest.startsWith("更多") || rest.startsWith("上面") || rest.startsWith("下面")) return null;
+                || rest.startsWith("更多") || rest.startsWith("上面") || rest.startsWith("下面")) {
+            rest = "";
+        }
         try {
             PackageManager pm = ctx.getPackageManager();
             List<InstalledApp> apps = getInstalledApps(ctx, false);
-            // 0) 拆分斜杠/逗号/空格首段候选词（如 "短信/信息应用" -> ["短信", "信息"]），优先命中同义词与精确包名
-            String headChunk = rest.split("[，,。！？?!\\s]")[0].replaceAll("(?:应用|软件|app)$", "");
-            String[] headTokens = headChunk.split("[/、|]+");
             InstalledApp best = null;
-            for (String tok : headTokens) {
-                String tk = tok.trim();
-                if (tk.length() < 2) continue;
-                String known = resolveKnownAppPackage(tk);
-                if (!known.isEmpty()) {
-                    for (InstalledApp app : apps) if (app.pkg.equals(known)) { best = app; break; }
-                    if (best != null) break;
-                    Intent li = pm.getLaunchIntentForPackage(known);
-                    android.content.ComponentName cn = li == null ? null : li.getComponent();
-                    if (cn != null) return new String[]{tk, known, cn.getPackageName() + "/" + cn.getClassName()};
+            if (!rest.isEmpty()) {
+                // 0) 拆分斜杠/逗号/空格首段候选词（如 "短信/信息应用" -> ["短信", "信息"]），优先命中同义词与精确包名
+                String headChunk = rest.split("[，,。！？?!\\s]")[0].replaceAll("(?:应用|软件|app)$", "");
+                String[] headTokens = headChunk.split("[/、|]+");
+                for (String tok : headTokens) {
+                    String tk = tok.trim();
+                    if (tk.length() < 2) continue;
+                    String known = resolveKnownAppPackage(tk);
+                    if (!known.isEmpty()) {
+                        for (InstalledApp app : apps) if (app.pkg.equals(known)) { best = app; break; }
+                        if (best != null) break;
+                        Intent li = pm.getLaunchIntentForPackage(known);
+                        android.content.ComponentName cn = li == null ? null : li.getComponent();
+                        if (cn != null) return new String[]{tk, known, cn.getPackageName() + "/" + cn.getClassName()};
+                    }
+                    String[] syns = null;
+                    if ("短信".equals(tk) || "信息".equals(tk)) syns = new String[]{"短信", "信息"};
+                    else if ("相册".equals(tk) || "图库".equals(tk)) syns = new String[]{"相册", "图库"};
+                    else if ("闹钟".equals(tk) || "时钟".equals(tk)) syns = new String[]{"闹钟", "时钟"};
+                    else if ("电话".equals(tk) || "拨号".equals(tk)) syns = new String[]{"电话", "拨号"};
+                    else if ("备忘录".equals(tk) || "笔记".equals(tk) || "便签".equals(tk)) syns = new String[]{"备忘录", "笔记", "便签", "原子笔记", "三星笔记"};
+                    else if ("文件管理".equals(tk) || "我的文件".equals(tk)) syns = new String[]{"文件管理", "我的文件"};
+                    if (syns != null) {
+                        for (String syn : syns) {
+                            for (InstalledApp app : apps) {
+                                if (app.lower.equals(syn) && !AgentRules.browser(app.pkg)) { best = app; break; }
+                            }
+                            if (best != null) break;
+                        }
+                        if (best != null) break;
+                    }
                 }
-                String[] syns = null;
-                if ("短信".equals(tk) || "信息".equals(tk)) syns = new String[]{"短信", "信息"};
-                else if ("相册".equals(tk) || "图库".equals(tk)) syns = new String[]{"相册", "图库"};
-                else if ("闹钟".equals(tk) || "时钟".equals(tk)) syns = new String[]{"闹钟", "时钟"};
-                else if ("电话".equals(tk) || "拨号".equals(tk)) syns = new String[]{"电话", "拨号"};
-                else if ("备忘录".equals(tk) || "笔记".equals(tk) || "便签".equals(tk)) syns = new String[]{"备忘录", "笔记", "便签", "原子笔记", "三星笔记"};
-                else if ("文件管理".equals(tk) || "我的文件".equals(tk)) syns = new String[]{"文件管理", "我的文件"};
-                if (syns != null) {
-                    for (String syn : syns) {
+                // 1) 已安装 App 名称匹配（完整名相等或作为前缀），取最长匹配，避免 "计算器" 被 "计算器xx" 抢走
+                if (best == null) {
+                    for (InstalledApp app : apps) {
+                        if (app.lower.length() < 2 || AgentRules.browser(app.pkg)) continue;
+                        if ((rest.equals(app.lower) || rest.startsWith(app.lower))
+                                && (best == null || app.lower.length() > best.lower.length())) {
+                            best = app;
+                        }
+                    }
+                }
+                // 2) 已知别名（系统设置等）
+                if (best == null) {
+                    String known = resolveKnownAppPackage(rest);
+                    if (!known.isEmpty()) {
+                        for (InstalledApp app : apps) if (app.pkg.equals(known)) { best = app; break; }
+                        if (best == null) {
+                            Intent li = pm.getLaunchIntentForPackage(known);
+                            android.content.ComponentName cn = li == null ? null : li.getComponent();
+                            if (cn != null) return new String[]{known, known, cn.getPackageName() + "/" + cn.getClassName()};
+                        }
+                    }
+                }
+                // 3) 2~4 字前缀模糊匹配（如 "三角洲" -> "三角洲行动"），排除 "手机/系统/应用/软件" 等泛化前缀
+                if (best == null) {
+                    for (int len = Math.min(4, rest.length()); len >= 2 && best == null; len--) {
+                        String prefix = rest.substring(0, len);
+                        if (prefix.matches("手机|系统|应用|软件|我的|本机|内置|安卓|自带|功能")) continue;
+                        for (InstalledApp app : apps) {
+                            if (app.lower.length() >= 2 && app.lower.startsWith(prefix) && !AgentRules.browser(app.pkg)) {
+                                best = app;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            // 4) 全句通用匹配（覆盖「查看短信应用中…」「给我的微信好友Catch发消息」「在备忘录里写…」等非「打开」开头的任意自然句式）
+            if (best == null) {
+                String cleanSentence = lower.replaceAll("[「」『』“”\"'《》【】]", "");
+                String[][] sentenceAliases = new String[][]{
+                        {"企业微信", "com.tencent.wework"},
+                        {"微信", "com.tencent.mm"},
+                        {"qq", "com.tencent.mobileqq"},
+                        {"短信", "com.android.mms"},
+                        {"支付宝", "com.eg.android.AlipayGphone"},
+                        {"淘宝", "com.taobao.taobao"},
+                        {"闲鱼", "com.taobao.idlefish"},
+                        {"抖音", "com.ss.android.ugc.aweme"},
+                        {"小红书", "com.xingin.xhs"},
+                        {"美团", "com.sankuai.meituan"},
+                        {"高德", "com.autonavi.minimap"}
+                };
+                for (String[] pair : sentenceAliases) {
+                    if (!cleanSentence.contains(pair[0])) continue;
+                    for (InstalledApp app : apps) {
+                        if (app.pkg.equals(pair[1])) { best = app; break; }
+                    }
+                    if (best != null) break;
+                    Intent li = pm.getLaunchIntentForPackage(pair[1]);
+                    android.content.ComponentName cn = li == null ? null : li.getComponent();
+                    if (cn != null) return new String[]{pair[0], pair[1], cn.getPackageName() + "/" + cn.getClassName()};
+                }
+                if (best == null && (cleanSentence.contains("短信") || cleanSentence.contains("信息应用"))) {
+                    for (String syn : new String[]{"短信", "信息"}) {
                         for (InstalledApp app : apps) {
                             if (app.lower.equals(syn) && !AgentRules.browser(app.pkg)) { best = app; break; }
                         }
                         if (best != null) break;
                     }
-                    if (best != null) break;
                 }
-            }
-            // 1) 已安装 App 名称匹配（完整名相等或作为前缀），取最长匹配，避免 "计算器" 被 "计算器xx" 抢走
-            if (best == null) {
-                for (InstalledApp app : apps) {
-                    if (app.lower.length() < 2 || AgentRules.browser(app.pkg)) continue;
-                    if ((rest.equals(app.lower) || rest.startsWith(app.lower))
-                            && (best == null || app.lower.length() > best.lower.length())) {
-                        best = app;
-                    }
-                }
-            }
-            // 2) 已知别名（系统设置等）
-            if (best == null) {
-                String known = resolveKnownAppPackage(rest);
-                if (!known.isEmpty()) {
-                    for (InstalledApp app : apps) if (app.pkg.equals(known)) { best = app; break; }
-                    if (best == null) {
-                        Intent li = pm.getLaunchIntentForPackage(known);
-                        android.content.ComponentName cn = li == null ? null : li.getComponent();
-                        if (cn != null) return new String[]{known, known, cn.getPackageName() + "/" + cn.getClassName()};
-                    }
-                }
-            }
-            // 3) 2~4 字前缀模糊匹配（如 "三角洲" -> "三角洲行动"），排除 "手机/系统/应用/软件" 等泛化前缀
-            if (best == null) {
-                for (int len = Math.min(4, rest.length()); len >= 2 && best == null; len--) {
-                    String prefix = rest.substring(0, len);
-                    if (prefix.matches("手机|系统|应用|软件|我的|本机|内置|安卓|自带|功能")) continue;
+                if (best == null) {
+                    String ownPkg = ctx.getPackageName();
                     for (InstalledApp app : apps) {
-                        if (app.lower.length() >= 2 && app.lower.startsWith(prefix) && !AgentRules.browser(app.pkg)) {
+                        if (app.lower.length() < 2 || ownPkg.equals(app.pkg) || AgentRules.browser(app.pkg)) continue;
+                        if (cleanSentence.contains(app.lower)
+                                && (best == null || app.lower.length() > best.lower.length())) {
                             best = app;
-                            break;
                         }
                     }
                 }
