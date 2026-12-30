@@ -1,9 +1,19 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.25';
+export const APP_VERSION = '5.14.26';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.26',
+    date: '2026-12-31',
+    title: '控机任务执行失败修复 + 语音指令稳定性优化',
+    items: [
+      '修复语音唤醒后执行发消息等控机任务时，第一步就提示“执行失败”的问题；',
+      '修复自定义控机配置未填写看图模型时，带截图的任务直接失败的问题，现在会自动改用纯文本方式继续执行；',
+      '失败提示中补充更明确的原因说明，遇到服务端拒绝时不再只显示一串错误码。'
+    ]
+  },
   {
     version: '5.14.25',
     date: '2026-12-30',

@@ -3208,6 +3208,14 @@ public class NativePhoneAgentRunner {
         return s + "/v1/chat/completions";
     }
 
+    /** 部分视觉模型对 max_tokens 有硬上限：智谱 glm-4v 系列仅允许 [1,1024]，超出直接 HTTP 400 (code 1210)。 */
+    private static int clampPlannerMaxTokens(String url, String model, int maxTokens) {
+        String m = model == null ? "" : model.toLowerCase(Locale.ROOT);
+        boolean zhipuVision = (url != null && url.contains("bigmodel.cn") && m.contains("glm-4v"))
+                || (url != null && url.contains("bigmodel.cn") && m.matches(".*glm-4\\.[0-9]+v.*"));
+        return zhipuVision ? Math.min(maxTokens, 1024) : maxTokens;
+    }
+
     private JSONObject requestPlan(String sysPrompt,String input,String b64,boolean attachImg,
                                    boolean useReasoningStream,ThoughtCallback thoughtCb,boolean document) {
         final int planningGeneration=runGen.get();
@@ -3225,9 +3233,12 @@ public class NativePhoneAgentRunner {
             String vUrl = normalizeChatEndpoint(cb.getString("visionUrl", ""));
             String vKey = cb.getString("visionKey", "").trim();
             String vModel = cb.getString("visionModel", "").trim();
-            String url = attachImg && !vUrl.isEmpty() ? vUrl : tUrl;
-            String key = attachImg && !vKey.isEmpty() ? vKey : tKey;
-            String model = attachImg && !vModel.isEmpty() ? vModel : tModel;
+            // 视觉配置不完整时绝不把截图塞给纯文本模型（会直接 HTTP 400），退化为纯文本规划
+            boolean useVision = attachImg && !vUrl.isEmpty() && !vKey.isEmpty() && !vModel.isEmpty();
+            boolean sendImg = useVision;
+            String url = useVision ? vUrl : tUrl;
+            String key = useVision ? vKey : tKey;
+            String model = useVision ? vModel : tModel;
             if (url.isEmpty() || key.isEmpty() || model.isEmpty()) {
                 throw new RuntimeException("已开启「自定义控机大脑」，请在「设置 → 系统与授权管理」补全接口地址、密钥和模型");
             }
@@ -3235,13 +3246,13 @@ public class NativePhoneAgentRunner {
                 JSONObject payload = new JSONObject();
                 payload.put("model", model);
                 payload.put("temperature", 0.1);
-                payload.put("max_tokens", maxTokens);
+                payload.put("max_tokens", clampPlannerMaxTokens(url, model, maxTokens));
                 if (url.contains("deepseek.com")) {
                     payload.put("response_format", new JSONObject().put("type", "json_object"));
                     if (useReasoningStream) {
                         payload.put("reasoning_effort", "minimal");
                         payload.put("stream", true);
-                        payload.put("messages", buildMessages(sysPrompt, input, attachImg ? b64 : ""));
+                        payload.put("messages", buildMessages(sysPrompt, input, sendImg ? b64 : ""));
                         JSONObject act = postDeepSeekSseStream(url, key, payload.toString(), 4500, document ? 45000 : 12000, thoughtCb);
                         if (act != null) { lastPlannerTag = "自定义:" + model; return act; }
                         throw new RuntimeException("自定义控机大脑无有效返回");
@@ -3250,8 +3261,17 @@ public class NativePhoneAgentRunner {
                 } else if (url.contains("siliconflow.cn") || model.toLowerCase(Locale.ROOT).contains("qwen3")) {
                     payload.put("chat_template_kwargs", new JSONObject().put("enable_thinking", false));
                 }
-                payload.put("messages", buildMessages(sysPrompt, input, attachImg ? b64 : ""));
-                String body = postJson(url, key, payload.toString(), 4500, document ? 45000 : 12000);
+                payload.put("messages", buildMessages(sysPrompt, input, sendImg ? b64 : ""));
+                String body;
+                try {
+                    body = postJson(url, key, payload.toString(), 4500, document ? 45000 : 12000);
+                } catch (RuntimeException re) {
+                    // 附截图请求被拒（模型不支持图片等）时自动退化为纯文本再试一次
+                    String msg = re.getMessage() == null ? "" : re.getMessage();
+                    if (!sendImg || !msg.contains("HTTP 400")) throw re;
+                    payload.put("messages", buildMessages(sysPrompt, input, ""));
+                    body = postJson(url, key, payload.toString(), 4500, document ? 45000 : 12000);
+                }
                 JSONObject act = parseLlmPlan(body);
                 if (act != null) { lastPlannerTag = "自定义:" + model; return act; }
                 throw new RuntimeException("自定义控机大脑返回无法解析");
@@ -3271,7 +3291,7 @@ public class NativePhoneAgentRunner {
             JSONObject payload = new JSONObject();
             payload.put("model", model);
             payload.put("temperature", 0.1);
-            payload.put("max_tokens", maxTokens);
+            payload.put("max_tokens", clampPlannerMaxTokens(ZP_URL, model, maxTokens));
             payload.put("messages", buildMessages(sysPrompt, input, attachImg ? b64 : ""));
             String body = postJson(ZP_URL, ZP_KEY, payload.toString(), 4500, document ? 45000 : 12000);
             JSONObject act = parseLlmPlan(body);
@@ -3321,7 +3341,9 @@ public class NativePhoneAgentRunner {
             InputStream is = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
             String resp = readStream(is);
             if (code < 200 || code >= 300) {
-                throw new RuntimeException("HTTP " + code);
+                String detail = resp == null ? "" : resp.replaceAll("\\s+", " ").trim();
+                if (detail.length() > 160) detail = detail.substring(0, 160);
+                throw new RuntimeException("HTTP " + code + (detail.isEmpty() ? "" : " " + detail));
             }
             // Do NOT call conn.disconnect() on healthy 2xx so Android ConnectionPool reuses the warm TLS socket!
             return resp;
@@ -3643,11 +3665,8 @@ public class NativePhoneAgentRunner {
             android.content.SharedPreferences cb = appCtx.getSharedPreferences("pocket_custom_brain", Context.MODE_PRIVATE);
             if (cb.getBoolean("enabled", false)) {
                 String vUrl = normalizeChatEndpoint(cb.getString("visionUrl", ""));
-                if (vUrl.isEmpty()) vUrl = normalizeChatEndpoint(cb.getString("textUrl", ""));
                 String vKey = cb.getString("visionKey", "").trim();
-                if (vKey.isEmpty()) vKey = cb.getString("textKey", "").trim();
                 String vModel = cb.getString("visionModel", "").trim();
-                if (vModel.isEmpty()) vModel = cb.getString("textModel", "").trim();
                 if (!vUrl.isEmpty() && !vKey.isEmpty() && !vModel.isEmpty()) {
                     JSONObject p = new JSONObject();
                     p.put("model", vModel);
@@ -3660,7 +3679,8 @@ public class NativePhoneAgentRunner {
                     p.put("messages", buildMessages(sys, user, b64));
                     body = postJson(vUrl, vKey, p.toString(), 4000, 9000);
                 }
-            } else if (!ZP_KEY.isEmpty()) {
+            }
+            if (body == null && !ZP_KEY.isEmpty()) {
                 JSONObject p = new JSONObject();
                 p.put("model", ZP_VISION_MODEL);
                 p.put("temperature", 0.0);

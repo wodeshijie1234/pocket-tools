@@ -1366,13 +1366,10 @@ public class VdAgent {
         android.content.SharedPreferences cb = appCtx.getSharedPreferences("pocket_custom_brain", Context.MODE_PRIVATE);
         if (cb.getBoolean("enabled", false)) {
             String vUrl = normalizeChatUrl(cb.getString("visionUrl", ""));
-            if (vUrl.isEmpty()) vUrl = normalizeChatUrl(cb.getString("textUrl", ""));
             String vKey = cb.getString("visionKey", "").trim();
-            if (vKey.isEmpty()) vKey = cb.getString("textKey", "").trim();
             String vModel = cb.getString("visionModel", "").trim();
-            if (vModel.isEmpty()) vModel = cb.getString("textModel", "").trim();
             if (vUrl.isEmpty() || vKey.isEmpty() || vModel.isEmpty()) {
-                throw new Exception("已开启自定义控机大脑，请先在设置中补全接口地址、密钥和视觉模型");
+                throw new Exception("已开启自定义控机大脑，请先在设置中补全视觉模型（接口地址、密钥和模型），纯文本模型无法识别截图");
             }
             lastModel = "自定义:" + vModel;
             int mode = vUrl.contains("deepseek.com") ? 0 : 1;
