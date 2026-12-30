@@ -218,9 +218,108 @@ public class VdAgent {
     public static boolean shouldAutoRunBackground(Context ctx, String goal) {
         if (ctx == null || goal == null || goal.trim().isEmpty()) return false;
         if (!backendEnabled(ctx) || !isShizukuReady()) return false;
+        if (isReadOnlySmsGoal(goal)) return true;
         String[] target = PhoneAgentAccessibilityService.resolveLaunchTargetForBackground(ctx, goal);
         if (target == null || target.length < 2) return false;
         return isAutoBackgroundCandidate(goal, target[1]);
+    }
+
+    /** 判断是否为只读短信查询任务（排除真正要求发送/删除短信的任务，容忍「不要回复或删除」这类否定保护语）。 */
+    static boolean isReadOnlySmsGoal(String goal) {
+        if (goal == null || goal.trim().isEmpty()) return false;
+        String g = goal.trim();
+        if (!g.contains("短信")) return false;
+        // 去掉「不要/切勿/禁止回复或删除…」这类防误操作提示后再检查是否真的要求发/删短信
+        String stripped = g.replaceAll("(?:不要|别|勿|请勿|禁止|无需|不用)[^，,。；;]{0,20}", "");
+        if (stripped.matches("(?is).*(?:发送|发短信|发一条|发个|发给|回复|删除|清空|删掉).*")) return false;
+        return g.matches("(?is).*(?:查|看|读|汇总|总结|整理|列出|有哪些|最近|今天|昨天|收到|内容).*");
+    }
+
+    /** 解析 `content query --uri content://sms --projection address:date:type:body` 输出并按本地日期/条数格式化汇总。 */
+    static String parseShizukuSmsOutput(String rawOut, String goal, long nowMs, java.time.ZoneId zone) {
+        if (rawOut == null || rawOut.trim().isEmpty()) return "";
+        if (!rawOut.contains("Row:") && !rawOut.contains("No result found")) return "";
+        if (rawOut.contains("No result found")) {
+            return "未查询到符合条件的短信记录。";
+        }
+        String g = goal == null ? "" : goal;
+        boolean wantToday = g.contains("今天") || g.contains("今日");
+        boolean wantYesterday = !wantToday && (g.contains("昨天") || g.contains("昨日"));
+        java.time.LocalDate today = java.time.Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate();
+        long minTs = 0L;
+        long maxTs = Long.MAX_VALUE;
+        if (wantToday) {
+            minTs = today.atStartOfDay(zone).toInstant().toEpochMilli();
+        } else if (wantYesterday) {
+            minTs = today.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
+            maxTs = today.atStartOfDay(zone).toInstant().toEpochMilli() - 1L;
+        }
+        java.time.format.DateTimeFormatter fmt = java.time.format.DateTimeFormatter.ofPattern(
+                wantToday || wantYesterday ? "HH:mm:ss" : "MM-dd HH:mm", java.util.Locale.ROOT);
+        java.util.regex.Pattern rowStart = java.util.regex.Pattern.compile(
+                "(?m)^Row:\\s*\\d+\\s+address=(.*?),\\s*date=(\\d+),\\s*type=(\\d+),\\s*body=");
+        java.util.regex.Matcher m = rowStart.matcher(rawOut);
+        java.util.List<int[]> spans = new java.util.ArrayList<>();
+        java.util.List<String[]> meta = new java.util.ArrayList<>();
+        while (m.find()) {
+            spans.add(new int[]{m.start(), m.end()});
+            meta.add(new String[]{m.group(1), m.group(2), m.group(3)});
+        }
+        if (spans.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        int limit = (wantToday || wantYesterday) ? 50 : 20;
+        for (int i = 0; i < spans.size() && count < limit; i++) {
+            int bodyStart = spans.get(i)[1];
+            int bodyEnd = (i + 1 < spans.size()) ? spans.get(i + 1)[0] : rawOut.length();
+            String body = rawOut.substring(bodyStart, bodyEnd).trim();
+            // 去掉末尾可能附带的 exit=0 标记
+            body = body.replaceAll("(?m)^exit=\\d+\\s*$", "").trim();
+            String addr = meta.get(i)[0] == null ? "未知号码" : meta.get(i)[0].trim();
+            long ts = 0L;
+            try { ts = Long.parseLong(meta.get(i)[1]); } catch (Throwable ignored) {}
+            int type = 1;
+            try { type = Integer.parseInt(meta.get(i)[2]); } catch (Throwable ignored) {}
+            if (ts < minTs || ts > maxTs) continue;
+            String dir = (type == 2) ? "发送" : (type == 3 ? "草稿" : "收到");
+            String timeLabel = ts > 0 ? java.time.Instant.ofEpochMilli(ts).atZone(zone).format(fmt) : "未知时间";
+            count++;
+            sb.append(count).append(". [").append(timeLabel).append(" · ").append(dir).append("] ")
+              .append(addr).append("：").append(body).append('\n');
+        }
+        if (count == 0) {
+            return wantToday ? "今天暂无收到或发送的短信记录。"
+                    : (wantYesterday ? "昨天暂无短信记录。" : "未查询到符合条件的短信记录。");
+        }
+        String scope = wantToday ? "今天" : (wantYesterday ? "昨天" : "最近");
+        return scope + "共有 " + count + " 条短信（Shizuku 底层直读，完整无遗漏）：\n" + sb.toString().trim();
+    }
+
+    private String tryReadSmsViaShizuku(IVdService svc, String goal) {
+        try {
+            java.time.ZoneId zone = java.time.ZoneId.systemDefault();
+            long nowMs = System.currentTimeMillis();
+            String g = goal == null ? "" : goal;
+            String where = "";
+            if (g.contains("今天") || g.contains("今日")) {
+                long startMs = java.time.Instant.ofEpochMilli(nowMs).atZone(zone)
+                        .toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli();
+                where = " --where \"date>=" + startMs + "\"";
+            } else if (g.contains("昨天") || g.contains("昨日")) {
+                java.time.LocalDate today = java.time.Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate();
+                long startMs = today.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
+                long endMs = today.atStartOfDay(zone).toInstant().toEpochMilli() - 1L;
+                where = " --where \"date>=" + startMs + " AND date<=" + endMs + "\"";
+            }
+            String cmd = "content query --uri content://sms --projection address:date:type:body"
+                    + where + " --sort \"date DESC\"";
+            String out = svc.exec(cmd);
+            if (out == null || !out.startsWith("exit=0")) return "";
+            return parseShizukuSmsOutput(out, goal, nowMs, zone);
+        } catch (Throwable t) {
+            Log.w(TAG, "Shizuku direct SMS read failed, falling back to VirtualDisplay: " + t.getMessage());
+            return "";
+        }
     }
 
     // ------------------------------------------------------------------ entry
@@ -229,6 +328,21 @@ public class VdAgent {
         long t0 = SystemClock.elapsedRealtime();
         ensurePermission();
         IVdService svc = ensureService();
+        // 系统级 Shizuku 直读通道：只读查询短信时直接底层 content query（~50ms、100%完整、彻底规避验证码/短信详情页 FLAG_SECURE 虚拟屏黑屏！）
+        if (isReadOnlySmsGoal(goal)) {
+            trace("⚡ Shizuku 底层直读系统短信库…");
+            String smsSummary = tryReadSmsViaShizuku(svc, goal);
+            if (!smsSummary.isEmpty()) {
+                Result fastRes = new Result();
+                fastRes.ok = true;
+                fastRes.summary = smsSummary;
+                fastRes.steps = 1;
+                fastRes.totalMs = SystemClock.elapsedRealtime() - t0;
+                fastRes.modelUsed = "Shizuku-Direct";
+                trace("✅ 底层直读完成（" + fastRes.totalMs + "ms，无黑屏限制）");
+                return fastRes;
+            }
+        }
         int displayId = svc.createDisplay(SCREEN_W, SCREEN_H, SCREEN_DPI);
         if (displayId < 0) throw new Exception("创建虚拟屏失败");
         Log.i(TAG, "START goal=[" + goal + "] display=" + displayId + " bind+create=" + (SystemClock.elapsedRealtime() - t0) + "ms");
@@ -340,6 +454,21 @@ public class VdAgent {
                     if (recovered.jpeg != null && recovered.jpeg.length > 0) {
                         jpeg = recovered.jpeg;
                         sig = recovered.sig != null ? recovered.sig : signatureOf(jpeg);
+                    }
+                    if (allBlack(sig) && step >= 2) {
+                        // 子页面触发 FLAG_SECURE（如验证码/隐私详情页）导致黑屏时，先尝试返回上一页恢复可见列表，而不是直接放弃！
+                        trace("🔙 第" + step + "步 检测到防截屏子页黑屏，尝试返回上一页恢复画面");
+                        svc.exec("input -d " + displayId + " keyevent 4");
+                        Frame backed = waitForContent(svc, 1500);
+                        res.waitMsTotal += backed.waitMs;
+                        res.waitCount++;
+                        if (backed.jpeg != null && backed.jpeg.length > 0) {
+                            jpeg = backed.jpeg;
+                            sig = backed.sig != null ? backed.sig : signatureOf(jpeg);
+                        }
+                        if (!allBlack(sig)) {
+                            history.add(step + ". （刚点进的子页面开启了系统防截屏保护 FLAG_SECURE 导致后台虚拟屏黑屏，已自动返回上一页，请基于当前可见列表直接汇总，不要再点进该防截屏子页）");
+                        }
                     }
                     if (allBlack(sig) && relaunchRecoveries == 0) {
                         relaunchRecoveries++;

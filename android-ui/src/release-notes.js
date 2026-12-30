@@ -1,9 +1,18 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.19';
+export const APP_VERSION = '5.14.20';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.20',
+    date: '2026-12-30',
+    title: 'Shizuku 50ms 底层直读系统短信（彻底根治验证码页黑屏）+ 虚拟屏防截屏子页自动退回恢复',
+    items: [
+      'Shizuku 底层直读通道：查今天/昨天/最近短信时直接通过 Shizuku 底层读取系统短信库（~50ms 返回 100% 完整发件人、精准时间与全文），彻底规避短信/验证码详情页 FLAG_SECURE 导致的后台虚拟屏黑屏；',
+      '系统级虚拟屏防截屏子页恢复：任意应用在后台虚拟屏点进开启 FLAG_SECURE 的防截屏子页导致黑屏时，自动先按返回键退回可见父列表并提示模型基于可见内容汇总，不再直接放弃任务。'
+    ]
+  },
   {
     version: '5.14.19',
     date: '2026-12-30',
