@@ -16,8 +16,10 @@ function readCreds() {
   const secretKey = process.env.COS_SECRET_KEY || fileCreds.secretKey || '';
   const bucket = process.env.COS_BUCKET || fileCreds.bucket || 'pocket-ota-hk-1327013026';
   const region = process.env.COS_REGION || fileCreds.region || 'ap-hongkong';
-  const legacyStageBucket = process.env.COS_STAGE_BUCKET || fileCreds.stageBucket || 'pocket-ota-1327013026';
-  const legacyStageRegion = process.env.COS_STAGE_REGION || fileCreds.stageRegion || 'ap-nanjing';
+  // Mainland China staging bucket: upload there first (fast), then COS server-side copy to HK.
+  // Leave empty to upload directly to the HK bucket.
+  const legacyStageBucket = process.env.COS_STAGE_BUCKET || fileCreds.stageBucket || '';
+  const legacyStageRegion = process.env.COS_STAGE_REGION || fileCreds.stageRegion || '';
   if (!secretId || !secretKey) {
     throw new Error(`Missing COS credentials. Set COS_SECRET_ID/COS_SECRET_KEY or create ${credPath}`);
   }
@@ -125,6 +127,40 @@ async function putObject(creds, bucket, region, localPath, objectKey, contentTyp
   console.log(`[PUT] ${objectKey} (${(body.length / 1024).toFixed(1)} KB) -> ${bucket} (${ms}ms)`);
 }
 
+async function copyObjectServerSide(creds, srcBucket, srcRegion, dstBucket, dstRegion, objectKey, contentType, cacheControl) {
+  const dstHost = `${dstBucket}.cos.${dstRegion}.myqcloud.com`;
+  const pathname = '/' + objectKey.replace(/^\/+/, '');
+  const copySource = `${srcBucket}.cos.${srcRegion}.myqcloud.com/${objectKey.replace(/^\/+/, '')}`;
+  const auth = cosAuthHeader({ secretId: creds.secretId, secretKey: creds.secretKey, method: 'PUT', pathname, host: dstHost });
+  const headers = {
+    Host: dstHost,
+    Authorization: auth,
+    'x-cos-copy-source': copySource,
+    'x-cos-metadata-directive': 'Replaced',
+    'Content-Type': contentType,
+    'x-cos-acl': 'public-read'
+  };
+  if (cacheControl) headers['Cache-Control'] = cacheControl;
+  const t0 = Date.now();
+  const res = await cosRequest({ method: 'PUT', host: dstHost, pathname, headers, timeoutMs: 120000 });
+  const ms = Date.now() - t0;
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(`Server-side copy ${objectKey} failed (HTTP ${res.status}): ${res.text.slice(0, 260)}`);
+  }
+  console.log(`[COPY] ${objectKey} (${srcRegion} -> ${dstRegion}) (${ms}ms)`);
+}
+
+// Upload to the mainland staging bucket first, then let COS copy it to Hong Kong server-side.
+// Pass --direct (or leave stageBucket empty) to upload straight to the HK bucket.
+async function publishFile(creds, localPath, objectKey, contentType, cacheControl, direct = false) {
+  if (!direct && creds.legacyStageBucket && creds.legacyStageBucket !== creds.bucket) {
+    await putObject(creds, creds.legacyStageBucket, creds.legacyStageRegion, localPath, objectKey, contentType, cacheControl);
+    await copyObjectServerSide(creds, creds.legacyStageBucket, creds.legacyStageRegion, creds.bucket, creds.region, objectKey, contentType, cacheControl);
+  } else {
+    await putObject(creds, creds.bucket, creds.region, localPath, objectKey, contentType, cacheControl);
+  }
+}
+
 async function listObjects(creds, bucket, region, prefix = '') {
   const host = `${bucket}.cos.${region}.myqcloud.com`;
   const items = [];
@@ -226,15 +262,16 @@ async function main() {
   const apkPath = path.join(otaDir, apkName);
   if (!apkName || !fs.existsSync(apkPath)) throw new Error(`APK not found in ota-dist: ${apkName}`);
 
-  // Direct single-bucket upload to Hong Kong (no Nanjing stage bucket, zero cross-region copy fees!)
-  await putObject(creds, creds.bucket, creds.region, apkPath, apkName, 'application/vnd.android.package-archive', 'public, max-age=31536000, immutable');
-  await putObject(creds, creds.bucket, creds.region, manifestPath, 'version.json', 'application/json; charset=utf-8', 'no-store, max-age=0');
+  const direct = args.has('--direct');
+  await publishFile(creds, apkPath, apkName, 'application/vnd.android.package-archive', 'public, max-age=31536000, immutable', direct);
+  await publishFile(creds, manifestPath, 'version.json', 'application/json; charset=utf-8', 'no-store, max-age=0', direct);
   const htmlPath = path.join(otaDir, 'index.html');
   if (fs.existsSync(htmlPath)) {
-    await putObject(creds, creds.bucket, creds.region, htmlPath, 'index.html', 'text/html; charset=utf-8', 'no-cache');
+    await publishFile(creds, htmlPath, 'index.html', 'text/html; charset=utf-8', 'no-cache', direct);
   }
   await pruneOldApks(creds, apkName, 2);
-  console.log(`Published v${manifest.versionName} (code ${manifest.versionCode}) directly to ${creds.bucket} in ${((Date.now() - tStart) / 1000).toFixed(2)}s!`);
+  if (!direct) await emptyLegacyStageBucket(creds);
+  console.log(`Published v${manifest.versionName} (code ${manifest.versionCode}) to ${creds.bucket} in ${((Date.now() - tStart) / 1000).toFixed(2)}s!`);
 }
 
 main().catch(err => {
