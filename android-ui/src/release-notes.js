@@ -1,9 +1,17 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.20';
+export const APP_VERSION = '5.14.21';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.21',
+    date: '2026-12-30',
+    title: '修复查短信指令含「发送人/发送方」未命中 Shizuku 50ms 底层直读的问题',
+    items: [
+      '修复只读短信查询判定（isReadOnlySmsGoal）把「发送人 / 发送方 / 发送的短信」名词误判成发送短信动词，导致未走 Shizuku 50ms 底层直读而落入虚拟屏黑屏的问题。'
+    ]
+  },
   {
     version: '5.14.20',
     date: '2026-12-30',

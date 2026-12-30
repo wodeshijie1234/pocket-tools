@@ -224,13 +224,15 @@ public class VdAgent {
         return isAutoBackgroundCandidate(goal, target[1]);
     }
 
-    /** 判断是否为只读短信查询任务（排除真正要求发送/删除短信的任务，容忍「不要回复或删除」这类否定保护语）。 */
+    /** 判断是否为只读短信查询任务（排除真正要求发送/删除短信的任务，容忍「发送人/发送方/发送的短信」名词与「不要回复或删除」否定保护语）。 */
     static boolean isReadOnlySmsGoal(String goal) {
         if (goal == null || goal.trim().isEmpty()) return false;
         String g = goal.trim();
         if (!g.contains("短信")) return false;
-        // 去掉「不要/切勿/禁止回复或删除…」这类防误操作提示后再检查是否真的要求发/删短信
-        String stripped = g.replaceAll("(?:不要|别|勿|请勿|禁止|无需|不用)[^，,。；;]{0,20}", "");
+        // 1. 去掉「不要/切勿/禁止回复或删除…」否定保护语
+        String stripped = g.replaceAll("(?:不要|别|勿|请勿|禁止|无需|不用)[^，,。；;]{0,24}", "");
+        // 2. 去掉「发送人/发送者/发送方/发送时间/发送的短信」等名词短语，避免被误判成“要求发短信”
+        stripped = stripped.replaceAll("发送(?:人|者|方|时间|的短信|记录)|发件人", "");
         if (stripped.matches("(?is).*(?:发送|发短信|发一条|发个|发给|回复|删除|清空|删掉).*")) return false;
         return g.matches("(?is).*(?:查|看|读|汇总|总结|整理|列出|有哪些|最近|今天|昨天|收到|内容).*");
     }
