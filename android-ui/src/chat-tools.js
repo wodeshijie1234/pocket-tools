@@ -1632,7 +1632,7 @@ async function runSaveMemory(args, abortHook, root = '') {
     const items = listed.items;
     if (!items.length) return { ok: true, summary: '长期记忆里现在没有条目', result: { ok: true, items: [] } };
     return { ok: true, summary: `共 ${items.length} 条长期记忆：` + items.slice(0, 10).map(it => `${it.id}. ${it.text}`).join('；'),
-      result: { ok: true, items } };
+      result: { ok: true, scope: listed.scope, label: listed.label, items } };
   }
   if (action === 'add' || action === '') {
     const r = await appendMemory(args.note || args.content || args.text || '', root);

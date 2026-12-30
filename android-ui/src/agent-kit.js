@@ -248,11 +248,21 @@ async function writeMemoryLines(lines, root = '') {
   } catch (e) { return { ok: false, error: String(e?.message || e) }; }
 }
 
+/** 记忆操作的目标文件：项目话题优先项目文件夹里的 MEMORY.md（有内容时），否则回落到工作副本 */
+async function memoryScope(root = '') {
+  if (root) {
+    const pm = await readWorkspaceText(MEMORY_FILE, 200, root);
+    if (pm.trim()) return { root, scope: 'project', label: '项目 MEMORY.md' };
+  }
+  return { root: '', scope: 'workspace', label: '工作副本 MEMORY.md' };
+}
+
 /** 列出长期记忆条目（id 为在条目数组中的序号，从 1 开始，供改名/删除引用） */
-export async function listMemories(root = '') {
+export async function listMemories(rawRoot = '') {
+  const { root, scope, label } = await memoryScope(rawRoot);
   const cur = await readWorkspaceText(MEMORY_FILE, 400, root);
   const doc = readMemoryDoc(cur);
-  return { ok: true, items: doc.items.map((it, i) => ({ id: i + 1, date: it.date, text: it.text })) };
+  return { ok: true, scope, label, items: doc.items.map((it, i) => ({ id: i + 1, date: it.date, text: it.text })) };
 }
 
 /** 按关键词/序号找记忆条目：序号优先；否则按关键词包含匹配（多条返回候选让调用方处理） */
@@ -271,7 +281,8 @@ function matchMemory(items, { id, match } = {}) {
 }
 
 /** 新增一条记忆（重复不写） */
-export async function appendMemory(note, root = '') {
+export async function appendMemory(note, rawRoot = '') {
+  const { root, label } = await memoryScope(rawRoot);
   const clean = String(note || '').replace(/\s+/g, ' ').trim().slice(0, 400);
   if (!clean) return { ok: false, error: '记忆内容为空' };
   const day = new Date().toISOString().slice(0, 10);
@@ -295,7 +306,8 @@ export async function appendMemory(note, root = '') {
 }
 
 /** 修改一条记忆（保留原日期，改文字）；需要用户确认由调用方负责 */
-export async function updateMemory({ id, match, text, date, root = '' } = {}) {
+export async function updateMemory({ id, match, text, date, root: rawRoot = '' } = {}) {
+  const { root, label } = await memoryScope(rawRoot);
   const clean = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 400);
   if (!clean) return { ok: false, error: '新内容为空' };
   const cur = await readWorkspaceText(MEMORY_FILE, 400, root);
@@ -315,7 +327,8 @@ export async function updateMemory({ id, match, text, date, root = '' } = {}) {
 }
 
 /** 删除一条记忆；需要用户确认由调用方负责 */
-export async function removeMemory({ id, match, root = '' } = {}) {
+export async function removeMemory({ id, match, root: rawRoot = '' } = {}) {
+  const { root, label } = await memoryScope(rawRoot);
   const cur = await readWorkspaceText(MEMORY_FILE, 400, root);
   const doc = readMemoryDoc(cur);
   const items = doc.items.map((it, i) => ({ id: i + 1, ...it }));
