@@ -1,12 +1,12 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import { downloadAuthedImageDataUrl, probeHttp } from './net-bridge.js';
+import { downloadAuthedImageDataUrl, probeHttp, buildRelayEndpoint } from './net-bridge.js';
 import { PLATFORM_LABELS, parseAggregateLink } from './aggregate-parser.js';
 import { searchCinema } from './cinema-api.js';
 import { ZIMAGE_DEFAULT_KEY, ZIMAGE_DEFAULT_URL } from './sticker-engine.js';
 import { encodeQrMatrix, renderQrToCanvas } from './qr-encode.js';
 import { readFile } from './chat-files.js';
 import { DevTools, readBinaryFile, readSkillByName, appendMemory, updateMemory, removeMemory, listMemories, normalizeTodos, setTodos, listCheckpoints, restoreCheckpoint } from './agent-kit.js';
-import { OFFICE_EXT_RE, parseOfficeFile } from './office-parse.js';
+import { OFFICE_EXT_RE, parseOfficeFile, renderPdfPages } from './office-parse.js';
 import { searchSkills, resolveSkillItem, installSkill, listInstalledSkills, removeSkill } from './skill-market.js';
 import { isMcpToolName, callMcpTool } from './mcp-client.js';
 import { authorizeToolCall, PLAN_MODE_TOOL_NAMES, DEV_TOOL_NAMES, PROJECT_FILE_TOOL_NAMES } from './tool-policy.js';
@@ -409,7 +409,7 @@ export const CHAT_TOOL_SCHEMAS = [
     type: 'function',
     function: {
       name: 'read_office',
-      description: '解析工作副本（或当前项目文件夹）里的 Office 与 PDF 文档并返回正文文本，支持：Word（.docx / .doc 旧版）、Excel（.xlsx / .xls / .ods，逐工作表返回行列文本）、PowerPoint（.pptx，按幻灯片）、PDF（可提取文字层的）。读文件后直接用结果总结/提取即可，不需要用户另存为 PDF/TXT。读取的是二进制文档时优先用本工具，不要用 read_file（read_file 读不了二进制）。结果一次只返回一部分正文（默认约 3500 字）；若结果里 hasMore=true 且用户需要全文/总结，请用返回的 nextStart 作为 start 再调用本工具继续读，直到 hasMore=false，再汇总回答（不要只读第一段就下结论）。',
+      description: '解析工作副本（或当前项目文件夹）里的 Office 与 PDF 文档并返回正文文本，支持：Word（.docx / .doc 旧版）、Excel（.xlsx / .xls / .ods，逐工作表返回行列文本）、PowerPoint（.pptx，按幻灯片）、PDF。扫描件/图片型 PDF（没有文字层）会自动把页面渲染成图片、交给当前站点的视觉大模型识图转文字（优先 PaddleOCR-VL 等 OCR 模型），不需要用户另行 OCR 或转格式；识图会多花几秒到十几秒，返回里会标明「已用视觉模型识图」。读取的是二进制文档时优先用本工具，不要用 read_file（read_file 读不了二进制）。结果一次只返回一部分正文（默认约 3500 字）；若结果里 hasMore=true 且用户需要全文/总结，请用返回的 nextStart 作为 start 再调用本工具继续读，直到 hasMore=false，再汇总回答（不要只读第一段就下结论）。',
       parameters: {
         type: 'object',
         properties: {
@@ -417,7 +417,9 @@ export const CHAT_TOOL_SCHEMAS = [
           sheet: { type: 'string', description: '可选：只读 Excel 的某个工作表（按名称）；不填则返回全部工作表' },
           max_rows: { type: 'integer', description: '可选：Excel 每个工作表最多返回的行数，默认 200' },
           start: { type: 'integer', description: '可选：从第几个字符开始读（0 起）。上一次结果里 hasMore=true 时会给出 nextStart，把它填到这里即可续读后文；默认 0' },
-          max_chars: { type: 'integer', description: '可选：本次返回的最大字符数（500-4500），默认 3500' }
+          max_chars: { type: 'integer', description: '可选：本次返回的最大字符数（500-4500），默认 3500' },
+          image: { type: 'boolean', description: '可选：强制把 PDF 当扫描件用视觉模型识图（文字层乱码或只有零星文字时用）；默认只在没有文字层时自动识图' },
+          max_pages: { type: 'integer', description: '可选：扫描件 PDF 最多识图多少页，默认 3，最多 8' }
         },
         required: ['path']
       }
@@ -1811,7 +1813,71 @@ async function runDiagnoseApp(args, abortHook) {
 }
 function getJsErrorsSafe(sinceMs, limit) { try { return getJsErrors(sinceMs, limit); } catch { return []; } }
 
-async function runReadOffice(args, root = '') {
+// OCR 模型（尤其 PaddleOCR-VL）会在文字里夹带 HTML 图片占位/标签；清成干净文本，图片位置用 [图片] 占位
+function stripOcrMarkup(raw) {
+  let t = String(raw || '');
+  t = t.replace(/<div[^>]*>\s*<img[^>]*\/?>\s*<\/div>/gi, '\n[图片]');
+  t = t.replace(/<img[^>]*\/?>/gi, '[图片]');
+  t = t.replace(/<\/?(div|p|span|br|table|tr|td|th|b|strong|i|u|ul|ol|li)[^>]*>/gi, (m) => /^(<br|\/(p|div|tr|li))/i.test(m) ? '\n' : '');
+  t = t.replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"');
+  t = t.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n');
+  return t.trim();
+}
+
+// 扫描件/图片型 PDF：把页面渲染成图片，交给当前站点的视觉大模型识图转文字（不走 Tesseract，不落盘）
+// 选型顺序：PaddleOCR-VL（专门做 OCR）→ 用户配置的视觉模型 → 常见视觉模型；明确排除嵌入/生图/语音类模型
+function pickVisionModel(st, preferModel = '') {
+  const list = Array.isArray(st?.models) ? st.models.filter(Boolean) : [];
+  const isOcr = m => /paddleocr|ocr/i.test(m);
+  const isVision = m => /gpt|gemini|claude|glm|vision|-vl|vl-|qwen.*vl|o1|o3|4o|grok|kimi|moonshot|doubao|autoglm/i.test(m)
+    && !/embed|rerank|seedream|image|tts|speech|whisper|audio|voice|sensevoice/i.test(m);
+  if (preferModel && list.includes(preferModel)) return preferModel;
+  const ocr = list.find(isOcr);
+  if (ocr) return ocr;
+  const active = String(st?.activeModel || '');
+  if (active && isVision(active)) return active;
+  const v = list.find(isVision);
+  return v || active || '';
+}
+
+async function runVisionOcr(pages, abortHook, opts = {}) {
+  const relay = JSON.parse(localStorage.getItem('frame_relay_v1') || 'null');
+  const stations = Array.isArray(relay?.stations) ? relay.stations : [];
+  const st = stations.find(s => s.id === relay?.activeStationId) || stations[0];
+  const baseUrl = String(st?.baseUrl || '').trim();
+  const apiKey = String(st?.apiKey || '').trim();
+  if (!baseUrl || !apiKey) return { ok: false, error: '当前没有配置对话站点，无法用视觉模型识图' };
+  const endpoint = buildRelayEndpoint(baseUrl, '/chat/completions');
+  const model = pickVisionModel(st, opts.model || '');
+  if (!model) return { ok: false, error: '站点模型列表里没有可用的视觉模型' };
+  const prompt = '请把这张扫描页里的文字完整、准确地提取出来（OCR），保留原有段落与换行、表格用 | 分列；看不清的字标 [?]；只输出文字正文，不要任何解释或前后缀。';
+  const out = [];
+  for (let i = 0; i < pages.length; i++) {
+    if (abortHook?.stopped) return { ok: false, error: '已停止执行' };
+    const res = await probeHttp({
+      url: endpoint, method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        model, temperature: 0, max_tokens: 4000, stream: false,
+        messages: [{ role: 'user', content: [{ type: 'text', text: `${prompt}\n（第 ${i + 1} 页）` }, { type: 'image_url', image_url: { url: pages[i] } }] }]
+      }),
+      timeoutMs: 120000, maxBodyBytes: 2 * 1024 * 1024
+    });
+    if (!res?.ok) {
+      // 有些站点不接受 stream:false：不重试，直接汇报，由模型决定下一步
+      return { ok: false, error: `第 ${i + 1} 页识图失败：${res?.error || ('HTTP ' + (res?.status || 0))}`, model, done: out.length, partial: out };
+    }
+    let text = '';
+    try {
+      const j = JSON.parse(res.body || '{}');
+      text = String(j?.choices?.[0]?.message?.content || '');
+    } catch { return { ok: false, error: '视觉模型返回的不是 JSON', model, done: out.length, partial: out }; }
+    out.push(String(text || '').trim());
+  }
+  return { ok: true, model, pages: out };
+}
+
+async function runReadOffice(args, root = '', abortHook = null) {
   const path = String(args?.path || '').replace(/\\/g, '/').trim();
   if (!path) return { ok: false, summary: '请提供要解析的文档路径', result: { ok: false, error: 'path required' } };
   if (!OFFICE_EXT_RE.test(path)) {
@@ -1823,6 +1889,30 @@ async function runReadOffice(args, root = '') {
   if (!parsed?.ok) return { ok: false, summary: `解析失败：${parsed?.error || '未知错误'}`, result: parsed || { ok: false, error: 'parse failed' } };
 
   const warnings = Array.isArray(parsed.warnings) ? parsed.warnings.filter(Boolean) : [];
+  // 扫描件 / 图片型 PDF（没有文字层，或用户明确要求识图）：渲染页面 → 视觉大模型识图
+  const pdfNeedsVision = parsed.format === 'pdf' && (args?.image === true || parsed.meta?.scanned === true);
+  if (pdfNeedsVision) {
+    const maxPages = Math.min(8, Math.max(1, Number(args?.max_pages) || 3));
+    try {
+      const rendered = await renderPdfPages(rd.buffer, { maxPages });
+      if (!rendered.pages.length) {
+        warnings.push('PDF 页面渲染为空，无法识图'); parsed.text = '';
+      } else {
+        const vr = await runVisionOcr(rendered.pages, abortHook);
+        if (vr.ok) {
+          parsed.text = vr.pages.map((t, i) => `【第 ${i + 1} 页】\n${stripOcrMarkup(t)}`).join('\n\n');
+          parsed.meta = { ...(parsed.meta || {}), scanned: true, ocr: true, ocrModel: vr.model, ocrPages: rendered.pages.length, totalPages: rendered.totalPages };
+          if (rendered.totalPages > rendered.pages.length) warnings.push(`扫描件共 ${rendered.totalPages} 页，本次识图前 ${rendered.pages.length} 页（可用 max_pages 调到最多 8 页）`);
+          warnings.push('文字由视觉模型从扫描图片识别，可能有少量识别错误，关键数字/人名请核对');
+        } else {
+          parsed.text = (vr.partial || []).filter(Boolean).map((t, i) => `【第 ${i + 1} 页】\n${t}`).join('\n\n');
+          warnings.push('识图未完全成功：' + (vr.error || '未知错误'));
+        }
+      }
+    } catch (e) {
+      warnings.push('识图失败：' + String(e?.message || e));
+    }
+  }
   let full = '';
   if (parsed.format === 'xlsx') {
     const sheets = parsed.sheets || [];
@@ -1845,7 +1935,8 @@ async function runReadOffice(args, root = '') {
   const total = full.length;
   if (!total) {
     const w = warnings.length ? '：' + warnings.join('；') : '';
-    return { ok: true, summary: `已打开 ${path}（${fmtName}），但没有解析到文字内容${w}`, result: { ok: true, path, format: parsed.format, formatName: fmtName, totalChars: 0, text: '', warnings, meta: parsed.meta || {} } };
+    const ocrTried = parsed.meta?.scanned === true;
+    return { ok: ocrTried ? false : true, summary: `已打开 ${path}（${fmtName}），但没有解析到文字内容${w}`, result: { ok: false, path, format: parsed.format, formatName: fmtName, totalChars: 0, text: '', warnings, meta: parsed.meta || {} } };
   }
   const maxChars = Math.min(4500, Math.max(500, Number(args?.max_chars) || 3500));
   let start = Math.max(0, Math.floor(Number(args?.start) || 0));
@@ -1854,7 +1945,8 @@ async function runReadOffice(args, root = '') {
   const text = full.slice(start, end);
   const hasMore = end < total;
   const posLine = `本次返回第 ${start + 1}-${end} 字${hasMore ? `，还有 ${total - end} 字未读（需要后续内容请用 start=${end} 继续读）` : '，已到末尾'}`;
-  const summary = `已解析 ${path}（${fmtName}，全文 ${total} 字），${posLine}${warnings.length ? '；' + warnings.join('；') : ''}`;
+  const ocrNote = parsed.meta?.ocr ? `（扫描件，已用视觉模型 ${parsed.meta.ocrModel || ''} 识图转文字）` : '';
+  const summary = `已解析 ${path}（${fmtName}${ocrNote}，全文 ${total} 字），${posLine}${warnings.length ? '；' + warnings.join('；') : ''}`;
   return {
     ok: true, summary,
     result: { ok: true, path, format: parsed.format, formatName: fmtName, totalChars: total, start, end, hasMore, nextStart: hasMore ? end : null, text, warnings, meta: parsed.meta || {} }
@@ -2359,7 +2451,7 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
       case 'generate_qrcode': return runGenerateQrcode(args);
       case 'manage_scoreboard': return runManageScoreboard(args);
       case 'open_app_tool': return runOpenAppTool(args);
-      case 'read_office': return await runReadOffice(args, root);
+      case 'read_office': return await runReadOffice(args, root, abortHook);
       case 'read_file': {
         const r = await DevTools.readFile({ path: args.path, start: args.start, limit: args.limit, ...R });
         if (!r?.ok) return { ok: false, summary: `读取失败：${r?.error || '未知错误'}`, result: r || { ok: false, error: 'read_file failed' } };

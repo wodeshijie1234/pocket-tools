@@ -52,7 +52,7 @@ export const AGENT_CAPABILITY_GROUPS = [
       { name: '三种工作模式（默认 / 计划 / 问答）', status: 'ready', desc: '输入框左侧模式菜单或 Agent 中心切换：默认直接动手；计划模式先只读调研出方案，回复「批准执行」后自动切回默认模式并执行；问答模式不挂任何工具只回答', example: '模式切到「计划」→ 提需求 → 回复「批准执行」' },
       { name: '编辑前自动检查点与一键回退', status: 'ready', desc: '每个项目保留最近 20 个检查点。每轮编辑前完整备份，超过 500 个文件或 16 MB 时停止写入。确认恢复后保留原目录', example: '「刚才改乱了，回退到最近一个检查点」' },
       { name: '对话里管理话题与定时任务', status: 'ready', desc: '用一句话让助手列出/新建/改名/分组/删除话题，或查看并删除定时任务，删除前会弹出确认框由你决定；不确认就不删', example: '「在租房项目下新建一个话题叫 续租谈判」「把 8:30 的提醒删了」' },
-      { name: 'Office 文档解析（Word/Excel/PPT/PDF）', status: 'ready', desc: '在项目文件夹/工作副本里直接读 .docx、旧版 .doc、.xlsx/.xls、.pptx 与 PDF 的文字（保留标题、表格、工作表分块），不用另存为 PDF/TXT；只用本机算力，不上传', example: '「读一下项目文件夹里的《附件1：技术规范书.docx》和《报价一览表.xlsx》，总结项目背景和技术要求」' },
+      { name: 'Office 文档解析（Word/Excel/PPT/PDF）', status: 'ready', desc: '在项目文件夹/工作副本里直接读 .docx、旧版 .doc、.xlsx/.xls、.pptx 与 PDF 的文字（保留标题、表格、工作表分块），不用另存为 PDF/TXT；扫描件/图片型 PDF 会把页面渲染成图，交当前站点的视觉大模型（优先 PaddleOCR-VL 等 OCR 模型）识图转文字', example: '「读一下项目文件夹里的《附件1：技术规范书.docx》和《报价一览表.xlsx》，总结项目背景和技术要求」' },
       { name: 'App 自诊断（出错能自己查）', status: 'ready', desc: '每次对话 / 手机操控 / 定时任务都会写进本机诊断库（含工具入参出参、原生控机轨迹、失败原因）；说「定位这个错误」时助手用 diagnose_app 一次读齐诊断库、前端 JS 报错和去过噪音的 logcat，再下结论', example: '「刚才发微信失败了，定位下这个发送错误」「诊断下 App 刚才怎么了」' },
       { name: '远程 MCP 工具接入', status: 'ready', desc: '在「设置 → Agent 中心 → MCP 服务器」按行填写「名称=URL」接入 Streamable HTTP 的 MCP 服务器，对话时自动发现并按需调用其工具（支持 JSON 与 SSE 两种响应）；未启用或不可达时静默跳过', example: '设置 → Agent 中心 → MCP 服务器填 名称=https://example.com/mcp' }
     ]

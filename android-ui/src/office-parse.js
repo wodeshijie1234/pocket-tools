@@ -375,7 +375,7 @@ async function loadPdfjs() {
 export async function parsePdf(bytes, opts = {}) {
   const pdfjs = await loadPdfjs();
   const doc = await pdfjs.getDocument({
-    data: bytes,
+    data: bytes.slice(),
     cMapUrl: '/pdfjs/cmaps/',
     cMapPacked: true,
     standardFontDataUrl: '/pdfjs/standard_fonts/',
@@ -401,12 +401,47 @@ export async function parsePdf(bytes, opts = {}) {
   try { await doc.destroy(); } catch { /* ignore */ }
   const text = normalizeText(parts.join('\n\n'));
   if (!text) {
-    return { ok: true, format: 'pdf', text: '', meta: { scanned: true, pages: total }, warnings: ['PDF 没有可提取的文字层（可能是扫描件/图片型 PDF），目前不能直接读出正文'] };
+    return { ok: true, format: 'pdf', text: '', meta: { scanned: true, pages: total }, warnings: ['PDF 没有可提取的文字层（可能是扫描件/图片型 PDF）'] };
   }
   const warnings = [];
   if (chars < 60 && total >= 1) warnings.push('PDF 文字层内容很少，可能是扫描件或图文混排版');
   if (total > maxPages) warnings.push(`PDF 共 ${total} 页，本次只读了前 ${maxPages} 页`);
   return { ok: true, format: 'pdf', text, meta: { chars: text.length, pages: total, readPages: maxPages }, warnings };
+}
+
+// 把 PDF 若干页渲染成 JPEG 图片（dataURL），用于扫描件/图片型 PDF 走大模型识图
+export async function renderPdfPages(bytes, opts = {}) {
+  const pdfjs = await loadPdfjs();
+  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  // pdf.js 会“占用”传入的 buffer，复制一份避免影响后续复用
+  const doc = await pdfjs.getDocument({
+    data: data.slice(),
+    cMapUrl: '/pdfjs/cmaps/', cMapPacked: true, standardFontDataUrl: '/pdfjs/standard_fonts/', isEvalSupported: false,
+  }).promise;
+  const total = doc.numPages || 0;
+  const maxPages = Math.min(total, Math.max(1, opts.maxPages || 4));
+  const targetW = Math.min(1600, Math.max(600, opts.width || 1240));
+  const quality = opts.quality || 0.82;
+  const pages = [];
+  for (let i = 1; i <= maxPages; i++) {
+    const page = await doc.getPage(i);
+    const base = page.getViewport({ scale: 1 });
+    const scale = targetW / Math.max(1, base.width);
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(viewport.width));
+    canvas.height = Math.max(1, Math.round(viewport.height));
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    const url = canvas.toDataURL('image/jpeg', quality);
+    pages.push(url);
+    // 释放画布内存
+    canvas.width = 0; canvas.height = 0;
+  }
+  try { await doc.destroy(); } catch { /* ignore */ }
+  return { pages, totalPages: total, renderedPages: pages.length };
 }
 
 // ===========================================================================
@@ -439,6 +474,8 @@ export const OFFICE_EXT_RE = /\.(docx|docm|doc|dot|xlsx|xlsm|xlsb|xls|ods|pptx|p
 export async function parseOfficeFile(path, input, opts = {}) {
   let bytes = bytesFromBase64MaybeDataUrl(input);
   if (!bytes || !bytes.length) return { ok: false, error: '文件为空或读取失败' };
+  // pdf.js 解析时会转移（detach）传入的底层 ArrayBuffer；这里先复制一份，避免后续识图渲染/二次解析拿到的 buffer 失效
+  bytes = bytes.slice();
   const kind = detectOfficeKind(path, bytes);
   try {
     if (kind === 'docx') return await parseDocx(bytes);
