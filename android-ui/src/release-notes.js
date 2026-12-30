@@ -1,9 +1,21 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.22';
+export const APP_VERSION = '5.14.23';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.23',
+    date: '2026-12-30',
+    title: '控机大脑极简提速 + 视觉收件人核对与花体昵称匹配 + 定时通知直达详情 + 小彩球强停修复',
+    items: [
+      '极简双层控机大脑：彻底移除硬编码中转站冗余兜底层，硅基流动 Qwen3-VL-32B 强制关闭思考链（enable_thinking: false），视觉步耗时大幅压缩；',
+      '系统级收件人核对增强：无障碍顶栏为空（top=[]）时自动启用视觉标题栏兜底核对，支持 Unicode 花体/方块/区域指示符等装饰昵称归一化匹配；',
+      '修复应用锁/解锁页退出后 wait_user 卡住不自动继续的问题；',
+      '定时任务通知栏支持点击直达当前任务详情、执行日志与编辑；对话内定时卡片仅编辑当前单条任务；',
+      '修复右上角小彩球点不动/残留关不掉的问题（热区扩至 40dp、单击展开/清理、长按一键强停）。'
+    ]
+  },
   {
     version: '5.14.22',
     date: '2026-12-30',

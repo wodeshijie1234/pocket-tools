@@ -708,17 +708,40 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                     };
                     dot.setAlpha(0.94f);
                     dot.setClickable(true);
+                    dot.setLongClickable(true);
                     dot.setOnClickListener(v -> {
                         v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        hideMiniDot();
+                        boolean activeNow = ScheduledTaskExecutor.isRunning()
+                                || PhoneAgentPlugin.isInteractiveTaskRunning()
+                                || sessionActive;
+                        if (!activeNow) {
+                            hideOverlay();
+                            return;
+                        }
                         QuietCallback cb = onQuietCallback;
-                        if (cb != null) cb.onQuiet(false);
-                        else {
-                            hideMiniDot();
+                        if (cb != null) {
+                            try { cb.onQuiet(false); } catch (Throwable ignored) {}
+                        }
+                        if (overlayView == null || overlayView.getVisibility() != View.VISIBLE) {
                             showOverlay("正在执行任务…", "点「停止」随时结束", "running");
                         }
                     });
+                    dot.setOnLongClickListener(v -> {
+                        v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                        hideMiniDot();
+                        hideOverlay();
+                        if (ScheduledTaskExecutor.isRunning()) {
+                            ScheduledTaskExecutor.stopRunning();
+                        }
+                        Runnable scb = onStopCallback;
+                        if (scb != null) {
+                            try { scb.run(); } catch (Throwable ignored) {}
+                        }
+                        return true;
+                    });
                     WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                            dp(28), dp(28),
+                            dp(40), dp(40),
                             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                                     | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
@@ -728,8 +751,8 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
                     }
                     lp.gravity = Gravity.TOP | Gravity.END;
-                    lp.x = dp(10);
-                    lp.y = getStatusBarHeight() + dp(4);
+                    lp.x = dp(6);
+                    lp.y = getStatusBarHeight() + dp(2);
                     wm.addView(dot, lp);
                     miniDotView = dot;
                     startMiniDotSpin(dot);
@@ -2823,8 +2846,22 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     }
 
     static String normalizePeerToken(String s) {
-        if (s == null) return "";
-        return s.replaceAll("[\\s\\-_·•()（）\\[\\]【】.,，。!！?？:：;；/\\\\'\"“”「」\\u200B-\\u200D\\uFEFF]+", "")
+        if (s == null || s.isEmpty()) return "";
+        String nfkc = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC);
+        StringBuilder sb = new StringBuilder(nfkc.length());
+        for (int i = 0; i < nfkc.length(); ) {
+            int cp = nfkc.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp >= 0x1F1E6 && cp <= 0x1F1FF) sb.append((char) ('a' + (cp - 0x1F1E6)));
+            else if (cp >= 0x1F130 && cp <= 0x1F149) sb.append((char) ('a' + (cp - 0x1F130)));
+            else if (cp >= 0x1F150 && cp <= 0x1F169) sb.append((char) ('a' + (cp - 0x1F150)));
+            else if (cp >= 0x1F170 && cp <= 0x1F189) sb.append((char) ('a' + (cp - 0x1F170)));
+            else if (cp >= 0x24B6 && cp <= 0x24CF) sb.append((char) ('a' + (cp - 0x24B6)));
+            else if (cp >= 0x24D0 && cp <= 0x24E9) sb.append((char) ('a' + (cp - 0x24D0)));
+            else sb.appendCodePoint(cp);
+        }
+        return sb.toString()
+                .replaceAll("[\\s\\-_·•()（）\\[\\]【】.,，。!！?？:：;；/\\\\'\"“”「」\\u200B-\\u200D\\uFEFF]+", "")
                 .toLowerCase(Locale.ROOT);
     }
 

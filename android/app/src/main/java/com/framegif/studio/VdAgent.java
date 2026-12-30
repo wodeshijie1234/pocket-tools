@@ -76,8 +76,6 @@ public class VdAgent {
 
     private static final String DS_URL = "https://api.deepseek.com/chat/completions";
     private static final String DS_MODEL = "deepseek-flash";
-    private static final String FALLBACK_URL = "https://fast.poolcode.top/v1/chat/completions";
-    private static final String FALLBACK_MODEL = "gpt-6.3-astra";
 
     private static final String VD_PREFS = "pocket_vd";
 
@@ -623,9 +621,9 @@ public class VdAgent {
                     }
                     if (allBlack(sig) || ++blackScreenEvents >= 2) {
                         Log.i(TAG, "BLACK_SCREEN_GUARD step=" + step + " events=" + blackScreenEvents + " 虚拟屏持续黑屏");
-                        trace("第" + step + "步 虚拟屏持续黑屏（当前应用或页面不支持后台虚拟屏渲染）");
+                        trace("第" + step + "步 虚拟屏持续黑屏（当前应用开启了应用锁或防截屏保护 FLAG_SECURE，系统禁止在后台虚拟屏渲染）");
                         res.ok = false;
-                        res.summary = "虚拟屏画面持续黑屏";
+                        res.summary = "虚拟屏画面持续黑屏（目标应用可能开启了应用锁或防截屏保护，请改用「全工具」或「前台执行」）";
                         res.steps = step;
                         done = true;
                         continue;
@@ -1355,7 +1353,7 @@ public class VdAgent {
         loadPrefsIfNeeded();
         String b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP);
         String err = "";
-        // 优先使用专用高准确度 GUI 视觉模型（硅基流动 Qwen3-VL-32B-Instruct），再依次回退 DeepSeek / 自定义站点 / 中继
+        // 优先使用专用高准确度 GUI 视觉模型（硅基流动 Qwen3-VL-32B-Instruct，已关闭思考链），再回退 DeepSeek / 用户对话站点
         if (BuildConfig.SILICONFLOW_KEY != null && !BuildConfig.SILICONFLOW_KEY.isEmpty()) {
             try {
                 lastModel = "SF-32B";
@@ -1381,15 +1379,6 @@ public class VdAgent {
             } catch (Throwable t) {
                 err += " [station] " + t.getMessage();
                 Log.w(TAG, "station vision failed: " + t);
-            }
-        }
-        if (!BuildConfig.RELAY_KEY.isEmpty()) {
-            try {
-                lastModel = FALLBACK_MODEL;
-                return postPlan(FALLBACK_URL, BuildConfig.RELAY_KEY, FALLBACK_MODEL, sys, user, b64, 2);
-            } catch (Throwable t) {
-                err += " [relay] " + t.getMessage();
-                Log.w(TAG, "relay vision failed: " + t);
             }
         }
         throw new Exception("视觉模型调用失败" + err);

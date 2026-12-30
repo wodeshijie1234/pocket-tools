@@ -166,6 +166,16 @@ export function initWorkshop(showToast) {
       return false;
     } catch { return false; }
   };
+  // 定时任务通知栏点击 → 深链到该条定时任务的详情与日志弹窗。MainActivity 原生层调用。
+  window.__pocketOpenScheduledTask = taskId => {
+    try {
+      const id = String(taskId || '');
+      window.__pendingSchedTaskId = id || '__ALL__';
+      openRoute('relay', null, 'chat');
+      window.dispatchEvent(new CustomEvent('pocket-open-sched', { detail: { taskId: id } }));
+      return true;
+    } catch { return false; }
+  };
   // 系统分享接收（微信/QQ/文件管理/相册转发到本 App）→ 自动切到智能体对话页，新开话题并将文件作为附件。
   window.__pocketReceiveShare = payload => {
     try {

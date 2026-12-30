@@ -348,6 +348,18 @@ public final class ScheduledTaskStore {
         if (changed) saveAll(ctx, all);
     }
 
+    private static PendingIntent buildOpenTaskIntent(Context ctx, String taskId) {
+        Intent open = new Intent(ctx, MainActivity.class)
+                .setAction(Intent.ACTION_VIEW)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtra("pocket_navigate", "sched")
+                .putExtra("pocket_sched_id", taskId == null ? "" : taskId);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+        int req = ("sched_open_" + (taskId == null ? "" : taskId)).hashCode();
+        return PendingIntent.getActivity(ctx, req, open, flags);
+    }
+
     // ---- 提醒型触发（type=notify）----
 
     public static boolean postNotify(Context ctx, JSONObject task) {
@@ -363,19 +375,51 @@ public final class ScheduledTaskStore {
             NotificationChannel actual = nm.getNotificationChannel(CHANNEL_NOTIFY);
             if (actual == null || actual.getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
         }
+        String taskId = task.optString("id", "");
         Notification n = new NotificationCompat.Builder(ctx, CHANNEL_NOTIFY)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle("定时提醒 · 口袋妖怪")
                 .setContentText(task.optString("goal", "时间到了"))
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(task.optString("goal", "")))
+                .setContentIntent(buildOpenTaskIntent(ctx, taskId))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_ALARM)
                 .setAutoCancel(true)
                 .setDefaults(NotificationCompat.DEFAULT_SOUND | NotificationCompat.DEFAULT_VIBRATE)
                 .build();
         try {
-            nm.notify(("sched_" + task.optString("id")).hashCode(), n);
+            nm.notify(("sched_" + taskId).hashCode(), n);
             return true;
         } catch (Throwable ignored) { return false; }
+    }
+
+    /** 执行型定时任务完成/失败后发一条可点击的通知，点进去直接打开该任务详情与日志。 */
+    public static void postExecutionResultNotify(Context ctx, JSONObject task, boolean ok, String summary) {
+        if (ctx == null || task == null) return;
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null || !nm.areNotificationsEnabled()) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel ch = new NotificationChannel(CHANNEL_NOTIFY, "定时提醒",
+                    NotificationManager.IMPORTANCE_HIGH);
+            ch.setDescription("到点提醒与定时任务执行结果");
+            nm.createNotificationChannel(ch);
+        }
+        String taskId = task.optString("id", "");
+        String title = ok ? "定时任务已完成 · 点击查看详情" : "定时任务执行失败 · 点击查看日志";
+        String body = (summary == null || summary.trim().isEmpty())
+                ? task.optString("goal", "定时任务")
+                : summary.trim();
+        Notification n = new NotificationCompat.Builder(ctx, CHANNEL_NOTIFY)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+                .setContentIntent(buildOpenTaskIntent(ctx, taskId))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .build();
+        try {
+            nm.notify(("sched_res_" + taskId).hashCode(), n);
+        } catch (Throwable ignored) {}
     }
 }

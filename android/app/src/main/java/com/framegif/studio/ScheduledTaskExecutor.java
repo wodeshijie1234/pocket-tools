@@ -128,6 +128,11 @@ public final class ScheduledTaskExecutor {
             sActiveTraces = null;
             r.setGoalResultListener(null);
             if (r.isSessionActive()) r.stopSession("scheduled_end");
+            PhoneAgentAccessibilityService svc = PhoneAgentAccessibilityService.getInstance();
+            if (svc != null) {
+                svc.hideMiniDot();
+                svc.hideOverlay();
+            }
         }
     }
 
@@ -151,6 +156,9 @@ public final class ScheduledTaskExecutor {
             res = new RunResult(false, "执行异常：" + msg, 0L, null);
         } finally {
             ScheduledTaskStore.completeOrReschedule(ctx, taskId, res.ok, res.summary, res.durationMs, res.traces);
+            if (!"notify".equals(task.optString("type"))) {
+                ScheduledTaskStore.postExecutionResultNotify(ctx, task, res.ok, res.summary);
+            }
             TaskDiagnosticLogStore.record(ctx.getApplicationContext(), "sched", task.optString("goal", "定时任务"),
                     res.ok, res.summary, System.currentTimeMillis() - Math.max(0L, res.durationMs), res.durationMs, "", res.traces);
         }

@@ -437,5 +437,94 @@ export function createScheduledTaskController({ showToast }) {
     await refresh();
     html(root);
   }
-  return { renderScheduled: render };
+
+  /** 仅渲染并编辑指定的单条定时任务（用于对话内卡片点击，不弹出全部任务列表）。 */
+  async function renderSingleTask(root, { taskId = '', goal = '' } = {}, onClose = null) {
+    await refresh();
+    let target = taskId ? state.tasks.find(t => String(t.id) === String(taskId)) : null;
+    if (!target && goal) {
+      const g = String(goal).trim();
+      target = state.tasks.find(t => String(t.goal || '').trim() === g)
+        || state.tasks.find(t => String(t.goal || '').includes(g.slice(0, 16)));
+    }
+    if (!target) {
+      root.innerHTML = `<div class="tool-pane sched-tool"><div class="tool-card"><h3>该定时任务已删除或不存在</h3><p class="muted-note">你可以在左侧边栏「定时任务」中查看或新建任务。</p></div></div>`;
+      return;
+    }
+    const d = new Date(Number(target.triggerAt));
+    const logs = Array.isArray(target.lastLogs) ? target.lastLogs.filter(Boolean) : [];
+    const hasRunInfo = Boolean(target.lastSummary || target.lastRunAt || logs.length || target.status === 'failed' || target.lastFailed);
+    const isFail = target.status === 'failed' || target.lastFailed || target.lastOk === false;
+    const durTxt = Number(target.lastDurationMs) > 0 ? ` · 耗时 ${(Number(target.lastDurationMs)/1000).toFixed(1)}s` : '';
+    const runAtTxt = Number(target.lastRunAt) > 0 ? ` · ${fmtTime(target.lastRunAt)}` : '';
+    const summaryTxt = target.lastSummary || (isFail ? '上次执行失败' : '执行成功');
+    root.innerHTML = `
+      <div class="tool-pane sched-tool">
+        <section class="tool-card sched-row editing" data-id="${esc(target.id)}">
+          ${hasRunInfo ? `
+          <div class="sched-run-log ${isFail?'is-err':'is-ok'}" style="margin-bottom:10px">
+            <div class="sched-run-summary">${isFail?'⚠':'✓'} ${esc(summaryTxt)}${esc(runAtTxt)}${esc(durTxt)}</div>
+            ${logs.length ? `<details class="sched-log-details" open><summary>执行日志（${logs.length} 条）</summary><pre>${esc(logs.join('\n'))}</pre></details>` : ''}
+          </div>` : ''}
+          <label class="sched-field"><span>目标</span>
+            <textarea class="edit-goal" rows="3">${esc(target.goal)}</textarea>
+          </label>
+          <div class="sched-field"><span>触发时间</span>
+            ${buildWheelHtml('edit-single-' + target.id, d)}
+          </div>
+          <div class="sched-inline">
+            <div class="sched-field"><span>类型</span>
+              ${segHtml('edit-type', [['agent','执行任务'],['notify','提醒通知']], target.type === 'notify' ? 'notify' : 'agent')}
+            </div>
+            <div class="sched-field"><span>重复</span>
+              ${segHtml('edit-repeat', [['once','单次'],['daily','每天']], target.repeat === 'daily' ? 'daily' : 'once')}
+            </div>
+          </div>
+          <div class="ocr-actions">
+            <button type="button" class="accent-sm" data-single-save="${esc(target.id)}">保存</button>
+            <button type="button" class="glass-btn" data-single-cancel>取消</button>
+            <button type="button" class="sched-del" data-single-del="${esc(target.id)}" style="margin-left:auto">删除</button>
+          </div>
+        </section>
+      </div>`;
+    for (const w of root.querySelectorAll('.sched-wheel-wrap')) bindWheel(w);
+    bindSegs(root);
+    root.querySelector('[data-single-cancel]')?.addEventListener('click', () => {
+      if (typeof onClose === 'function') onClose();
+    });
+    root.querySelector('[data-single-save]')?.addEventListener('click', async () => {
+      const row = root.querySelector('.sched-row');
+      const newGoal = row?.querySelector('.edit-goal')?.value.trim() || '';
+      const triggerAt = readWheelTs(row?.querySelector('.sched-wheel-wrap'));
+      const type = row?.querySelector('[data-seg-group="edit-type"]')?.dataset.segVal || 'agent';
+      const repeat = row?.querySelector('[data-seg-group="edit-repeat"]')?.dataset.segVal || 'once';
+      if (!newGoal) return showToast('目标不能为空', true);
+      if (!triggerAt || triggerAt <= Date.now()) return showToast('触发时间必须晚于现在', true);
+      try {
+        const res = await ScheduledTask.schedule({ goal: newGoal, type, triggerAt, repeat, source: 'manual', replaceId: target.id });
+        if (!res?.ok) throw new Error(res?.error || '保存失败');
+        signalChange();
+        showToast('已保存修改');
+        if (typeof onClose === 'function') onClose();
+      } catch (err) {
+        showToast(err?.message || '保存失败', true);
+      }
+    });
+    root.querySelector('[data-single-del]')?.addEventListener('click', async btnEv => {
+      const btn = btnEv.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await ScheduledTask.cancel({ id: target.id });
+        if (!res?.ok) throw new Error('任务已不存在或正在执行');
+        signalChange();
+        showToast('已删除该定时任务');
+        if (typeof onClose === 'function') onClose();
+      } catch (err) {
+        btn.disabled = false;
+        showToast(err?.message || '删除失败，请重试', true);
+      }
+    });
+  }
+
+  return { renderScheduled: render, renderSingleTask };
 }

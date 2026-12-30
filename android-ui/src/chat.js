@@ -566,15 +566,28 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       }
     };
     window.addEventListener('pocket-incoming-share', onIncomingShare);
+    const onOpenSched = ev => {
+      if (disposed) return;
+      const rawId = ev?.detail?.taskId ?? window.__pendingSchedTaskId ?? '';
+      window.__pendingSchedTaskId = null;
+      const id = rawId === '__ALL__' ? '' : String(rawId || '');
+      setTimeout(() => openSchedPanel(id, ''), 80);
+    };
+    window.addEventListener('pocket-open-sched', onOpenSched);
     if (window.__pendingPocketShare) {
       const pendingPayload = window.__pendingPocketShare;
       setTimeout(() => void onIncomingShare({ detail: pendingPayload }), 60);
+    }
+    if (window.__pendingSchedTaskId) {
+      const pendingId = window.__pendingSchedTaskId;
+      setTimeout(() => onOpenSched({ detail: { taskId: pendingId } }), 120);
     }
     window.__pocketVoiceThreadCleanup = () => {
       disposed = true;
       handle?.then(h=>h?.remove()).catch(()=>{});
       window.removeEventListener('pocket-voice-thread', onVoiceThread);
       window.removeEventListener('pocket-incoming-share', onIncomingShare);
+      window.removeEventListener('pocket-open-sched', onOpenSched);
     };
   }
   for (const st of state.stations) {
@@ -595,13 +608,15 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     return t.title || (first?.defaultPrompt ? first.files?.[0]?.name : first?.content)?.replace(/\s+/g,' ').slice(0,48) || '新会话';
   }
   const schedCtl = createScheduledTaskController({ showToast });
-  function openSchedPanel() {
+  function openSchedPanel(taskId = '', goal = '') {
     const modal = getRoot()?.querySelector('#chat-preview');
     if (!modal) return;
-    modal.innerHTML = `<header><strong>定时任务</strong><button type="button" aria-label="关闭">${icon(X)}</button></header><div class="sched-modal-body"></div>`;
+    const single = Boolean(taskId || goal);
+    modal.innerHTML = `<header><strong>${single ? '编辑定时任务' : '定时任务'}</strong><button type="button" aria-label="关闭">${icon(X)}</button></header><div class="sched-modal-body"></div>`;
     modal.querySelector('button').onclick = () => modal.close();
     const body = modal.querySelector('.sched-modal-body');
-    schedCtl.renderScheduled(body);
+    if (single) schedCtl.renderSingleTask(body, { taskId, goal }, () => modal.close());
+    else schedCtl.renderScheduled(body);
     modal.onclose = () => modal.replaceChildren();
     modal.showModal();
   }
@@ -1183,9 +1198,15 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   function renderProcessDrawer(m) {
     const lines = [];
     let hasSchedTask = false;
+    let schedTaskId = '';
+    let schedTaskGoal = '';
     if (Array.isArray(m.toolLogs) && m.toolLogs.length) {
       m.toolLogs.forEach((log, idx) => {
-        if (log.name === 'schedule_task') hasSchedTask = true;
+        if (log.name === 'schedule_task' && log.ok !== false) {
+          hasSchedTask = true;
+          if (log.taskId) schedTaskId = String(log.taskId);
+          if (log.taskGoal) schedTaskGoal = String(log.taskGoal);
+        }
         const meta = CHAT_TOOL_META[log.name] || { label: log.name, icon: '⚡' };
         const n = idx + 1;
         const thinkPart = log.thinkMs ? `(思${log.thinkMs}ms)` : '';
@@ -1218,7 +1239,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       </div>
     `).join('')}</div>` : '';
     const schedBtn = hasSchedTask
-      ? `<button type="button" class="sched-entry" data-open-sched="1" style="margin:6px 0 2px;width:100%">⏰ 打开定时任务列表 · 查看 / 编辑</button>`
+      ? `<button type="button" class="sched-entry" data-open-sched="${esc(schedTaskId)}" data-sched-goal="${esc(schedTaskGoal)}" style="margin:6px 0 2px;width:100%">⏰ 编辑当前定时任务</button>`
       : '';
     return `<details class="chat-process"><summary>${esc(summaryLabel)}</summary>${lines.length ? `<pre>${esc(lines.join('\n'))}</pre>` : ''}${linksHtml}</details>${schedBtn}`;
   }
@@ -1919,6 +1940,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             const detailStr = typeof detailSrc === 'string' ? detailSrc : JSON.stringify(detailSrc);
             logEntry.resultDetail = detailStr.length > 360 ? detailStr.slice(0, 360) + '…' : detailStr;
           } catch {}
+          if (fnName === 'schedule_task' && execRes?.ok && execRes?.result) {
+            if (execRes.result.id) logEntry.taskId = String(execRes.result.id);
+            if (execRes.result.goal) logEntry.taskGoal = String(execRes.result.goal);
+          }
           if (execRes?.card) reply.toolCards.push(execRes.card);
           if (Array.isArray(execRes?.result?.process) && execRes.result.process.length) {
             reply.process = [...(reply.process || []), ...execRes.result.process];
@@ -2291,7 +2316,12 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         return;
       }
       const schedChip=e.target.closest('[data-open-sched]');
-      if (schedChip) { openSchedPanel(); return; }
+      if (schedChip) {
+        const tid = schedChip.dataset.openSched && schedChip.dataset.openSched !== '1' ? schedChip.dataset.openSched : '';
+        const tgoal = schedChip.dataset.schedGoal || '';
+        openSchedPanel(tid, tgoal);
+        return;
+      }
       const toolImg=e.target.closest('.chat-tool-img');
       if (toolImg?.src) {
         const modal=getRoot()?.querySelector('#chat-preview');

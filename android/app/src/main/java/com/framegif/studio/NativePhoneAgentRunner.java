@@ -83,10 +83,6 @@ public class NativePhoneAgentRunner {
     private static final String DS_MODEL = "deepseek-flash";
     private static final String DS_KEY = BuildConfig.DEEPSEEK_KEY;
 
-    private static final String FALLBACK_URL = "https://fast.poolcode.top/v1/chat/completions";
-    private static final String FALLBACK_MODEL = "gpt-6.3-astra";
-    private static final String FALLBACK_KEY = BuildConfig.RELAY_KEY;
-
     private static final Pattern SENSITIVE_RE = Pattern.compile(
             "支付|付款|立即支付|确认支付|转账|发红包|删除|卸载|清空记录|清空聊天|清空数据|清空缓存|清除数据|注销|格式化|提交订单|退出登录");
     private static final Pattern FILLER_RE = Pattern.compile(
@@ -2018,25 +2014,30 @@ public class NativePhoneAgentRunner {
                 if ("wait".equals(action)) {
                     svc.waitForUiSettle("", 340, 650);
                 } else if ("wait_user".equals(action)) {
-                    // 需要用户本人操作（解锁/登录/验证码）：挂起等待，页面变化后自动继续，不终止任务。
+                    // 需要用户本人操作（解锁/登录/验证码）：挂起等待，页面或前台包名变化后自动继续，不终止任务。
                     showOverlay("⏸ 等待您完成解锁/登录/授权", "完成后任务将自动继续", "running");
                     notifyStatus("等待您完成解锁/登录/授权，完成后自动继续…", "running");
-                    String prevFp = computeNodesFingerprint(svc.captureScreenState(false).optJSONArray("nodes"));
+                    String beforePkg = curPkg == null ? "" : curPkg;
+                    String beforeFp = beforePkg + "|" + computeNodesFingerprint(nodes);
                     long waited = 0L;
                     boolean changed = false;
                     while (waited < 150000L && myGen == runGen.get() && sessionActive.get()) {
-                        sleepQuiet(3000L);
-                        waited += 3000L;
+                        JSONObject nowScreen = svc.captureScreenState(false);
+                        String nowPkg = nowScreen.optString("packageName", "");
+                        String nowFp = nowPkg + "|" + computeNodesFingerprint(nowScreen.optJSONArray("nodes"));
+                        if (!nowFp.equals(beforeFp) || (!beforePkg.isEmpty() && !nowPkg.isEmpty() && !nowPkg.equals(beforePkg))) {
+                            changed = true;
+                            break;
+                        }
+                        sleepQuiet(1500L);
+                        waited += 1500L;
                         if (myGen != runGen.get() || !sessionActive.get()) return;
-                        JSONArray curNodes = svc.captureScreenState(false).optJSONArray("nodes");
-                        String fp = computeNodesFingerprint(curNodes);
-                        if (!fp.equals(prevFp)) { changed = true; break; }
                     }
                     if (!changed) {
                         failTask(goal, "等待用户操作超时，任务已停止");
                         return;
                     }
-                    history.add("#" + turn + " 页面已变化，请核对状态后继续");
+                    history.add("#" + turn + " 解锁/授权页面已变化，请核对当前界面后继续执行任务");
                 } else if ("web_search".equals(action)) {
                     if (++searchCount > 3) {
                         failTask(goal, "内置搜索未能取得足够的信息，已停止重复查询。");
@@ -2134,6 +2135,15 @@ public class NativePhoneAgentRunner {
                                 curPkg, peer);
                         if (!ok && "recipientChanged".equals(svc.getLastTypeDebug())) {
                             String peerDiag = svc.getLastPeerDiag();
+                            if (!peer.isEmpty() && peerDiag != null && peerDiag.contains("top=[]")
+                                    && verifyRecipientByVision(svc, screen, peer)) {
+                                ok = svc.pasteClipboardIntoField(x, y, submit, search,
+                                        () -> myGen == runGen.get() && sessionActive.get() && (km == null || !km.isKeyguardLocked()),
+                                        curPkg, "");
+                            }
+                        }
+                        if (!ok && "recipientChanged".equals(svc.getLastTypeDebug())) {
+                            String peerDiag = svc.getLastPeerDiag();
                             trace("🛡 收件人核对未通过（" + peerDiag + "）");
                             if (++recipientRejects < 2 && !peer.isEmpty()) {
                                 history.add("#" + turn + " 已拦截发送：当前聊天顶部标题栏未匹配目标收件人「" + peer + "」（" + peerDiag + "）。请先进入「" + peer + "」的聊天窗口后再粘贴并发送！");
@@ -2158,6 +2168,18 @@ public class NativePhoneAgentRunner {
                         // 仅在真正提交成功（或已发出但无法确认结果）时记入本次防重集合；拦截或未提交绝不误锁重试！
                         if (submit && !search && (ok || String.valueOf(svc.getLastTypeDebug()).startsWith("submitUnconfirmed"))) {
                             submitted.add(signature);
+                        }
+                        if (!ok && "recipientChanged".equals(svc.getLastTypeDebug())) {
+                            String peerDiag = svc.getLastPeerDiag();
+                            if (!peer.isEmpty() && peerDiag != null && peerDiag.contains("top=[]")
+                                    && verifyRecipientByVision(svc, screen, peer)) {
+                                ok = svc.typeText(payload, x, y, submit, search,
+                                        () -> myGen == runGen.get() && sessionActive.get() && (km == null || !km.isKeyguardLocked()),
+                                        curPkg, "");
+                                if (submit && !search && (ok || String.valueOf(svc.getLastTypeDebug()).startsWith("submitUnconfirmed"))) {
+                                    submitted.add(signature);
+                                }
+                            }
                         }
                         if (!ok && "recipientChanged".equals(svc.getLastTypeDebug())) {
                             String peerDiag = svc.getLastPeerDiag();
@@ -3180,19 +3202,21 @@ public class NativePhoneAgentRunner {
         final int planningGeneration=runGen.get();
         int maxTokens=document ? 4800 : 1600;
         // No planner available at all (no chat override, no built-in keys): fail fast with clear guidance.
-        if (ovUrl.isEmpty() && STT_KEY.isEmpty() && DS_KEY.isEmpty() && FALLBACK_KEY.isEmpty()) {
+        if (ovUrl.isEmpty() && STT_KEY.isEmpty() && DS_KEY.isEmpty()) {
             throw new RuntimeException("手机助手还没有可用的大模型：请在「流式对话」右上角⚙配置接口和模型后再试（打开App等简单指令不受影响）");
         }
 
-        // 智能分流：
-        // - 看图步骤 (attachImg=true)：优先硅基流动 Qwen3-VL-32B-Instruct（原生 GUI 视觉定位最强），失败再回落 DeepSeek；
-        // - 纯文本读屏步骤 (attachImg=false)：优先 DeepSeek-Flash（~0.4-0.6s 极速响应，比视觉大模型快 5-6 倍），失败再回落 Qwen3-VL-32B。
+        // 极简双层分流：
+        // - 看图步骤 (attachImg=true)：优先硅基流动 Qwen3-VL-32B-Instruct（强制关闭思考链提速至 ~1.5s），失败回落 DeepSeek；
+        // - 纯文本读屏步骤 (attachImg=false)：优先 DeepSeek-Flash（~0.5s），失败回落硅基流动 Qwen3-VL-32B；
+        // - 仅当内置均不可用时，回落用户已配置的对话站点（彻底移除硬编码中转站冗余层）。
         if (attachImg && !STT_KEY.isEmpty()) {
             try {
                 JSONObject payload = new JSONObject();
                 payload.put("model", SF_PLANNER_MODEL);
                 payload.put("temperature", 0.1);
                 payload.put("max_tokens", maxTokens);
+                payload.put("chat_template_kwargs", new JSONObject().put("enable_thinking", false));
                 payload.put("messages", buildMessages(sysPrompt, input, b64));
                 String body = postJson(SF_CHAT_URL, STT_KEY, payload.toString(), 4500, document ? 45000 : 12000);
                 JSONObject act = parseLlmPlan(body);
@@ -3227,13 +3251,14 @@ public class NativePhoneAgentRunner {
         }
 
         if (planningGeneration!=runGen.get() || !sessionActive.get()) return null;
-        // Pure-text fallback A: SiliconFlow Qwen3-VL-32B-Instruct
+        // Pure-text fallback: SiliconFlow Qwen3-VL-32B-Instruct (no-thinking)
         if (!attachImg && !STT_KEY.isEmpty()) {
             try {
                 JSONObject payload = new JSONObject();
                 payload.put("model", SF_PLANNER_MODEL);
                 payload.put("temperature", 0.1);
                 payload.put("max_tokens", maxTokens);
+                payload.put("chat_template_kwargs", new JSONObject().put("enable_thinking", false));
                 payload.put("messages", buildMessages(sysPrompt, input, ""));
                 String body = postJson(SF_CHAT_URL, STT_KEY, payload.toString(), 4500, document ? 45000 : 12000);
                 JSONObject act = parseLlmPlan(body);
@@ -3242,7 +3267,7 @@ public class NativePhoneAgentRunner {
         }
 
         if (planningGeneration!=runGen.get() || !sessionActive.get()) return null;
-        // 2. Fallback A: Chat station planner override (used when built-in DS_KEY is absent or failed)
+        // Final fallback: User's configured chat station (only when built-in keys are absent or unavailable)
         if (!ovUrl.isEmpty() && !ovKey.isEmpty() && !ovModel.isEmpty()) {
             try {
                 JSONObject payload = new JSONObject();
@@ -3258,24 +3283,7 @@ public class NativePhoneAgentRunner {
             } catch (Throwable ignored) {}
         }
 
-        if (planningGeneration!=runGen.get() || !sessionActive.get()) return null;
-        // 3. Fallback B: Built-in relay
-        if (!FALLBACK_KEY.isEmpty()) {
-            try {
-                JSONObject payload = new JSONObject();
-                payload.put("model", FALLBACK_MODEL);
-                payload.put("temperature", 0.1);
-                payload.put("max_tokens", maxTokens);
-                payload.put("reasoning_effort", "low");
-                payload.put("messages", buildMessages(sysPrompt, input, attachImg ? b64 : ""));
-
-                String body = postJson(FALLBACK_URL, FALLBACK_KEY, payload.toString(), 4500, document ? 45000 : 9500);
-                JSONObject act = parseLlmPlan(body);
-                if (act != null) { lastPlannerTag = "Relay"; return act; }
-            } catch (Throwable ignored) {}
-        }
-
-        boolean hasAnyKey = !ovKey.isEmpty() || !STT_KEY.isEmpty() || !DS_KEY.isEmpty() || !FALLBACK_KEY.isEmpty();
+        boolean hasAnyKey = !ovKey.isEmpty() || !STT_KEY.isEmpty() || !DS_KEY.isEmpty();
         throw new RuntimeException(hasAnyKey
                 ? "思考超时，请再说一次"
                 : "手机助手还没有可用的大模型：请在「流式对话」右上角⚙配置接口和模型后再试（打开App等简单指令不受影响）");
@@ -3648,6 +3656,86 @@ public class NativePhoneAgentRunner {
             sb.append(t.length() > remain ? t.substring(0, Math.max(0, remain)) : t);
         }
         return sb.toString();
+    }
+
+    /**
+     * 系统级视觉收件人兜底核对：仅当无障碍顶栏控件树完全为空（top=[]，如微信/QQ/Flutter/Android 17 稀疏控件树）时启用。
+     * 直接读取截图最顶部标题栏并与目标收件人严格比对，绝不盲放行、也绝不因无障碍隐藏顶栏误杀！
+     */
+    private boolean verifyRecipientByVision(PhoneAgentAccessibilityService svc, JSONObject screen, String peer) {
+        if (peer == null || peer.trim().isEmpty()) return false;
+        try {
+            String b64 = screen == null ? "" : screen.optString("screenshotBase64", "");
+            if (b64.isEmpty() && svc != null) {
+                JSONObject fresh = svc.captureScreenState(true);
+                if (fresh != null) b64 = fresh.optString("screenshotBase64", "");
+            }
+            if (b64.isEmpty()) return false;
+            String sys = "你是聊天收件人核对员。只看截图最顶部标题栏，判断当前是否处于与某个联系人或群聊的聊天对话界面，并原样读出顶部标题文字。"
+                    + "只输出一行JSON：{\"isChatPage\":true,\"chatTitle\":\"顶部标题原文\"}；若当前是消息列表/首页/搜索页而非具体聊天窗口，输出 {\"isChatPage\":false,\"chatTitle\":\"\"}。";
+            String user = "请核对截图顶部聊天标题栏：";
+            String body = null;
+            if (!STT_KEY.isEmpty()) {
+                try {
+                    JSONObject p = new JSONObject();
+                    p.put("model", SF_PLANNER_MODEL);
+                    p.put("temperature", 0.0);
+                    p.put("max_tokens", 80);
+                    p.put("chat_template_kwargs", new JSONObject().put("enable_thinking", false));
+                    p.put("messages", buildMessages(sys, user, b64));
+                    body = postJson(SF_CHAT_URL, STT_KEY, p.toString(), 4000, 9000);
+                } catch (Throwable ignored) {}
+            }
+            if ((body == null || body.isEmpty()) && !DS_KEY.isEmpty()) {
+                try {
+                    JSONObject p = new JSONObject();
+                    p.put("model", DS_MODEL);
+                    p.put("temperature", 0.0);
+                    p.put("max_tokens", 80);
+                    p.put("thinking", new JSONObject().put("type", "disabled"));
+                    p.put("response_format", new JSONObject().put("type", "json_object"));
+                    p.put("messages", buildMessages(sys, user, b64));
+                    body = postJson(DS_URL, DS_KEY, p.toString(), 4000, 8000);
+                } catch (Throwable ignored) {}
+            }
+            if (body == null || body.isEmpty()) return false;
+            JSONObject obj = parseLlmPlan(body);
+            if (obj == null) return false;
+            boolean isChat = obj.optBoolean("isChatPage", false);
+            String title = obj.optString("chatTitle", "").trim();
+            String normPeer = normalizeUnicodePeer(peer);
+            String normTitle = normalizeUnicodePeer(title);
+            boolean matched = isChat && !normTitle.isEmpty() && !normPeer.isEmpty()
+                    && (normTitle.contains(normPeer) || (normTitle.length() >= 2 && normPeer.contains(normTitle)));
+            if (matched) {
+                trace("👁 视觉核对收件人通过（无障碍顶栏为空，视觉识别标题=「" + title + "」匹配「" + peer + "」✓）");
+            } else {
+                trace("👁 视觉核对收件人未通过（isChatPage=" + isChat + "，标题=「" + title + "」，目标=「" + peer + "」）");
+            }
+            return matched;
+        } catch (Throwable t) {
+            trace("👁 视觉核对收件人异常：" + t.getMessage());
+            return false;
+        }
+    }
+
+    /** 将花体/区域指示符/全角/方块字母等 Unicode 装饰昵称（如 🇨🇦🇹🇨🇭、🅲🅰🆃🅲🅷、ＣＡＴＣＨ）归一化为标准拉丁字母，确保收件人核对全字符集通用。 */
+    private static String normalizeUnicodePeer(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String nfkc = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC);
+        StringBuilder sb = new StringBuilder(nfkc.length());
+        for (int i = 0; i < nfkc.length(); ) {
+            int cp = nfkc.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp >= 0x1F1E6 && cp <= 0x1F1FF) sb.append((char) ('a' + (cp - 0x1F1E6)));
+            else if (cp >= 0x1F130 && cp <= 0x1F149) sb.append((char) ('a' + (cp - 0x1F130)));
+            else if (cp >= 0x1F150 && cp <= 0x1F169) sb.append((char) ('a' + (cp - 0x1F150)));
+            else if (cp >= 0x1F170 && cp <= 0x1F189) sb.append((char) ('a' + (cp - 0x1F170)));
+            else if (cp >= 0x24B6 && cp <= 0x24CF) sb.append((char) ('a' + (cp - 0x24B6)));
+            else if (cp >= 0x24D0 && cp <= 0x24E9) sb.append((char) ('a' + (cp - 0x24D0)));
+            else sb.appendCodePoint(cp);
+        }
+        return sb.toString().replaceAll("[\\s·._\\-()（）【】\\[\\]]+", "").toLowerCase(Locale.ROOT);
     }
 
     private void saveDataCheckpoint(String pkg, String goal, TaskDataCollector collector) {

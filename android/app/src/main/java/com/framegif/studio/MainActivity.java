@@ -319,12 +319,52 @@ public class MainActivity extends BridgeActivity {
         h.post(task[0]);
     }
 
-    // Status-bar chip tap -> reopen the chat control screen (deep link into the WebView SPA).
+    private String pendingSchedTaskId = null;
+
+    // Status-bar chip / scheduled notification tap -> deep link into the WebView SPA.
     private void handleNavigateIntent(Intent intent) {
-        if (intent == null || !"chat".equals(intent.getStringExtra("pocket_navigate"))) return;
+        if (intent == null) return;
+        String nav = intent.getStringExtra("pocket_navigate");
+        if ("sched".equals(nav)) {
+            pendingSchedTaskId = intent.getStringExtra("pocket_sched_id");
+            if (pendingSchedTaskId == null) pendingSchedTaskId = "";
+            try {
+                intent.removeExtra("pocket_navigate");
+                intent.removeExtra("pocket_sched_id");
+            } catch (Throwable ignored) {}
+            navigateWebViewToScheduledTask();
+            return;
+        }
+        if (!"chat".equals(nav)) return;
         pendingNavigateToChat = true;
         try { intent.removeExtra("pocket_navigate"); } catch (Throwable ignored) {}
         navigateWebViewToChat();
+    }
+
+    private void navigateWebViewToScheduledTask() {
+        if (pendingSchedTaskId == null) return;
+        final String targetId = pendingSchedTaskId;
+        final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        final int[] attempts = {0};
+        final Runnable[] task = new Runnable[1];
+        task[0] = () -> {
+            if (pendingSchedTaskId == null || isFinishing() || isDestroyed()) return;
+            attempts[0]++;
+            if (bridge == null || bridge.getWebView() == null) {
+                if (attempts[0] < 40) h.postDelayed(task[0], 300L);
+                return;
+            }
+            String jsId = org.json.JSONObject.quote(targetId);
+            bridge.getWebView().evaluateJavascript(
+                "typeof window.__pocketOpenScheduledTask==='function' ? (window.__pocketOpenScheduledTask(" + jsId + ")===true) : false", value -> {
+                    if (value != null && value.contains("true")) {
+                        pendingSchedTaskId = null;
+                    } else if (attempts[0] < 40) {
+                        h.postDelayed(task[0], 300L);
+                    }
+                });
+        };
+        h.post(task[0]);
     }
 
     private void navigateWebViewToChat() {
