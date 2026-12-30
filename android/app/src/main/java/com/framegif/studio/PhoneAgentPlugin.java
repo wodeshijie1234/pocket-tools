@@ -1455,6 +1455,15 @@ public class PhoneAgentPlugin extends Plugin {
                 long lastLevelMs = 0L;
                 long mediaBlockedSinceMs = 0L;
                 boolean notifiedMediaDuck = false;
+                // 待命模式优先启用本地离线 Sherpa-ONNX KWS（~50-150ms 秒唤醒、0 流量、支持拼音自定义唤醒词）；不可用时无缝回落云端待命。
+                final SherpaKwsEngine localKws = standby ? SherpaKwsEngine.getOrInit(getContext(), antiInterferenceLevel) : null;
+                final com.k2fsa.sherpa.onnx.OnlineStream kwsStream = (localKws != null && localKws.isReady())
+                        ? localKws.createStream(nativeRunner.getWakeWordPhrase()) : null;
+                String localWakeHit = null;
+                boolean kwsReadyLogged = false;
+                boolean kwsWasBlocked = false;
+                long kwsZeroMs = 0L;
+                boolean kwsHasSignal = false;
                 byte[] accepted = null;
                 boolean missingInput = false;
                 int filled = 0;
@@ -1480,6 +1489,68 @@ public class PhoneAgentPlugin extends Plugin {
                         filled = 0;
                         lastFrameMs = readMs;
                         boolean blocked = playback.blocked(audio.speaking());
+                        if (standby && kwsStream != null) {
+                            // 计算当前帧 RMS 检测数字全零静默与外放拦截
+                            double sq = 0;
+                            for (int i = 0; i < frame.length; i++) sq += (double) frame[i] * frame[i];
+                            double frameRms = Math.sqrt(sq / frame.length);
+                            sWakeLastRms = frameRms;
+                            sWakeMediaBlocked = blocked;
+                            sWakeMediaBlockReason = blocked ? playback.lastBlockReason() : "";
+                            if (blocked) {
+                                if (!kwsWasBlocked) {
+                                    kwsWasBlocked = true;
+                                    localKws.resetStream(kwsStream);
+                                    captureState(nativeCapture, captureId, "media");
+                                    pushWakeTimeline("PLAYBACK_GATE", "外放拦截触发(KWS) reason=" + playback.lastBlockReason());
+                                }
+                                lastAudioSignalMs = System.currentTimeMillis();
+                                continue;
+                            }
+                            if (kwsWasBlocked) {
+                                kwsWasBlocked = false;
+                                captureState(nativeCapture, captureId, "ready");
+                            }
+                            if (frameRms <= 1.0) {
+                                kwsZeroMs += 64L;
+                                if (kwsZeroMs >= (kwsHasSignal ? 8000L : 1536L)) {
+                                    missingInput = true;
+                                    break;
+                                }
+                            } else {
+                                kwsZeroMs = 0L;
+                                kwsHasSignal = true;
+                                long nowSig = System.currentTimeMillis();
+                                lastAudioSignalMs = nowSig;
+                                sWakeLastSignalMs = nowSig;
+                                if (!kwsReadyLogged) {
+                                    kwsReadyLogged = true;
+                                    route.signal(usedSource);
+                                    captureState(nativeCapture, captureId, "ready");
+                                    sWakeLastEvent = "本地离线KWS监听中(" + sWakeAudioSource + ")";
+                                    pushWakeTimeline("KWS_READY", "Sherpa-ONNX 离线引擎就绪 通道=" + sWakeAudioSource
+                                            + " 唤醒词=「" + nativeRunner.getWakeWordPhrase() + "」");
+                                    if (nowSig - sLastWakeReadyLogMs >= 60_000L) {
+                                        sLastWakeReadyLogMs = nowSig;
+                                        appendVoiceChainEvent(getContext(), "语音唤醒待命会话", true,
+                                                "本地离线唤醒就绪（Sherpa-ONNX KWS）· 通道 " + sWakeAudioSource
+                                                        + " · 唤醒词「" + nativeRunner.getWakeWordPhrase() + "」",
+                                                "", java.util.Arrays.asList(
+                                                        String.format(Locale.ROOT,
+                                                                "🟢 本地离线唤醒就绪（Sherpa-ONNX KWS · 0流量）· 通道=%s(16kHz) · FGS=%s · 灵敏度=%s · RMS=%.1f",
+                                                                sWakeAudioSource, VoiceAgentForegroundService.getActiveFgsType(),
+                                                                effectiveGateLevel == 0 ? "灵敏" : (effectiveGateLevel == 2 ? "强抗干扰" : "均衡"),
+                                                                frameRms)));
+                                    }
+                                }
+                            }
+                            String hitKw = localKws.feedAndDetect(kwsStream, frame, frame.length);
+                            if (hitKw != null) {
+                                localWakeHit = hitKw;
+                                break;
+                            }
+                            continue;
+                        }
                         boolean mediaPlaying = !standby && playback.isPublicPlaying();
                         if (mediaPlaying && !notifiedMediaDuck) {
                             notifiedMediaDuck = true;
@@ -1604,6 +1675,7 @@ public class PhoneAgentPlugin extends Plugin {
                         if (standby) sWakeCaptureAlive = false;
                         activeAudioRecord.compareAndSet(recorder, null);
                     }
+                    if (kwsStream != null) { try { kwsStream.release(); } catch (Throwable ignored) {} }
                     if (aec != null) { try { aec.release(); } catch (Throwable ignored) {} }
                     if (ns != null) { try { ns.release(); } catch (Throwable ignored) {} }
                     if (agc != null) { try { agc.release(); } catch (Throwable ignored) {} }
@@ -1612,6 +1684,14 @@ public class PhoneAgentPlugin extends Plugin {
                 }
 
                 if (discardAudio.get() || captureSeq.get() != mySeq) return;
+                if (localWakeHit != null && nativeCapture) {
+                    synchronized (nativeRunner) {
+                        if (listenReqSeq.get() == reqId && captureSeq.get() == mySeq && nativeRunner.isWaitingForWakeWord()) {
+                            nativeRunner.onLocalWakeWordDetected(localWakeHit);
+                        }
+                    }
+                    return;
+                }
                 long elapsedMs = audio.duration();
                 if (missingInput) {
                     route.failed(usedSource);
@@ -2065,6 +2145,9 @@ public class PhoneAgentPlugin extends Plugin {
         antiInterferenceLevel = lvl;
         if (nativeRunner != null) {
             nativeRunner.setAntiInterferenceLevel(lvl);
+            if (nativeRunner.isWaitingForWakeWord() && !nativeRunner.isRunningTask()) {
+                nativeRunner.startWakeStandby();
+            }
         }
         JSObject ret = new JSObject();
         ret.put("ok", true);

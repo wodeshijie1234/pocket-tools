@@ -34,3 +34,7 @@
 -keep class com.framegif.studio.OcrPlugin { *; }
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.libraries.vision.**
+
+# Keep Sherpa-ONNX JNI classes & native methods when R8 minifyEnabled=true
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-dontwarn com.k2fsa.sherpa.onnx.**

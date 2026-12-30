@@ -99,12 +99,27 @@ final class FileDelivery {
         return s;
     }
 
+    /** 是否包含需要实际操控手机的动作（打开App/写备忘录/发消息/设系统闹钟等），防止被误降级为纯通知 notify。 */
+    static boolean hasRealPhoneAction(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return false;
+        return raw.matches("(?is).*(?:打开|启动|备忘录|笔记|便签|写|记录|发送|发给|发消息|发信息|发短信|设置.{0,12}闹钟|定.{0,6}闹钟|转发|分享|导出|保存|汇总|整理|截屏|调音量|签到).*");
+    }
+
+    /** 是否属于「包含设置手机系统闹钟的复合实操目标」（允许作为定时任务执行内容，不应被当作递归创建口袋妖怪定时任务拦掉）。 */
+    static boolean isCompoundAlarmAction(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return false;
+        String s = raw.trim().replaceAll("\\s+", "");
+        return s.matches(".*(?:设置|设|定|新建|添加).{0,16}闹钟.*")
+                && !s.matches(".*(?:创建|新建|添加|设置).{0,8}定时任务.*");
+    }
+
     /** Compare the future operation with the original request. Never use a proposed recipient alone. */
     static boolean validSchedule(String request, String goal, boolean notify) {
         if (!scheduled(request) || goal == null || goal.trim().isEmpty()) return false;
-        if (notify) return !request.matches("(?s).*(?:定时发送|定时发给|自动发送|自动发给).*")
+        if (notify) return !hasRealPhoneAction(request) && !hasRealPhoneAction(goal)
+                && !request.matches("(?s).*(?:定时发送|定时发给|自动发送|自动发给).*")
                 && (parse(request) == null || request.matches("(?s).*(?:提醒|通知|叫我).*"));
-        if (scheduled(goal) || managesSchedule(goal) || previous(goal) || previous(request)) return false;
+        if ((scheduled(goal) && !isCompoundAlarmAction(goal)) || managesSchedule(goal) || previous(goal) || previous(request)) return false;
         if (AgentRules.messageRequested(goal)) {
             String originalPeer = AgentRules.messagePeer(request);
             if (!originalPeer.isEmpty()) {
@@ -114,7 +129,7 @@ final class FileDelivery {
             if (request.contains("微信") && !goal.contains("微信")) return false;
             if (request.toLowerCase(Locale.ROOT).contains("qq") && !goal.toLowerCase(Locale.ROOT).contains("qq")) return false;
         }
-        if (request.matches("(?s).*(?:提醒我|通知我|叫我起床).*")) return false;
+        if (request.matches("(?s).*(?:提醒我|通知我|叫我起床).*") && !hasRealPhoneAction(request)) return false;
         String operation = WHEN.matcher(request).replaceAll("");
         FileDelivery requested = parse(operation), proposed = parse(goal);
         if (requested == null) return proposed == null && (!AgentRules.messageRequested(goal) || AgentRules.messageRequested(request));

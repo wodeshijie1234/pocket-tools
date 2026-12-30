@@ -1357,7 +1357,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const runningTool = Array.isArray(m.toolLogs) && m.toolLogs.find(l => l.state === 'running');
     const streamingPlaceholder = runningTool
       ? `正在调用「${(CHAT_TOOL_META[runningTool.name]?.label || runningTool.name)}」…`
-      : (m.reasoning ? '正在思考…' : '正在等待首字响应…');
+      : (m.streamingToolHint || (m.reasoning ? '正在思考…' : '正在等待首字响应…'));
     const aiFootBtns = ai && !m.streaming ? [
       m.content ? `<button type="button" class="chat-msg-act" data-copy-msg="${esc(m.id)}" aria-label="复制回复">${icon(Copy)}复制</button>` : '',
       canRetry ? `<button type="button" class="chat-msg-act" data-retry-msg="${esc(m.id)}" aria-label="重试">${icon(RotateCcw)}重试</button>` : ''
@@ -1538,7 +1538,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const runningTool = Array.isArray(m.toolLogs) && m.toolLogs.find(l => l.state === 'running');
       const placeholder = runningTool
         ? `正在调用「${(CHAT_TOOL_META[runningTool.name]?.label || runningTool.name)}」…`
-        : (m.reasoning ? '正在思考…' : '正在等待首字响应…');
+        : (m.streamingToolHint || (m.reasoning ? '正在思考…' : '正在等待首字响应…'));
       const msgEl = el.querySelector('.chat-msg-text');
       if (msgEl) {
         if (m.content) msgEl.innerHTML = renderChatMarkdown(m.content, { streaming: true });
@@ -1778,6 +1778,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           result = {ok:true, toolCalls:[{id:uid('call'), type:'function',
             function:{name:firstTool, arguments:JSON.stringify(args)}}]};
         } else {
+          let streamedToolBytes = 0;
+          let streamedToolName = '';
+          reply.streamingToolHint = '';
           run.task = streamConversation({
             url, apiKey, payload,
             onDelta(delta) {
@@ -1785,7 +1788,17 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
               if (delta.fullText !== undefined) reply.content = delta.fullText;
               if (delta.reasoningText !== undefined) reply.reasoning = delta.reasoningText;
               if (delta.model) reply.model = delta.model;
-              if (!delta.buffered && !reply.ttftMs && (delta.text?.trim() || delta.reasoning?.trim())) reply.ttftMs = delta.elapsedMs;
+              if (Array.isArray(delta.toolCalls) && delta.toolCalls.length) {
+                for (const tc of delta.toolCalls) {
+                  if (tc?.function?.name) streamedToolName = tc.function.name;
+                  if (typeof tc?.function?.arguments === 'string') streamedToolBytes += tc.function.arguments.length;
+                }
+                const label = CHAT_TOOL_META[streamedToolName]?.label || streamedToolName || '工具';
+                reply.streamingToolHint = streamedToolBytes > 120
+                  ? `正在准备「${label}」内容（已接收 ${(streamedToolBytes / 1024).toFixed(1)} KB）…`
+                  : `正在准备调用「${label}」…`;
+              }
+              if (!delta.buffered && !reply.ttftMs && (delta.text?.trim() || delta.reasoning?.trim() || delta.toolCalls?.length)) reply.ttftMs = delta.elapsedMs;
               run.paint();
             }
           });
@@ -1876,6 +1889,13 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           if (visible(st,t)) controls(getRoot(),st,t);
           const recentImages = (t?.messages || []).slice().reverse().find(m => m.role === 'user' && Array.isArray(m.files) && m.files.some(f => f?.kind === 'image'))?.files?.filter(f => f?.kind === 'image') || [];
           hook.imageFiles = recentImages;
+          // 提取当前会话中最近一条实质性助手长回复（跳过 stopped/error/当前气泡以及纯短回执），供 save_file 零损导出完整原文
+          const prevAssistantCandidates = (t?.messages || [])
+            .filter(m => m !== reply && m.role === 'assistant' && !m.stopped && !m.streaming && !m.error && String(m.content || '').trim().length >= 200);
+          const bestPrevReply = prevAssistantCandidates.slice().reverse().find(m => String(m.content).trim().length >= 600)
+            || prevAssistantCandidates.at(-1);
+          hook.previousReplyContent = bestPrevReply ? String(bestPrevReply.content).trim() : '';
+          reply.streamingToolHint = '';
           // 多轮对话追问补充（如第1轮「2分钟后发短信给137...」，第2轮补「测试短信」）：为 schedule_task 拼上最近 3 轮用户原话，确保原生校验拿到完整定时/收件人意图
           let toolRequest = instruction;
           if (fnName === 'schedule_task') {

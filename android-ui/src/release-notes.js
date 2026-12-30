@@ -1,9 +1,20 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.15';
+export const APP_VERSION = '5.14.16';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.16',
+    date: '2026-12-30',
+    title: '端侧 Sherpa-ONNX 离线秒级唤醒 + 控机大脑升级 Qwen3-VL-32B + 长文零损导出与定时任务全面修复',
+    items: [
+      '端侧离线语音唤醒引擎（Sherpa-ONNX KWS）：内置 3.3M INT8 离线唤醒模型与 20,915 字汉字拼音映射表，待命唤醒彻底 0 流量、0 费用、~0.1 秒秒级响应，自定义中文唤醒词与灵敏度调节即改即生效；',
+      '控机大脑升级为视觉专精主力：默认主力切换为硅基流动 Qwen3-VL-32B-Instruct（原生支持屏幕坐标与视觉理解，纯文本与看图一体化极速规划），保留 DeepSeek → 用户站点 → 中转站三层自动兜底；',
+      '修复对话长文导出截断/假死/跑偏：save_file 新增前文零损直出通道与自动防截断兜底（MD/Word/HTML 完整保留原文），流式工具参数新增实时进度提示，上下文裁剪不再整条丢弃最近长回复；',
+      '修复定时任务发消息收件人核对与复合任务虚假成功：全面增强「找到/搜索 XXX 联系人」收件人提取与控件点击引导；禁止含实操动作的定时任务降级为纯通知，新增原生系统闹钟直达动作（set_alarm）与写入/设闹钟强核验。'
+    ]
+  },
   {
     version: '5.14.15',
     date: '2026-12-30',

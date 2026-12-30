@@ -32,6 +32,10 @@ public class ScheduledTaskPlugin extends Plugin {
         try {
             JSONObject data = call.getData();
             String request = data.optString("request", "");
+            // 只要任务包含真实手机操作（如打开备忘录写内容、发微信/短信、设置系统闹钟），绝不允许被模型降级成纯通知 notify！
+            if ("notify".equals(type) && (FileDelivery.hasRealPhoneAction(goal) || FileDelivery.hasRealPhoneAction(request))) {
+                type = "agent";
+            }
             if (!"notify".equals(type)) {
                 goal = FileDelivery.stripLeadingWhen(goal);
             }

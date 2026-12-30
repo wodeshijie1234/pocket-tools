@@ -174,8 +174,16 @@ async function buildMessages(thread, user, files, systemPrompt, end=thread.messa
     for (let i = end - 1; i > startBase; i--) {
       const question = thread.messages[i-1], answer = thread.messages[i];
       if (answer.role !== 'assistant' || question.role !== 'user') continue;
+      if (answer.stopped || answer.streaming) { i--; continue; }
       const cost = messageTokens(question) + messageTokens(answer);
-      if (cost > budget) break;
+      if (cost > budget) {
+        // 绝不因单条长文回复略超剩余预算就把整个历史裁成 0 条（导致模型失忆编造无关内容）：
+        // 若此前尚未保留任何有效轮次，则至少保留最近一条实质有效问答（超限时按预算保留头尾片段）。
+        if (sliceStart === end && answer.content && answer.content.trim().length > 0) {
+          sliceStart = --i;
+        }
+        break;
+      }
       budget -= cost;
       sliceStart = --i;
     }

@@ -220,17 +220,18 @@ export const CHAT_TOOL_SCHEMAS = [
     type: 'function',
     function: {
       name: 'save_file',
-      description: '将生成的 HTML、SVG 动画、Markdown、TXT、CSV、JSON、PDF、Word(docx) 或 Excel(xlsx) 文件直接真实保存到手机「下载/口袋妖怪/」目录；可选择保存后立即用浏览器/WPS打开，或弹出系统分享面板供用户手动选择，打开面板不代表发送成功。仅用户明确要求保存或导出文件时调用。普通查询和汇总直接在对话中返回。',
+      description: '将生成的 HTML、SVG 动画、Markdown、TXT、CSV、JSON、PDF、Word(docx) 或 Excel(xlsx) 文件直接真实保存到手机「下载/口袋妖怪/」目录；可选择保存后立即用浏览器/WPS打开，或弹出系统分享面板供用户手动选择，打开面板不代表发送成功。仅用户明确要求保存或导出文件时调用。普通查询和汇总直接在对话中返回。重要：当用户要求将前文已经生成的长文/回答导出或整理成 md/docx/html/pdf/txt 文件时，强烈优先设置 usePreviousContent=true（content 可留空），系统会自动 100% 原封不动提取前文完整内容并按目标格式转换保存，严禁在 JSON 中删节、改写或只写说明！',
       parameters: {
         type: 'object',
         properties: {
           filename: { type: 'string', description: '文件名（含扩展名），例如 dino-ride.html、报告.md、数据.xlsx、汇总.docx' },
-          content: { type: 'string', description: '完整文件内容（xlsx 时为英文逗号分隔 CSV 文本，html/svg 时为完整可运行源码）' },
+          content: { type: 'string', description: '完整文件内容（当 usePreviousContent=true 时可留空；xlsx 时为英文逗号分隔 CSV 文本，html/svg 时为完整可运行源码）' },
+          usePreviousContent: { type: 'boolean', description: '是否直接 100% 完整复用前文最近一次长回复内容导出为文件（强烈推荐用于把前文长文转成 md/docx/html/pdf/txt，避免截断或卡顿）' },
           docType: { type: 'string', description: '可选扩展名：html / svg / md / txt / csv / json / xlsx / docx / pdf' },
           openAfter: { type: 'boolean', description: '是否在保存后立即弹出系统浏览器/WPS 打开该文件' },
           shareAfter: { type: 'boolean', description: '是否在保存后立即弹出系统分享面板（便于直接转发给微信好友）' }
         },
-        required: ['filename', 'content']
+        required: ['filename']
       }
     }
   },
@@ -1133,9 +1134,11 @@ function parseToolArguments(rawArgs) {
 /** 定时任务：写入系统闹钟队列；到点由系统拉起执行（清后台也能触发）。 */
 async function runScheduleTask(args, request='') {
   const goal = String(args.goal || '').trim();
-  const isReminderIntent = /(?:提醒我|通知我|叫我起床|定时提醒|(?:加|添加|创建|设|新建)(?:一个|个)?.{0,12}提醒)/.test(request)
-    && !/(?:打开|启动|发送|发给|发消息|转发|分享|导出|保存|汇总|整理|截屏|调音量|签到)/.test(request);
-  const type = String(args.type || '').toLowerCase() === 'notify' || isReminderIntent ? 'notify' : 'agent';
+  const combined = `${request} ${goal}`;
+  const hasRealPhoneAction = /(?:打开|启动|备忘录|笔记|便签|写|记录|发送|发给|发消息|发信息|发短信|设置.{0,12}闹钟|定.{0,6}闹钟|转发|分享|导出|保存|汇总|整理|截屏|调音量|签到)/.test(combined);
+  const isReminderIntent = !hasRealPhoneAction
+    && /(?:提醒我|通知我|叫我起床|定时提醒|(?:加|添加|创建|设|新建)(?:一个|个)?.{0,12}提醒)/.test(request);
+  const type = hasRealPhoneAction ? 'agent' : (String(args.type || '').toLowerCase() === 'notify' || isReminderIntent ? 'notify' : 'agent');
   const repeat = /每天|每日/.test(request) || args.repeat === 'daily' ? 'daily' : 'once';
   if (!goal) return { ok: false, summary: '定时任务目标为空', result: { error: 'goal required' } };
   // Android uses one strict parser for voice and chat, including local day boundaries.
@@ -1163,15 +1166,154 @@ async function runScheduleTask(args, request='') {
   }
 }
 
-async function runSaveFile(args) {
+function escapeHtmlDoc(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function markdownToStandaloneHtml(title, mdText) {
+  const lines = String(mdText || '').replace(/\r\n/g, '\n').split('\n');
+  const out = [];
+  let inCode = false;
+  let codeBuf = [];
+  let inList = false;
+  const closeList = () => { if (inList) { out.push('</ul>'); inList = false; } };
+  const inlineFmt = raw => escapeHtmlDoc(raw)
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>');
+
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      closeList();
+      if (!inCode) { inCode = true; codeBuf = []; }
+      else {
+        out.push(`<pre><code>${escapeHtmlDoc(codeBuf.join('\n'))}</code></pre>`);
+        inCode = false;
+        codeBuf = [];
+      }
+      continue;
+    }
+    if (inCode) { codeBuf.push(line); continue; }
+    const h = line.match(/^(#{1,6})\s+(.+)$/);
+    if (h) {
+      closeList();
+      const lvl = h[1].length;
+      out.push(`<h${lvl}>${inlineFmt(h[2])}</h${lvl}>`);
+      continue;
+    }
+    const li = line.match(/^\s*[-*+]\s+(.+)$/);
+    if (li) {
+      if (!inList) { out.push('<ul>'); inList = true; }
+      out.push(`<li>${inlineFmt(li[1])}</li>`);
+      continue;
+    }
+    if (/^\s*---+\s*$/.test(line)) {
+      closeList();
+      out.push('<hr>');
+      continue;
+    }
+    if (!line.trim()) {
+      closeList();
+      continue;
+    }
+    closeList();
+    out.push(`<p>${inlineFmt(line)}</p>`);
+  }
+  if (inCode && codeBuf.length) out.push(`<pre><code>${escapeHtmlDoc(codeBuf.join('\n'))}</code></pre>`);
+  closeList();
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtmlDoc(title || '导出文档')}</title>
+<style>
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.75;color:#1e293b;max-width:860px;margin:0 auto;padding:24px 20px;background:#fff}
+h1,h2,h3,h4{color:#0f172a;margin-top:1.5em;margin-bottom:.6em;line-height:1.35}
+p{margin:.65em 0;white-space:pre-wrap}
+ul{padding-left:1.5em;margin:.6em 0}
+li{margin:.35em 0}
+code{background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:.92em}
+pre{background:#0f172a;color:#e2e8f0;padding:14px 16px;border-radius:10px;overflow-x:auto;line-height:1.55}
+pre code{background:none;padding:0;color:inherit}
+hr{border:none;border-top:1px solid #e2e8f0;margin:1.5em 0}
+</style>
+</head>
+<body>
+${out.join('\n')}
+</body>
+</html>`;
+}
+
+export function resolveSaveFileContent(args, request = '', previousReplyContent = '') {
   const filename = String(args?.filename || args?.name || args?.title || '').trim() || `pocket-${Date.now()}.txt`;
-  const content = String(args?.content ?? args?.text ?? args?.code ?? '');
-  const docType = String(args?.docType || args?.type || '').trim();
+  const dot = filename.lastIndexOf('.');
+  const rawExt = String(args?.docType || args?.type || (dot > 0 ? filename.slice(dot + 1) : '')).trim().toLowerCase();
+  const ext = rawExt === 'markdown' ? 'md' : rawExt === 'word' ? 'docx' : rawExt === 'htm' ? 'html' : rawExt;
+  const rawContent = String(args?.content ?? args?.text ?? args?.code ?? '');
+  const prev = String(previousReplyContent || '').trim();
+  const usePrevExplicit = Boolean(args?.usePreviousContent || args?.use_previous_content);
+  const req = String(request || '');
+  const refsPrevious = /(?:上面|前文|刚才|上一条|这份|这段|原文|前面|上述|把(?:内容|文章|长文|这个|它)|整理成|转成|输出成|导出成|保存成|重新生成|生成(?:一份)?(?:md|markdown|word|docx|html|pdf|txt))/i.test(req);
+  const isTextExport = !ext || /^(md|docx|txt|html|pdf)$/.test(ext);
+
+  let finalContent = rawContent;
+  let preservedFromPrevious = false;
+  let preserveReason = '';
+
+  if (prev && isTextExport) {
+    if (usePrevExplicit || (!rawContent.trim() && refsPrevious)) {
+      finalContent = prev;
+      preservedFromPrevious = true;
+      preserveReason = 'explicit';
+    } else if (refsPrevious && prev.length >= 600) {
+      const looksLikeMetaGuide = /(?:文档生成说明|生成说明|使用说明|操作指南|如何生成|导出的步骤|文件格式说明)/.test(rawContent.slice(0, 400))
+        && !/(?:文档生成说明|生成说明|使用说明|操作指南)/.test(prev.slice(0, 400));
+      const severelyShort = rawContent.trim().length < prev.length * 0.65;
+      let anchorHits = 0;
+      let anchorTotal = 0;
+      const bodySampleLen = Math.floor(prev.length * 0.72);
+      if (bodySampleLen >= 200) {
+        for (const frac of [0.08, 0.28, 0.50, 0.68]) {
+          const pos = Math.floor(bodySampleLen * frac);
+          const snippet = prev.slice(pos, pos + 40).replace(/[\s#>*`\-]+/g, '').slice(0, 10);
+          if (snippet.length >= 6) {
+            anchorTotal++;
+            if (rawContent.replace(/[\s#>*`\-]+/g, '').includes(snippet)) anchorHits++;
+          }
+        }
+      }
+      const unrelated = anchorTotal >= 3 && anchorHits === 0;
+      if (looksLikeMetaGuide || severelyShort || unrelated) {
+        finalContent = prev;
+        preservedFromPrevious = true;
+        preserveReason = looksLikeMetaGuide ? 'meta_guide' : (unrelated ? 'unrelated' : 'truncated');
+      }
+    }
+  }
+
+  if (preservedFromPrevious && ext === 'html' && !/^\s*<!doctype\s+html|^\s*<html[\s>]/i.test(finalContent)) {
+    const titleStem = dot > 0 ? filename.slice(0, dot) : filename;
+    finalContent = markdownToStandaloneHtml(titleStem, finalContent);
+  }
+
+  return { filename, ext, content: finalContent, preservedFromPrevious, preserveReason };
+}
+
+async function runSaveFile(args, request = '', previousReplyContent = '') {
+  const resolved = resolveSaveFileContent(args, request, previousReplyContent);
+  const filename = resolved.filename;
+  const content = resolved.content;
+  const docType = String(args?.docType || args?.type || resolved.ext || '').trim();
   const openAfter = Boolean(args?.openAfter);
   const shareAfter = Boolean(args?.shareAfter);
   if (!content.trim()) {
     return { ok: false, summary: '文件内容为空，无法保存', result: { error: 'empty content' } };
   }
+  const preserveTag = resolved.preservedFromPrevious ? `（已完整保留前文原文 ${content.length} 字）` : '';
   if (hasNativePhoneAgent()) {
     const res = await PhoneAgent.saveDeliverable({ filename, content, docType, openAfter, shareAfter });
     if (!res?.ok || res.savedToDownloads !== true) {
@@ -1180,9 +1322,9 @@ async function runSaveFile(args) {
     const savedPath = res?.path || `Download/口袋妖怪/${res?.filename || filename}`;
     return {
       ok: true,
-      summary: `已保存至 ${savedPath}` + (shareAfter || openAfter
+      summary: `已保存至 ${savedPath}${preserveTag}` + (shareAfter || openAfter
         ? (res.chooserStarted ? (shareAfter ? '，请在分享页选择收件人并确认' : '，已请求打开') : '，未能打开选择器') : ''),
-      result: { ok: true, filename: res?.filename || filename, path: savedPath, bytes: res?.bytes || content.length, openRequested: openAfter && !shareAfter, shareRequested: shareAfter, chooserStarted: res.chooserStarted === true, shared: false },
+      result: { ok: true, filename: res?.filename || filename, path: savedPath, bytes: res?.bytes || content.length, chars: content.length, preservedFromPrevious: resolved.preservedFromPrevious, openRequested: openAfter && !shareAfter, shareRequested: shareAfter, chooserStarted: res.chooserStarted === true, shared: false },
       card: { kind: 'file', filename: res?.filename || filename, path: savedPath, bytes: res?.bytes || content.length }
     };
   }
@@ -1196,7 +1338,7 @@ async function runSaveFile(args) {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
-    return { ok: true, summary: `已触发浏览器下载 ${filename}`, result: { ok: true, filename, path: filename } };
+    return { ok: true, summary: `已触发浏览器下载 ${filename}${preserveTag}`, result: { ok: true, filename, path: filename, chars: content.length, preservedFromPrevious: resolved.preservedFromPrevious } };
   } catch (e) {
     return { ok: false, summary: `保存失败：${e?.message || '未知错误'}`, result: { error: String(e?.message || e) } };
   }
@@ -1330,9 +1472,10 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
   try {
     if (abortHook?.stopped) return {ok:false,summary:'已停止执行'};
     if (name==='save_file' && isFileDeliveryRequest(request)) {
+      const resolved = resolveSaveFileContent(args, request, abortHook?.previousReplyContent || '');
       return await runControlPhone(request,abortHook,request,{
-        title:String(args.filename || args.title || '文档'),content:String(args.content || ''),
-        docType:String(args.docType || '')
+        title:resolved.filename || '文档',content:resolved.content,
+        docType:resolved.ext || String(args.docType || '')
       });
     }
     switch (name) {
@@ -1367,7 +1510,7 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
           return {ok:false, summary:'未要求文件，请直接在对话里汇总',result:{error:'请直接在对话里汇总，不要生成或分享文件'}};
         }
         return await runSaveFile({...args,shareAfter:!!args.shareAfter && /分享|转发|发给/.test(intent) && !/(?:不要|别|禁止|不用|无需|不必|不想|先不).{0,12}(?:分享|转发|发给)/.test(intent),
-          openAfter:!!args.openAfter && /打开|查看/.test(intent)});
+          openAfter:!!args.openAfter && /打开|查看/.test(intent)}, request, abortHook?.previousReplyContent || '');
       }
       default:
         return { ok: false, summary: `未知工具：${name}`, result: { error: `Unknown tool: ${name}` } };
