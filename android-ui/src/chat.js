@@ -1305,6 +1305,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     dialog.oncancel=e=>{ e.preventDefault(); closeDrawer(dialog); };
     dialog.querySelector('[data-close]').onclick=()=>closeDrawer(dialog);
     newBtn.onclick=()=>{ closeDrawer(dialog); openThread(st); };
+    const onThreadsChanged=()=>{ if (dialog.open) redraw(); };
+    window.addEventListener('pocket-threads-changed', onThreadsChanged);
+    dialog.addEventListener('close', ()=>window.removeEventListener('pocket-threads-changed', onThreadsChanged), {once:true});
     redraw();
 
     // 抽屉内向左拖动跟手关闭
@@ -2285,6 +2288,82 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           hook.threadId = t.id;
           hook.projectDir = activeProject?.dir || '';
           run.phone=fnName==='control_phone';
+          // 会话管理（新建/绑定/重命名/删除话题）与删除定时任务：必须先由用户在确认框里明确同意
+          hook.listProjects = () => listProjects().map(p => ({ id: p.id, name: p.name, dir: p.dir }));
+          hook.threadCtl = {
+            currentThreadId: t.id,
+            currentProject: activeProject ? { id: activeProject.id, name: activeProject.name } : null,
+            confirm: (heading, subject, detail, action) => confirmAction(heading, subject, detail, action || '确定'),
+            list: () => {
+              const stt = station(); if (!stt) return [];
+              return (stt.threads || []).map(x => ({ id: x.id, title: title(x), projectId: x.projectId || '', messages: (x.messages || []).length, current: x.id === stt.chatId, updated: x.updated || 0 }));
+            },
+            create: ({ projectId, title: newTitle, bindCurrent, activate } = {}) => {
+              const stt = station(); if (!stt) return { ok: false, error: '当前没有会话站点' };
+              let th;
+              if (bindCurrent) {
+                th = current(stt);
+                if (projectId) th.projectId = projectId;
+                if (newTitle) th.title = String(newTitle).slice(0, 48);
+              } else {
+                th = newThread([], 0, 'chat', newTitle ? String(newTitle).slice(0, 48) : '');
+                if (projectId) th.projectId = projectId;
+                stt.threads = [th, ...stt.threads];
+              }
+              if (activate !== false) stt.chatId = th.id;
+              if (!save()) return { ok: false, error: '保存会话失败，未创建' };
+              if (getRoot() && state.subTab === 'chat') render();
+              try { window.dispatchEvent(new CustomEvent('pocket-threads-changed')); } catch {}
+              return { ok: true, threadId: th.id, title: title(th), projectId: th.projectId || '' };
+            },
+            rename: (threadId, newTitle) => {
+              const stt = station(); if (!stt) return { ok: false, error: '当前没有会话站点' };
+              const th = (stt.threads || []).find(x => x.id === threadId);
+              if (!th) return { ok: false, error: '没有找到这个会话' };
+              const clean = String(newTitle || '').replace(/\s+/g, ' ').trim().slice(0, 48);
+              if (!clean) return { ok: false, error: '标题不能为空' };
+              const prev = th.title; th.title = clean;
+              if (!save()) { th.title = prev; return { ok: false, error: '保存失败' }; }
+              if (getRoot() && state.subTab === 'chat') render();
+              try { window.dispatchEvent(new CustomEvent('pocket-threads-changed')); } catch {}
+              return { ok: true, threadId: th.id, title: clean };
+            },
+            bindProject: (threadId, projectId) => {
+              const stt = station(); if (!stt) return { ok: false, error: '当前没有会话站点' };
+              const th = (stt.threads || []).find(x => x.id === threadId);
+              if (!th) return { ok: false, error: '没有找到这个会话' };
+              const prev = th.projectId;
+              if (projectId) th.projectId = projectId; else delete th.projectId;
+              if (!save()) { if (prev) th.projectId = prev; else delete th.projectId; return { ok: false, error: '保存失败' }; }
+              if (getRoot() && state.subTab === 'chat') render();
+              try { window.dispatchEvent(new CustomEvent('pocket-threads-changed')); } catch {}
+              return { ok: true, threadId: th.id, projectId: th.projectId || '' };
+            },
+            remove: (threadId) => {
+              const stt = station(); if (!stt) return { ok: false, error: '当前没有会话站点' };
+              const th = (stt.threads || []).find(x => x.id === threadId);
+              if (!th) return { ok: false, error: '没有找到这个会话' };
+              if (stt.threads.length <= 1) return { ok: false, error: '这是最后一个会话，不能删除（可改为清空）' };
+              const info = { id: th.id, title: title(th) };
+              const ok = removeThread(stt, th);
+              if (!ok) return { ok: false, error: '删除失败，未修改' };
+              if (getRoot() && state.subTab === 'chat') render();
+              try { window.dispatchEvent(new CustomEvent('pocket-threads-changed')); } catch {}
+              return { ok: true, threadId: info.id, title: info.title, remaining: (station()?.threads || []).length };
+            },
+          };
+          hook.taskCtl = {
+            confirm: (heading, subject, detail, action) => confirmAction(heading, subject, detail, action || '删除'),
+            list: async () => {
+              try {
+                const ScheduledTask = registerPlugin('ScheduledTask');
+                const res = await ScheduledTask.list();
+                return (res?.tasks || []).filter(x => x && x.status !== 'cancelled');
+              } catch { return []; }
+            },
+          };
+          run.delivering=delivery;
+          run.phone=delivery || fnName==='control_phone';
           if (visible(st,t)) controls(getRoot(),st,t);
           const recentImages = (t?.messages || []).slice().reverse().find(m => m.role === 'user' && Array.isArray(m.files) && m.files.some(f => f?.kind === 'image'))?.files?.filter(f => f?.kind === 'image') || [];
           hook.imageFiles = recentImages;
