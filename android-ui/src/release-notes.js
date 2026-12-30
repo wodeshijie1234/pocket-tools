@@ -1,9 +1,19 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.17';
+export const APP_VERSION = '5.14.18';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.18',
+    date: '2026-12-30',
+    title: '控机纯文本/视觉智能分流提速 6 倍 + 修复未聚焦输入框提前终止任务',
+    items: [
+      '控机大脑智能分流提速：常规纯文本读屏优先走 DeepSeek-Flash（~0.4-0.6s 极速响应，较视觉大模型提速 5-6 倍），需要看截图定位时自动切硅基流动 Qwen3-VL-32B-Instruct 精准视觉定位；',
+      '系统级防误杀自纠偏：当目标页尚未打开输入框/键盘未弹出（targetUnconfirmed/noIme）时不再一棍子终止整个任务，自动引导规划器先点搜索图标/输入框聚焦再输入（零重复发送风险）；',
+      '应用启动过渡页防空屏等待：打开应用后若仍处于开屏过渡（无障碍节点数为 0），自动短等界面渲染完成再规划下一步。'
+    ]
+  },
   {
     version: '5.14.17',
     date: '2026-12-30',

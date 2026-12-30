@@ -1368,6 +1368,7 @@ public class NativePhoneAgentRunner {
         int repeatCount = 0;
         int prematureFinishRejects = 0;
         int recipientRejects = 0;
+        int inputTargetRejects = 0;
         String lastScreenFp = "";
         int sameScreenStreak = 0;
         int totalScrolls = 0;
@@ -2163,7 +2164,14 @@ public class NativePhoneAgentRunner {
                             failTask(goal, "无法核对当前聊天的收件人，未发送。");
                             return;
                         }
-                        trace("⌨ " + (submit ? "提交" : "输入") + "检查：" + svc.getLastTypeDebug() + (ok ? " ✓" : " ✗"));
+                        String typeDbg = String.valueOf(svc.getLastTypeDebug());
+                        if (!ok && typeDbg.startsWith("targetUnconfirmed") && ++inputTargetRejects <= 2) {
+                            trace("⌨ " + (submit ? "提交" : "输入") + "未聚焦：" + typeDbg + " → 引导先点搜索/输入框再输入");
+                            history.add("#" + turn + " 输入未执行（" + typeDbg + "：当前页面尚未聚焦输入框或软键盘未弹出，可能是应用刚启动或未先点搜索图标/输入框）。请先点击页面上的搜索图标或输入框聚焦，确认进入输入态后再调用 type！");
+                            sleepQuiet(350L);
+                            break;
+                        }
+                        trace("⌨ " + (submit ? "提交" : "输入") + "检查：" + typeDbg + (ok ? " ✓" : " ✗"));
                     } else if ("set_alarm".equals(action)) {
                         String alarmReceipt = performSetAlarm(act);
                         ok = !alarmReceipt.isEmpty();
@@ -2275,6 +2283,12 @@ public class NativePhoneAgentRunner {
                             break;
                         }
                         svc.waitForUiSettle(curPkg, 180, 1100);
+                        // 防止刚启动应用仍停在开屏过渡页（无障碍节点 n=0）导致下一步盲目输入失败
+                        for (int w = 0; ok && w < 2 && myGen == runGen.get() && sessionActive.get(); w++) {
+                            JSONArray checkNodes = svc.captureScreenState(false).optJSONArray("nodes");
+                            if (checkNodes != null && checkNodes.length() > 0) break;
+                            sleepQuiet(450L);
+                        }
                     } else {
                         svc.waitForUiSettle("", 110, 280);
                     }
@@ -3161,14 +3175,16 @@ public class NativePhoneAgentRunner {
             throw new RuntimeException("手机助手还没有可用的大模型：请在「流式对话」右上角⚙配置接口和模型后再试（打开App等简单指令不受影响）");
         }
 
-        // 1. Primary: SiliconFlow Qwen3-VL-32B-Instruct (~0.45s native GUI vision-language model — text & screenshot unified!)
-        if (!STT_KEY.isEmpty()) {
+        // 智能分流：
+        // - 看图步骤 (attachImg=true)：优先硅基流动 Qwen3-VL-32B-Instruct（原生 GUI 视觉定位最强），失败再回落 DeepSeek；
+        // - 纯文本读屏步骤 (attachImg=false)：优先 DeepSeek-Flash（~0.4-0.6s 极速响应，比视觉大模型快 5-6 倍），失败再回落 Qwen3-VL-32B。
+        if (attachImg && !STT_KEY.isEmpty()) {
             try {
                 JSONObject payload = new JSONObject();
                 payload.put("model", SF_PLANNER_MODEL);
                 payload.put("temperature", 0.1);
                 payload.put("max_tokens", maxTokens);
-                payload.put("messages", buildMessages(sysPrompt, input, attachImg ? b64 : ""));
+                payload.put("messages", buildMessages(sysPrompt, input, b64));
                 String body = postJson(SF_CHAT_URL, STT_KEY, payload.toString(), 4500, document ? 45000 : 12000);
                 JSONObject act = parseLlmPlan(body);
                 if (act != null) { lastPlannerTag = "SF-32B"; return act; }
@@ -3176,7 +3192,7 @@ public class NativePhoneAgentRunner {
         }
 
         if (planningGeneration!=runGen.get() || !sessionActive.get()) return null;
-        // 2. Fallback A: Ultra-fast built-in DeepSeek-V4.1-Flash (~0.6s text / ~1.2s vision)
+        // Pure-text primary / Vision fallback A: Ultra-fast built-in DeepSeek-V4.1-Flash (~0.4-0.6s text)
         if (!DS_KEY.isEmpty()) {
             try {
                 JSONObject payload = new JSONObject();
@@ -3198,6 +3214,21 @@ public class NativePhoneAgentRunner {
                     JSONObject act = parseLlmPlan(body);
                     if (act != null) { lastPlannerTag = "DS"; return act; }
                 }
+            } catch (Throwable ignored) {}
+        }
+
+        if (planningGeneration!=runGen.get() || !sessionActive.get()) return null;
+        // Pure-text fallback A: SiliconFlow Qwen3-VL-32B-Instruct
+        if (!attachImg && !STT_KEY.isEmpty()) {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("model", SF_PLANNER_MODEL);
+                payload.put("temperature", 0.1);
+                payload.put("max_tokens", maxTokens);
+                payload.put("messages", buildMessages(sysPrompt, input, ""));
+                String body = postJson(SF_CHAT_URL, STT_KEY, payload.toString(), 4500, document ? 45000 : 12000);
+                JSONObject act = parseLlmPlan(body);
+                if (act != null) { lastPlannerTag = "SF-32B"; return act; }
             } catch (Throwable ignored) {}
         }
 
