@@ -2352,6 +2352,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
               return { ok: true, threadId: info.id, title: info.title, remaining: (station()?.threads || []).length };
             },
           };
+          hook.memoryCtl = {
+            confirm: (heading, subject, detail, action) => confirmAction(heading, subject, detail, action || '确定'),
+          };
           hook.taskCtl = {
             confirm: (heading, subject, detail, action) => confirmAction(heading, subject, detail, action || '删除'),
             list: async () => {
