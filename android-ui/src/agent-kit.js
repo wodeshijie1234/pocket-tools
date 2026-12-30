@@ -10,6 +10,20 @@ import { registerPlugin } from '@capacitor/core';
 
 export const DevTools = registerPlugin('DevTools');
 
+// 把工作副本/项目根里的任意二进制文件（Office 文档等）读成 ArrayBuffer（原生 readBinary 返回 base64）
+export async function readBinaryFile(path, root = '') {
+  try {
+    const r = await DevTools.readBinary({ path, ...(root ? { root } : {}) });
+    if (!r?.ok) return { ok: false, error: r?.error || '读取失败' };
+    const bin = atob(String(r.base64 || ''));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return { ok: true, path: r.path, bytes: r.bytes, buffer: bytes.buffer };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
+}
+
 const TODO_KEY = 'pocket.agent.todos.v1';
 const MODE_KEY = 'pocket.workmode.v1';
 const PERSONALIZE_KEY = 'pocket.personalize.v1';

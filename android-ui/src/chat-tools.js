@@ -5,7 +5,8 @@ import { searchCinema } from './cinema-api.js';
 import { ZIMAGE_DEFAULT_KEY, ZIMAGE_DEFAULT_URL } from './sticker-engine.js';
 import { encodeQrMatrix, renderQrToCanvas } from './qr-encode.js';
 import { readFile } from './chat-files.js';
-import { DevTools, readSkillByName, appendMemory, updateMemory, removeMemory, listMemories, normalizeTodos, setTodos, listCheckpoints, restoreCheckpoint } from './agent-kit.js';
+import { DevTools, readBinaryFile, readSkillByName, appendMemory, updateMemory, removeMemory, listMemories, normalizeTodos, setTodos, listCheckpoints, restoreCheckpoint } from './agent-kit.js';
+import { OFFICE_EXT_RE, parseOfficeFile } from './office-parse.js';
 import { isMcpToolName, callMcpTool } from './mcp-client.js';
 import { authorizeToolCall, PLAN_MODE_TOOL_NAMES, DEV_TOOL_NAMES, PROJECT_FILE_TOOL_NAMES } from './tool-policy.js';
 
@@ -67,6 +68,7 @@ export const CHAT_TOOL_META = {
   manage_scoreboard: { label: '牌局计分器', icon: '🏆' },
   open_app_tool: { label: '打开内置工具', icon: '🧰' },
   read_file: { label: '读取文件', icon: '📖' },
+  read_office: { label: '解析 Office 文档', icon: '📑' },
   grep: { label: '搜索代码', icon: '🔍' },
   apply_patch: { label: '应用修改', icon: '✏️' },
   write_file: { label: '新建写入文件', icon: '📝' },
@@ -401,6 +403,24 @@ export const CHAT_TOOL_SCHEMAS = [
   {
     type: 'function',
     function: {
+      name: 'read_office',
+      description: '解析工作副本（或当前项目文件夹）里的 Office 与 PDF 文档并返回正文文本，支持：Word（.docx / .doc 旧版）、Excel（.xlsx / .xls / .ods，逐工作表返回行列文本）、PowerPoint（.pptx，按幻灯片）、PDF（可提取文字层的）。读文件后直接用结果总结/提取即可，不需要用户另存为 PDF/TXT。读取的是二进制文档时优先用本工具，不要用 read_file（read_file 读不了二进制）。结果一次只返回一部分正文（默认约 3500 字）；若结果里 hasMore=true 且用户需要全文/总结，请用返回的 nextStart 作为 start 再调用本工具继续读，直到 hasMore=false，再汇总回答（不要只读第一段就下结论）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '文档的相对路径（在工作副本或当前项目文件夹内），例如 附件1：技术规范书.docx' },
+          sheet: { type: 'string', description: '可选：只读 Excel 的某个工作表（按名称）；不填则返回全部工作表' },
+          max_rows: { type: 'integer', description: '可选：Excel 每个工作表最多返回的行数，默认 200' },
+          start: { type: 'integer', description: '可选：从第几个字符开始读（0 起）。上一次结果里 hasMore=true 时会给出 nextStart，把它填到这里即可续读后文；默认 0' },
+          max_chars: { type: 'integer', description: '可选：本次返回的最大字符数（500-4500），默认 3500' }
+        },
+        required: ['path']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'grep',
       description: '在工作副本（或当前项目文件夹）内按正则搜索文本，返回「文件:行号: 文本」。只读，自动跳过二进制文件、node_modules、build、.git。',
       parameters: {
@@ -618,7 +638,7 @@ export const CHAT_TOOL_SCHEMAS = [
 export const FALLBACK_TOOL_PROMPT = [
   '【可用工具协议】当需要实时信息、网页读取、去水印解析、影院搜片、AI生图、查监控、管理倒计时、生成二维码、牌局计分、打开内置工具、保存文件到手机或操控手机时，可输出工具调用块（可输出多个）：',
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
-  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、save_memory(action,note,id,match,text)、todo_write(todos)。',
+  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、save_memory(action,note,id,match,text)、todo_write(todos)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。',
   '若已开启开发工具，遵守 DEV_TOOL_GUARD_PROMPT：只改工作副本；HTML/JS 轻应用用 build_app 打包并由用户确认安装；原生工程不自行编译安装。'
 ].join('\n');
@@ -1623,6 +1643,57 @@ async function runManageThread(args, abortHook) {
 }
 
 // 长期记忆：add / update / delete / list；删改前必须用户在确认框里明确同意
+// 解析 Office / PDF 文档：读二进制 → 前端解析 → 返回可读文本（支持分段续读）
+async function runReadOffice(args, root = '') {
+  const path = String(args?.path || '').replace(/\\/g, '/').trim();
+  if (!path) return { ok: false, summary: '请提供要解析的文档路径', result: { ok: false, error: 'path required' } };
+  if (!OFFICE_EXT_RE.test(path)) {
+    return { ok: false, summary: `不是支持的 Office/PDF 文档：${path}（支持 .docx/.doc/.xlsx/.xls/.pptx/.pdf）`, result: { ok: false, error: 'unsupported file type' } };
+  }
+  const rd = await readBinaryFile(path, root);
+  if (!rd?.ok) return { ok: false, summary: `读取文档失败：${rd?.error || '未知错误'}`, result: { ok: false, error: rd?.error || 'read failed' } };
+  const parsed = await parseOfficeFile(path, rd.buffer, { sheet: args?.sheet, maxRows: Math.min(1000, Math.max(5, Number(args?.max_rows) || 200)) });
+  if (!parsed?.ok) return { ok: false, summary: `解析失败：${parsed?.error || '未知错误'}`, result: parsed || { ok: false, error: 'parse failed' } };
+
+  const warnings = Array.isArray(parsed.warnings) ? parsed.warnings.filter(Boolean) : [];
+  let full = '';
+  if (parsed.format === 'xlsx') {
+    const sheets = parsed.sheets || [];
+    const pick = String(args?.sheet || '').trim();
+    const selected = pick ? sheets.filter(sh => sh.name === pick || sh.name.includes(pick)) : sheets;
+    if (pick && !selected.length) {
+      return { ok: false, summary: `没有找到工作表「${pick}」；可用工作表：${sheets.map(sh => sh.name).join('、')}`, result: { ok: false, error: 'sheet not found', sheets: sheets.map(sh => sh.name) } };
+    }
+    const maxRows = Math.min(1000, Math.max(5, Number(args?.max_rows) || 200));
+    full = selected.map(sh => {
+      const lines = String(sh.text || '').split('\n');
+      const cut = lines.length > maxRows;
+      return `【工作表：${sh.name}】（共 ${sh.rows} 行${sh.cols ? ' × ' + sh.cols + ' 列' : ''}${cut ? '，本次显示前 ' + maxRows + ' 行' : ''}）\n` + lines.slice(0, maxRows).join('\n');
+    }).join('\n\n');
+  } else {
+    full = String(parsed.text || '');
+  }
+
+  const fmtName = { docx: 'Word 文档', doc: 'Word 旧版 .doc', xlsx: 'Excel 表格', pptx: 'PowerPoint 演示文稿', pdf: 'PDF 文档' }[parsed.format] || parsed.format;
+  const total = full.length;
+  if (!total) {
+    const w = warnings.length ? '：' + warnings.join('；') : '';
+    return { ok: true, summary: `已打开 ${path}（${fmtName}），但没有解析到文字内容${w}`, result: { ok: true, path, format: parsed.format, formatName: fmtName, totalChars: 0, text: '', warnings, meta: parsed.meta || {} } };
+  }
+  const maxChars = Math.min(4500, Math.max(500, Number(args?.max_chars) || 3500));
+  let start = Math.max(0, Math.floor(Number(args?.start) || 0));
+  if (start >= total) start = Math.max(0, total - maxChars);
+  const end = Math.min(total, start + maxChars);
+  const text = full.slice(start, end);
+  const hasMore = end < total;
+  const posLine = `本次返回第 ${start + 1}-${end} 字${hasMore ? `，还有 ${total - end} 字未读（需要后续内容请用 start=${end} 继续读）` : '，已到末尾'}`;
+  const summary = `已解析 ${path}（${fmtName}，全文 ${total} 字），${posLine}${warnings.length ? '；' + warnings.join('；') : ''}`;
+  return {
+    ok: true, summary,
+    result: { ok: true, path, format: parsed.format, formatName: fmtName, totalChars: total, start, end, hasMore, nextStart: hasMore ? end : null, text, warnings, meta: parsed.meta || {} }
+  };
+}
+
 async function runSaveMemory(args, abortHook, root = '') {
   const action = String(args?.action || 'add').trim().toLowerCase();
   if (abortHook?.stopped) return { ok: false, summary: '已停止执行' };
@@ -2121,6 +2192,7 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
       case 'generate_qrcode': return runGenerateQrcode(args);
       case 'manage_scoreboard': return runManageScoreboard(args);
       case 'open_app_tool': return runOpenAppTool(args);
+      case 'read_office': return await runReadOffice(args, root);
       case 'read_file': {
         const r = await DevTools.readFile({ path: args.path, start: args.start, limit: args.limit, ...R });
         if (!r?.ok) return { ok: false, summary: `读取失败：${r?.error || '未知错误'}`, result: r || { ok: false, error: 'read_file failed' } };

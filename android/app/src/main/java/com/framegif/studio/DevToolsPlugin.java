@@ -84,6 +84,7 @@ public class DevToolsPlugin extends Plugin {
     private static final String WORKSPACE_DIR = "dev_workspace";
     private static final String PROJECTS_PREFS = "dev_projects";
     private static final int BINARY_MAX_BYTES = 8 * 1024 * 1024;
+    private static final int READ_BINARY_MAX_BYTES = 24 * 1024 * 1024;
     // 当前调用作用的根目录：空 = 工作副本；有值 = 已登记的外部项目文件夹（由每次调用的 root 参数决定）
     private static final ThreadLocal<File> ACTIVE_ROOT = new ThreadLocal<>();
     private static final String BACKUP_DIR = "dev_backups";
@@ -567,6 +568,36 @@ public class DevToolsPlugin extends Plugin {
             ret.put("backupRoot", backupRootDir().getAbsolutePath());
             ret.put("shizukuReady", VdAgent.isShizukuReady());
             ret.put("accessibilityReady", PhoneAgentAccessibilityService.getInstance() != null);
+            return ret;
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // read_binary：把工作副本/项目根里的二进制文件（Office 文档等）以 base64 读回前端解析
+    // ------------------------------------------------------------------
+
+    @PluginMethod
+    public void readBinary(PluginCall call) {
+        final JSONObject data = call.getData();
+        bg(call, () -> {
+            String path = data.optString("path", "");
+            File f = resolvePath(path, false);
+            if (!f.exists()) return err("文件不存在：" + path);
+            if (!f.isFile()) return err("不是文件：" + path);
+            if (f.length() > READ_BINARY_MAX_BYTES) {
+                return err("文件过大（" + (f.length() / 1048576) + "MB，上限 24MB）：" + path);
+            }
+            byte[] bytes;
+            try {
+                bytes = Files.readAllBytes(f.toPath());
+            } catch (Exception e) {
+                return err("读取失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("path", relPath(f));
+            ret.put("bytes", bytes.length);
+            ret.put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP));
             return ret;
         });
     }
