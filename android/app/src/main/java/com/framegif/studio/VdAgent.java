@@ -54,7 +54,9 @@ public class VdAgent {
     public static final int SCREEN_H = 2340;
     public static final int SCREEN_DPI = 480;
     private static final int REQ_CODE = 4201;
-    private static final int MAX_STEPS = 15;
+    private static final int MAX_STEPS = 25;
+    private static final String SF_URL = "https://api.siliconflow.cn/v1/chat/completions";
+    private static final String SF_VISION_MODEL = "Qwen/Qwen3-VL-32B-Instruct";
 
     // 画面变化即停：24x52 亮度网格（720 宽截图下每格 30x30 像素，能捕捉计算器单个数字的变化），
     // 亮度差 > CELL_LUM_DIFF 的格子数 >= CHANGE_CELLS 视为"画面变了"，
@@ -324,20 +326,148 @@ public class VdAgent {
         }
     }
 
+    /** 供 ShizukuDataBridge 复用同一个常驻 UserService 连接（懒绑定）。 */
+    static IVdService obtainService() throws Exception {
+        if (!isShizukuReady()) return null;
+        return ensureServiceStatic();
+    }
+
+    private static IVdService ensureServiceStatic() throws Exception {
+        IVdService cur = sService;
+        if (cur != null && cur.asBinder().pingBinder()) return cur;
+        synchronized (VdAgent.class) {
+            cur = sService;
+            if (cur != null && cur.asBinder().pingBinder()) return cur;
+            if (sArgs == null) {
+                sArgs = new Shizuku.UserServiceArgs(
+                        new ComponentName(BuildConfig.APPLICATION_ID, VdUserService.class.getName()))
+                        .daemon(false)
+                        .processNameSuffix("vd")
+                        .debuggable(BuildConfig.DEBUG)
+                        .version(BuildConfig.VERSION_CODE);
+            }
+            final CountDownLatch latch = new CountDownLatch(1);
+            sConn = new ServiceConnection() {
+                @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+                    sService = IVdService.Stub.asInterface(binder);
+                    latch.countDown();
+                }
+                @Override public void onServiceDisconnected(ComponentName name) {
+                    sService = null;
+                }
+            };
+            Shizuku.bindUserService(sArgs, sConn);
+            if (!latch.await(6, TimeUnit.SECONDS) || sService == null) {
+                throw new Exception("绑定 Shizuku 后台服务超时");
+            }
+            return sService;
+        }
+    }
+
+    /** 语义兜底：当规则未直接提取出应用名（如「帮我看看今天花了多少钱」「查下快递」）时，用极速纯文本模型从本机已安装应用列表中按语义匹配目标包名。 */
+    private String[] resolveTargetSemantically(String goal) {
+        try {
+            loadPrefsIfNeeded();
+            String url = !BuildConfig.DEEPSEEK_KEY.isEmpty() ? DS_URL : ovUrl;
+            String key = !BuildConfig.DEEPSEEK_KEY.isEmpty() ? BuildConfig.DEEPSEEK_KEY : ovKey;
+            String model = !BuildConfig.DEEPSEEK_KEY.isEmpty() ? DS_MODEL : ovModel;
+            if (url.isEmpty() || key.isEmpty() || model.isEmpty()) return null;
+
+            PackageManager pm = appCtx.getPackageManager();
+            android.content.Intent main = new android.content.Intent(android.content.Intent.ACTION_MAIN);
+            main.addCategory(android.content.Intent.CATEGORY_LAUNCHER);
+            List<android.content.pm.ResolveInfo> infos = pm.queryIntentActivities(main, 0);
+            if (infos == null || infos.isEmpty()) return null;
+            String ownPkg = appCtx.getPackageName();
+            StringBuilder listSb = new StringBuilder();
+            java.util.Map<String, String[]> pkgMap = new java.util.HashMap<>();
+            int cnt = 0;
+            for (android.content.pm.ResolveInfo ri : infos) {
+                if (ri == null || ri.activityInfo == null) continue;
+                String pkg = ri.activityInfo.packageName;
+                if (pkg == null || pkg.equals(ownPkg) || pkgMap.containsKey(pkg)) continue;
+                CharSequence lbl = ri.loadLabel(pm);
+                String name = lbl == null ? "" : lbl.toString().trim();
+                if (name.isEmpty()) continue;
+                String comp = pkg + "/" + ri.activityInfo.name;
+                pkgMap.put(pkg, new String[]{name, pkg, comp});
+                if (cnt < 90) {
+                    if (cnt > 0) listSb.append(',');
+                    listSb.append(name).append('(').append(pkg).append(')');
+                    cnt++;
+                }
+            }
+            if (pkgMap.isEmpty()) return null;
+
+            JSONObject payload = new JSONObject();
+            payload.put("model", model);
+            payload.put("temperature", 0.0);
+            payload.put("max_tokens", 80);
+            if (url.contains("deepseek.com")) {
+                payload.put("thinking", new JSONObject().put("type", "disabled"));
+                payload.put("response_format", new JSONObject().put("type", "json_object"));
+            }
+            org.json.JSONArray msgs = new org.json.JSONArray();
+            msgs.put(new JSONObject().put("role", "system").put("content",
+                    "根据用户任务语义，从已安装应用列表中选出最匹配的一个应用包名。仅输出单行JSON:{\"package\":\"包名\"}；若列表中无合适应用输出{\"package\":\"\"}"));
+            msgs.put(new JSONObject().put("role", "user").put("content",
+                    "用户任务：" + goal + "\n已安装应用：" + listSb));
+            payload.put("messages", msgs);
+
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(6000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Authorization", "Bearer " + key);
+            conn.setRequestProperty("Content-Type", "application/json");
+            try (java.io.OutputStream os = conn.getOutputStream()) {
+                os.write(payload.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) return null;
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            try (java.io.InputStream is = conn.getInputStream()) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = is.read(buf)) > 0) baos.write(buf, 0, n);
+            }
+            JSONObject resp = new JSONObject(baos.toString("UTF-8"));
+            String content = resp.optJSONArray("choices").optJSONObject(0).optJSONObject("message").optString("content", "");
+            int a = content.indexOf('{'), b = content.lastIndexOf('}');
+            if (a < 0 || b <= a) return null;
+            String chosenPkg = new JSONObject(content.substring(a, b + 1)).optString("package", "").trim();
+            return pkgMap.get(chosenPkg);
+        } catch (Throwable t) {
+            Log.w(TAG, "resolveTargetSemantically failed: " + t.getMessage());
+            return null;
+        }
+    }
+
     // ------------------------------------------------------------------ entry
 
     public Result run(String goal) throws Exception {
         long t0 = SystemClock.elapsedRealtime();
         ensurePermission();
         IVdService svc = ensureService();
-        // 系统级 Shizuku 直读通道：只读查询短信时直接底层 content query（~50ms、100%完整、彻底规避验证码/短信详情页 FLAG_SECURE 虚拟屏黑屏！）
-        if (isReadOnlySmsGoal(goal)) {
-            trace("⚡ Shizuku 底层直读系统短信库…");
-            String smsSummary = tryReadSmsViaShizuku(svc, goal);
-            if (!smsSummary.isEmpty()) {
+        // 系统级 Shizuku 直读通道：只读查询短信/通讯录/日历/通知栏时直接底层读取（~50ms、100%完整、全机型零黑屏！）
+        String directType = detectDirectDataType(goal);
+        if (!directType.isEmpty()) {
+            trace("⚡ Shizuku 底层直读本机「" + directType + "」数据…");
+            String directSummary = "";
+            if ("sms".equals(directType)) {
+                directSummary = tryReadSmsViaShizuku(svc, goal);
+            } else {
+                String range = goal.contains("今天") || goal.contains("今日") ? "today"
+                        : (goal.contains("昨天") || goal.contains("昨日") ? "yesterday" : "recent");
+                ShizukuDataBridge.QueryResult qr = ShizukuDataBridge.query(appCtx, directType, range, "");
+                if (qr != null && qr.ok) {
+                    directSummary = qr.data.isEmpty() ? qr.summary : (qr.summary + "\n" + qr.data);
+                }
+            }
+            if (!directSummary.isEmpty()) {
                 Result fastRes = new Result();
                 fastRes.ok = true;
-                fastRes.summary = smsSummary;
+                fastRes.summary = directSummary;
                 fastRes.steps = 1;
                 fastRes.totalMs = SystemClock.elapsedRealtime() - t0;
                 fastRes.modelUsed = "Shizuku-Direct";
@@ -353,9 +483,13 @@ public class VdAgent {
 
         Result res = new Result();
         try {
-            // 通用 App 启动：从目标语句解析已安装应用 -> 启动器组件，在虚拟屏里拉起
+            // 通用 App 启动：先走 0ms 本地规则解析；若为间接语义表达（如「查今天花了多少钱」「看快递」）则自动走语义模型从本机已安装应用列表匹配！
             String[] target = PhoneAgentAccessibilityService.resolveLaunchTargetForBackground(appCtx, goal);
-            if (target == null) throw new Exception("没识别到要打开的应用，无法在虚拟屏启动");
+            if (target == null) {
+                trace("🧠 语义匹配本机已安装应用…");
+                target = resolveTargetSemantically(goal);
+            }
+            if (target == null) throw new Exception("未在本机找到匹配该任务的已安装应用，无法在虚拟屏启动");
             String appLabel = target[0], appPkg = target[1], appComp = target[2];
             long tl = SystemClock.elapsedRealtime();
             String out = svc.exec("am start --display " + displayId + " -n " + appComp);
@@ -474,8 +608,8 @@ public class VdAgent {
                     }
                     if (allBlack(sig) && relaunchRecoveries == 0) {
                         relaunchRecoveries++;
-                        trace("🔄 第" + step + "步 虚拟屏黑屏，尝试重新拉起「" + appLabel + "」恢复画面");
-                        svc.exec("am start --display " + displayId + " -n " + appComp);
+                        trace("🔄 第" + step + "步 虚拟屏黑屏，尝试以独立任务重新拉起「" + appLabel + "」恢复画面");
+                        svc.exec("am start --display " + displayId + " --activity-multiple-task -n " + appComp);
                         Frame relaunched = waitForContent(svc, 2200);
                         res.waitMsTotal += relaunched.waitMs;
                         res.waitCount++;
@@ -565,8 +699,12 @@ public class VdAgent {
                     for (int ci = 0; ci < text.length(); ci++) if (text.charAt(ci) > 127) { hasNonAscii = true; break; }
                     if (hasNonAscii) {
                         // 虚拟屏的 input 注入不支持中文（input text 对非 ASCII 直接失败）。
-                        // 走剪贴板：本 App 写剪贴板（需在前台有焦点）+ 往虚拟屏发 KEYCODE_PASTE(279) 粘贴。
+                        // 双通道写剪贴板：优先本 App 写剪贴板，若本 App 不在前台则通过 Shizuku shell 写入系统剪贴板，再发 KEYCODE_PASTE(279) 粘贴。
                         boolean clipOk = setClipboardText(text);
+                        if (!clipOk) {
+                            String outClip = svc.exec("cmd clipboard set text " + shellQuote(text));
+                            clipOk = outClip != null && outClip.startsWith("exit=0");
+                        }
                         if (clipOk) {
                             long tp0 = SystemClock.elapsedRealtime();
                             String outPaste = svc.exec("input -d " + displayId + " keyevent 279");
@@ -583,16 +721,13 @@ public class VdAgent {
                             jpeg = next.jpeg;
                             sig = next.sig;
                             if (!next.changed) {
-                                Log.i(TAG, "TYPE_PASTE_FAIL step=" + step + " 粘贴后画面无变化");
-                                trace("第" + step + "步 粘贴未生效（输入框未聚焦或环境限制）");
-                                res.ok = false;
-                                res.summary = "虚拟屏粘贴中文未生效";
-                                res.steps = step;
-                                done = true;
+                                Log.i(TAG, "TYPE_PASTE_RETRY step=" + step + " 粘贴后画面无变化，提示先点输入框");
+                                trace("第" + step + "步 粘贴未生效（输入框可能未聚焦，继续尝试聚焦）");
+                                history.add(step + ". ⚠️ 粘贴未生效：输入框可能未聚焦！请先点击输入框正中央唤出光标后再重试一次 type");
                             }
                         } else {
-                            Log.i(TAG, "TYPE_ABORT step=" + step + " text=[" + text + "] 写剪贴板失败(本App不在前台)");
-                            trace("第" + step + "步 输入「" + text + "」：后台写剪贴板失败（App不在前台）");
+                            Log.i(TAG, "TYPE_ABORT step=" + step + " text=[" + text + "] 写剪贴板失败");
+                            trace("第" + step + "步 输入「" + text + "」：写入系统剪贴板失败");
                             res.ok = false;
                             res.summary = "虚拟屏无法粘贴中文";
                             res.steps = step;
@@ -622,6 +757,49 @@ public class VdAgent {
                     res.waitCount++;
                     jpeg = next.jpeg;
                     sig = next.sig;
+                } else if ("scroll_down".equals(act) || "scroll_up".equals(act) || "swipe".equals(act)) {
+                    int x1, y1, x2, y2;
+                    if ("scroll_down".equals(act)) {
+                        x1 = SCREEN_W / 2; y1 = (int) (SCREEN_H * 0.74); x2 = SCREEN_W / 2; y2 = (int) (SCREEN_H * 0.26);
+                    } else if ("scroll_up".equals(act)) {
+                        x1 = SCREEN_W / 2; y1 = (int) (SCREEN_H * 0.26); x2 = SCREEN_W / 2; y2 = (int) (SCREEN_H * 0.74);
+                    } else {
+                        x1 = (int) Math.round(Math.max(0, Math.min(1000, plan.optDouble("x1", 500))) * SCREEN_W / 1000.0);
+                        y1 = (int) Math.round(Math.max(0, Math.min(1000, plan.optDouble("y1", 720))) * SCREEN_H / 1000.0);
+                        x2 = (int) Math.round(Math.max(0, Math.min(1000, plan.optDouble("x2", 500))) * SCREEN_W / 1000.0);
+                        y2 = (int) Math.round(Math.max(0, Math.min(1000, plan.optDouble("y2", 280))) * SCREEN_H / 1000.0);
+                    }
+                    long te0 = SystemClock.elapsedRealtime();
+                    String outSw = svc.exec("input -d " + displayId + " swipe " + x1 + " " + y1 + " " + x2 + " " + y2 + " 320");
+                    long execMs = SystemClock.elapsedRealtime() - te0;
+                    res.execMsTotal += execMs;
+                    res.tapCount++;
+                    trace("第" + step + "步 滑动(" + act + ")｜看图" + shotMs + "ms·思考" + llmMs + "ms·注入" + execMs + "ms"
+                            + (thought.isEmpty() ? "" : "｜" + thought));
+                    history.add(step + ". 滑动 " + act + (thought.isEmpty() ? "" : " " + thought));
+                    Frame next = waitChangeAndStable(svc, sig, jpeg, TAP_WAIT_MS, STABLE_WAIT_MS);
+                    res.waitMsTotal += next.waitMs;
+                    res.waitCount++;
+                    jpeg = next.jpeg;
+                    sig = next.sig;
+                } else if ("launch".equals(act)) {
+                    String nextApp = plan.optString("app", plan.optString("text", "")).trim();
+                    String[] nextTarget = nextApp.isEmpty() ? null
+                            : PhoneAgentAccessibilityService.resolveLaunchTargetForBackground(appCtx, "打开" + nextApp);
+                    if (nextTarget == null && !nextApp.isEmpty()) nextTarget = resolveTargetSemantically("打开" + nextApp);
+                    if (nextTarget != null) {
+                        appLabel = nextTarget[0]; appPkg = nextTarget[1]; appComp = nextTarget[2];
+                        svc.exec("am start --display " + displayId + " --activity-multiple-task -n " + appComp);
+                        trace("第" + step + "步 虚拟屏切换启动「" + appLabel + "」");
+                        history.add(step + ". 启动「" + appLabel + "」");
+                        Frame next = waitForContent(svc, LAUNCH_WAIT_MS + STABLE_WAIT_MS);
+                        res.waitMsTotal += next.waitMs;
+                        res.waitCount++;
+                        jpeg = next.jpeg;
+                        sig = next.sig;
+                    } else {
+                        history.add(step + ". （未找到应用「" + nextApp + "」，已跳过）");
+                    }
                 } else if ("key".equals(act) || "back".equals(act)) {
                     String key = "back".equals(act) ? "KEYCODE_BACK" : plan.optString("key", "KEYCODE_ENTER").trim();
                     if (!key.matches("[A-Za-z0-9_]+")) key = "KEYCODE_ENTER";
@@ -1117,6 +1295,8 @@ public class VdAgent {
                 + "坐标使用 0~1000 归一化网格：左上角(0,0)，右下角(1000,1000)，x 按屏宽 1080 换算，y 按屏高 2340 换算。\n"
                 + "每次只输出一行 JSON，不要输出其他内容：\n"
                 + "点击：{\"action\":\"tap\",\"x\":数字,\"y\":数字,\"thought\":\"10字内\"}\n"
+                + "滑动列表：{\"action\":\"scroll_down\",\"thought\":\"10字内\"} / {\"action\":\"scroll_up\",\"thought\":\"10字内\"} / {\"action\":\"swipe\",\"x1\":500,\"y1\":750,\"x2\":500,\"y2\":250,\"thought\":\"10字内\"}\n"
+                + "切换应用：{\"action\":\"launch\",\"app\":\"应用名\",\"thought\":\"10字内\"}\n"
                 + "输入文字：{\"action\":\"type\",\"text\":\"要输入的内容\",\"thought\":\"10字内\"}（先点中输入框；英文数字直接输，中文会自动粘贴）\n"
                 + "按键：{\"action\":\"key\",\"key\":\"KEYCODE_ENTER\",\"thought\":\"10字内\"}；返回：{\"action\":\"back\",\"thought\":\"10字内\"}\n"
                 + "等待：{\"action\":\"wait\",\"thought\":\"10字内\"}\n"
@@ -1157,10 +1337,34 @@ public class VdAgent {
 
     // ------------------------------------------------------------------ vision call
 
+    /** 识别只读系统数据查询类型（短信/通讯录/日历/通知栏），走 Shizuku 50ms 底层直读彻底规避虚拟屏黑屏与厂商差异。 */
+    static String detectDirectDataType(String goal) {
+        if (goal == null || goal.trim().isEmpty()) return "";
+        if (isReadOnlySmsGoal(goal)) return "sms";
+        String g = goal.trim();
+        String stripped = g.replaceAll("(?:不要|别|勿|请勿|禁止|无需|不用)[^，,。；;]{0,24}", "");
+        if (stripped.matches("(?is).*(?:添加|新建|创建|修改|编辑|删除|清空|删掉|拨打|打电话|发消息|发送).*")) return "";
+        if (!g.matches("(?is).*(?:查|看|读|汇总|总结|整理|列出|有哪些|最近|今天|明天|本周|电话|号码|日程|安排|通知).*")) return "";
+        if (g.matches("(?is).*(?:通讯录|联系人|电话号码|手机号).*") && !g.contains("微信") && !g.toLowerCase().contains("qq")) return "contacts";
+        if (g.matches("(?is).*(?:日历|日程|会议安排|行程).*")) return "calendar";
+        if (g.matches("(?is).*(?:通知栏|系统通知|未读通知|收到的通知).*")) return "notifications";
+        return "";
+    }
+
     private JSONObject askVision(String sys, String user, byte[] jpeg) throws Exception {
         loadPrefsIfNeeded();
         String b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP);
         String err = "";
+        // 优先使用专用高准确度 GUI 视觉模型（硅基流动 Qwen3-VL-32B-Instruct），再依次回退 DeepSeek / 自定义站点 / 中继
+        if (BuildConfig.SILICONFLOW_KEY != null && !BuildConfig.SILICONFLOW_KEY.isEmpty()) {
+            try {
+                lastModel = "SF-32B";
+                return postPlan(SF_URL, BuildConfig.SILICONFLOW_KEY, SF_VISION_MODEL, sys, user, b64, 1);
+            } catch (Throwable t) {
+                err += " [siliconflow] " + t.getMessage();
+                Log.w(TAG, "siliconflow vision failed: " + t);
+            }
+        }
         if (!BuildConfig.DEEPSEEK_KEY.isEmpty()) {
             try {
                 lastModel = DS_MODEL;

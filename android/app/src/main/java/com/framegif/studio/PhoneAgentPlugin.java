@@ -2156,6 +2156,26 @@ public class PhoneAgentPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void readDeviceData(PluginCall call) {
+        final String kind = call.getString("kind", "").trim();
+        final String range = call.getString("range", "today").trim();
+        final String query = call.getString("query", "").trim();
+        if (kind.isEmpty()) {
+            call.reject("缺少数据类型 kind");
+            return;
+        }
+        IO.execute(() -> {
+            ShizukuDataBridge.QueryResult r = ShizukuDataBridge.query(getContext(), kind, range, query);
+            JSObject ret = new JSObject();
+            ret.put("ok", r.ok);
+            ret.put("shizukuAvailable", r.shizukuAvailable);
+            ret.put("summary", r.summary);
+            ret.put("data", r.data);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
     public void saveDeliverable(PluginCall call) {
         final String rawName = call.getString("filename", "").trim();
         final String content = call.getString("content", "");

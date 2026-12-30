@@ -312,6 +312,12 @@ final class TaskDataCollector {
                         "回复显示仍有未展开/未读取的明细且仅翻页 " + totalScrolls
                                 + " 次，请继续单向向下滑动读取完整明细后再输出 finish！");
             }
+            if (!hasReachedBottom() && totalScrolls == 0 && records.size() >= 4) {
+                finishRejects++;
+                return new ValidationResult(false, true, "REJECT",
+                        "当前仅读取了第 1 屏（共 " + records.size()
+                                + " 条）且尚未向下翻页检查后续记录！请先执行 scroll_down 确认下方是否还有更多数据，到达底部后再输出 finish！");
+            }
         }
 
         // Decide COMPLETE vs PARTIAL honestly!
@@ -376,6 +382,51 @@ final class TaskDataCollector {
         sb.append(buildComputedStatsLine()).append("\n\n");
         sb.append(formatForPrompt(4600));
         return sb.toString();
+    }
+
+    /** Serialize collected records so an interrupted multi-screen read can resume seamlessly. */
+    String exportRecordsJson() {
+        JSONArray arr = new JSONArray();
+        for (Record r : records) {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("d", r.dateGroup);
+                o.put("t", r.text);
+                o.put("k", r.normKey);
+                if (r.signedAmount != null) o.put("a", r.signedAmount.toPlainString());
+                arr.put(o);
+            } catch (Throwable ignored) {}
+        }
+        return arr.toString();
+    }
+
+    /** Restore previously saved checkpoint records into this collector before continuing scroll collection. */
+    int importCheckpointRecords(String json, int expectedTotal) {
+        if (json == null || json.trim().isEmpty()) return 0;
+        int restored = 0;
+        try {
+            JSONArray arr = new JSONArray(json);
+            for (int i = 0; i < arr.length() && records.size() < 400; i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String d = o.optString("d", "");
+                String t = o.optString("t", "").trim();
+                String k = o.optString("k", "");
+                if (t.isEmpty()) continue;
+                if (k.isEmpty()) k = (d + "|" + t).toLowerCase(Locale.ROOT).replaceAll("\\s+", " ").trim();
+                BigDecimal amt = null;
+                String aStr = o.optString("a", "");
+                if (!aStr.isEmpty()) {
+                    try { amt = new BigDecimal(aStr); } catch (NumberFormatException ignored) {}
+                }
+                records.add(new Record(d, t, k, amt, 0, 0));
+                if (!d.isEmpty()) carriedDateGroup = d;
+                restored++;
+            }
+            if (expectedTotal > detectedExpectedTotal) detectedExpectedTotal = expectedTotal;
+            if (restored > 0 && phase == Phase.LAUNCH_APP) phase = Phase.COLLECT_DATA;
+        } catch (Throwable ignored) {}
+        return restored;
     }
 
     static BigDecimal parseSignedAmount(String raw) {

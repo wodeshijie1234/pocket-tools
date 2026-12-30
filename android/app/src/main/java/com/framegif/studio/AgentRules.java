@@ -116,31 +116,37 @@ final class AgentRules {
                 && s.matches(".*(发送|发给|发消息|发信息|发短信|发微信|发qq|发邮件|发私信|发评论|发个|发一|发条|给.{1,24}发|向.{1,24}发|转发|发到|回复|回他|回她|告诉.{1,12}|跟.{1,12}说|给.{1,12}说|提交|发出去|发出).*");
     }
 
-    private static final String PEER = "(?:(?:微信|QQ)(?:里|上|中的|里的|上的|的)?)?(?:我的)?(?:好友|联系人|朋友)?[「“\"]?([^给「」“”，。！,!?？:：、]{1,32}?)[」”\"]?";
+    private static final String PEER = "(?:(?:微信|QQ)(?:里|上|中的|里的|上的|的)?)?(?:我的)?(?:好友|联系人|朋友)?[「“\"]?([^给「」“”，。！,!?？:：；;、]{1,32}?)[」”\"]?";
     private static final Pattern BEFORE_MESSAGE = Pattern.compile(
-            "(?:给|跟|向|告诉|回复)" + PEER + "(?:的?(?:联系人|好友|朋友|聊天|对话框))?(?:并|然后|再|后)?(?:发(?:送|一|个|条|下|消息|信息|微信|短信)|说|回复|[，,:：])", Pattern.CASE_INSENSITIVE);
+            "(?:给|跟|向|告诉|回复)" + PEER + "(?:的?(?:联系人|好友|朋友|聊天|对话框))?(?:并|然后|再|后)?(?:发(?:送|一|个|条|下|消息|信息|微信|短信)|说|回复|[，,:：；;])", Pattern.CASE_INSENSITIVE);
     private static final Pattern FIND_MESSAGE = Pattern.compile(
-            "(?:找到|找一下|找出|找|搜索|搜一下|搜|点开|进入)" + PEER + "(?:的?(?:联系人|好友|朋友|聊天|对话框))?(?:并|然后|再|后|[，,:：])?(?:发(?:送|一|个|条|下|消息|信息|微信|短信)|说|告诉|回复)", Pattern.CASE_INSENSITIVE);
+            "(?:找到|找一下|找出|找|搜索|搜一下|搜|点开|进入)" + PEER + "(?:的?(?:联系人|好友|朋友|聊天|对话框))?(?:并|然后|再|后|[，,:：；;])?(?:发(?:送|一|个|条|下|消息|信息|微信|短信)|说|告诉|回复)", Pattern.CASE_INSENSITIVE);
     private static final Pattern AFTER_MESSAGE = Pattern.compile(
-            "(?:发送给|发给|转发给|回复)" + PEER + "(?:的?(?:联系人|好友|朋友|聊天|对话框))?(?:一条消息|一条信息|发消息|说|[，,:：。！!]|$)", Pattern.CASE_INSENSITIVE);
+            "(?:发送给|发给|转发给|回复)" + PEER + "(?:的?(?:联系人|好友|朋友|聊天|对话框))?(?:一条消息|一条信息|发消息|并|然后|同时|顺便|说|[，,:：。！!；;]|$)", Pattern.CASE_INSENSITIVE);
+
+    private static String extractPeerFrom(Pattern pattern, String s) {
+        java.util.regex.Matcher m = pattern.matcher(s);
+        while (m.find()) {
+            String name = m.group(1).trim()
+                    .replaceAll("^[「」“”\"'\\s]+|[「」“”\"'\\s]+$", "")
+                    .replaceAll("^(?:我的|微信|QQ|qq|好友|联系人|朋友|的)+", "")
+                    .replaceAll("(?:的?(?:联系人|好友|朋友|聊天|对话框|微信号|微信|qq号|qq|QQ号|QQ|用户))+$", "")
+                    .replaceAll("^[「」“”\"'\\s]+|[「」“”\"'\\s]+$", "")
+                    .trim();
+            if (!name.isEmpty() && !name.matches("他|她|我|我自己|我说|他们|这条消息|当前联系人|对方|当前聊天|消息|信息|该好友|该联系人|对方好友|好友|联系人|该|此|其|这位|那位|这个|那个")) {
+                return name;
+            }
+        }
+        return "";
+    }
 
     static String messagePeer(String request) {
         String s = request == null ? "" : request.trim().replaceAll("\\s*(微信|[Qq]{2})\\s*", "$1");
-        java.util.regex.Matcher m = AFTER_MESSAGE.matcher(s);
-        if (!m.find()) {
-            m = BEFORE_MESSAGE.matcher(s);
-            if (!m.find()) {
-                m = FIND_MESSAGE.matcher(s);
-                if (!m.find()) return "";
-            }
-        }
-        String name = m.group(1).trim()
-                .replaceAll("^[「」“”\"'\\s]+|[「」“”\"'\\s]+$", "")
-                .replaceAll("^(?:我的|微信|QQ|qq|好友|联系人|朋友|的)+", "")
-                .replaceAll("(?:的?(?:联系人|好友|朋友|聊天|对话框|微信号|微信|qq号|qq|QQ号|QQ|用户))+$", "")
-                .replaceAll("^[「」“”\"'\\s]+|[「」“”\"'\\s]+$", "")
-                .trim();
-        return name.matches("他|她|我|我说|他们|这条消息|当前联系人|对方|当前聊天|消息|信息") ? "" : name;
+        String hit = extractPeerFrom(AFTER_MESSAGE, s);
+        if (!hit.isEmpty()) return hit;
+        hit = extractPeerFrom(BEFORE_MESSAGE, s);
+        if (!hit.isEmpty()) return hit;
+        return extractPeerFrom(FIND_MESSAGE, s);
     }
 
     static boolean matchingMessenger(String request, String pkg) {

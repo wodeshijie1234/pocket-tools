@@ -55,6 +55,7 @@ export const CHAT_TOOL_META = {
   check_service_monitor: { label: '服务监控状态巡检', icon: '📡' },
   manage_countdown: { label: '纪念日与倒计时', icon: '📅' },
   control_phone: { label: '跨应用手机操控', icon: '📱' },
+  read_device_data: { label: '读取本机系统数据', icon: '⚡' },
   schedule_task: { label: '定时任务', icon: '⏰' },
   save_file: { label: '保存文件到手机', icon: '💾' },
   generate_qrcode: { label: '生成二维码', icon: '🔳' },
@@ -178,6 +179,22 @@ export const CHAT_TOOL_SCHEMAS = [
           repeat: { type: 'string', enum: ['none', 'yearly', 'monthly'], description: '重复周期，默认 none' }
         },
         required: ['action']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_device_data',
+      description: '通过 Shizuku 系统底层 50ms 静默直读本机数据（不切屏、零黑屏、全机型通用）：支持 sms（短信，含收发与验证码）、contacts（通讯录）、calendar（日历日程）、notifications（通知栏）。只要用户以任何语义询问查看/汇总/查询短信、验证码、通讯录、日程或通知栏，一律优先调用此工具！若返回 shizukuAvailable=false 再改用 control_phone。',
+      parameters: {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: ['sms', 'contacts', 'calendar', 'notifications'], description: '要读取的系统数据类型' },
+          range: { type: 'string', enum: ['today', 'yesterday', 'week', 'recent'], description: '时间范围（仅 sms / calendar 生效，默认 today）' },
+          query: { type: 'string', description: '可选筛选关键词（如发件人名、验证码、快递、联系人姓名）' }
+        },
+        required: ['kind']
       }
     }
   },
@@ -1449,6 +1466,38 @@ function runManageScoreboard(args) {
   return { ok: true, summary: state.players.map(p => `${p.name}:${p.score}`).join('，'), result: state, card: toCard('🏆 牌局计分器 · 当前比分') };
 }
 
+async function runReadDeviceData(args, abortHook, request) {
+  const kind = String(args?.kind || '').trim().toLowerCase();
+  const range = String(args?.range || 'today').trim().toLowerCase();
+  const query = String(args?.query || '').trim();
+  if (!kind) return { ok: false, summary: '缺少数据类型', result: { error: 'kind is required' } };
+  if (!hasNativePhoneAgent()) {
+    return { ok: false, summary: '仅安卓真机支持读取本机数据', result: { ok: false, shizukuAvailable: false, error: 'not android' } };
+  }
+  const r = await PhoneAgent.readDeviceData({ kind, range, query }).catch(e => ({
+    ok: false, shizukuAvailable: false, summary: e?.message || '读取失败', data: ''
+  }));
+  if (abortHook?.stopped) return { ok: false, summary: '已停止执行' };
+  if (r?.ok) {
+    return {
+      ok: true,
+      summary: String(r.summary || '已读取本机数据'),
+      result: { ok: true, kind, range, summary: r.summary, data: r.data }
+    };
+  }
+  // Shizuku 未授权或系统拒绝底层读取时，明确指引模型按需回退到界面操控
+  return {
+    ok: false,
+    summary: String(r?.summary || '底层读取不可用'),
+    result: {
+      ok: false,
+      shizukuAvailable: Boolean(r?.shizukuAvailable),
+      error: r?.summary || '底层读取不可用',
+      hint: '若需继续查看，请改用 control_phone 打开对应应用界面读取'
+    }
+  };
+}
+
 function runOpenAppTool(args) {
   const TOOL_LABELS = {
     gif: '动图工坊', stickerai: 'AI 表情包', douyin: '全网去水印', docstudio: '文档转换',
@@ -1499,6 +1548,7 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
       case 'check_service_monitor': return runCheckServiceMonitor();
       case 'manage_countdown': return runManageCountdown(args);
       case 'control_phone': return await runControlPhone(args.goal || args.command || args.instruction || args.action || args.text, abortHook, request, null, args.mode || '');
+      case 'read_device_data': return await runReadDeviceData(args, abortHook, request);
       case 'schedule_task': return await runScheduleTask(args, request);
       case 'generate_qrcode': return runGenerateQrcode(args);
       case 'manage_scoreboard': return runManageScoreboard(args);

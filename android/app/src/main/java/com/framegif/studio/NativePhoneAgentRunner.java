@@ -1100,18 +1100,8 @@ public class NativePhoneAgentRunner {
         runWorker(myGen, () -> {
             try {
                 final String mode = voiceForegroundOnly ? "fg" : (oneShot ? oneShotExecMode : "all");
-                if ("bg".equals(mode)) {
-                    // 用户明确选「后台执行」：仅在后台虚拟屏执行，失败绝不切回前台占屏！
-                    runVirtualDisplayGoal(goal, myGen, false);
-                    return;
-                }
-                if (!"fg".equals(mode) && ("auto_bg".equals(mode)
-                        || VdAgent.looksLikeBackendGoal(goal)
-                        || VdAgent.shouldAutoRunBackground(appCtx, goal))) {
-                    // 「全工具」模式下由智能体/策略自动选择后台虚拟屏执行，若黑屏或受限自动回落前台兜底
-                    runVirtualDisplayGoal(goal, myGen, true);
-                    return;
-                }
+                // 纯本机静默操作（查询/管理定时任务、本地生成/保存文档不涉及第三方 App 读屏或外发）：
+                // 本身完全在后台完成、绝不占屏，必须在进入虚拟屏之前直接执行，绝不能被「后台执行」模式误送进虚拟屏找 App！
                 if (FileDelivery.managesSchedule(request)) {
                     describeSchedules(request);
                     return;
@@ -1127,9 +1117,28 @@ public class NativePhoneAgentRunner {
                         previousVoiceFile = null;
                     }
                 }
-                // 需要先打开本机应用读屏取数（如「把我最近十条短信汇总成excel发给我」），必须走 executeGoalLoop 实操读屏再 make_doc，不能直接进盲生成 deliverDocument！
+                // 需要先打开本机应用读屏取数（如「把我最近十条短信汇总成excel发给我」），必须走读屏/虚拟屏流程再 make_doc，不能直接盲生成！
                 boolean needsOnDeviceRead = document == null
                         && request.matches("(?is).*(?:短信|聊天记录|微信消息|通知|通讯录|屏幕内容|备忘录|淘票票|美团|订单|账单|相册|日历).*");
+                boolean isPureLocalSave = !FileDelivery.scheduled(request) && !needsOnDeviceRead
+                        && ((delivery != null && delivery.mode == FileDelivery.Mode.SAVE_ONLY)
+                            || (delivery == null && document == null && FileDelivery.creationOnly(request) && FileDelivery.parse(goal) == null));
+                if (isPureLocalSave) {
+                    deliverDocument(request, myGen, delivery != null ? delivery : FileDelivery.localFile(request), document);
+                    return;
+                }
+                if ("bg".equals(mode)) {
+                    // 用户明确选「后台执行」：仅在后台虚拟屏执行，失败绝不切回前台占屏！
+                    runVirtualDisplayGoal(goal, myGen, false);
+                    return;
+                }
+                if (!"fg".equals(mode) && ("auto_bg".equals(mode)
+                        || VdAgent.looksLikeBackendGoal(goal)
+                        || VdAgent.shouldAutoRunBackground(appCtx, goal))) {
+                    // 「全工具」模式下由智能体/策略自动选择后台虚拟屏执行，若黑屏或受限自动回落前台兜底
+                    runVirtualDisplayGoal(goal, myGen, true);
+                    return;
+                }
                 boolean shareImage = !AgentRules.imageSharePrompt(request).isEmpty();
                 if (!oneShot && !chatSource && document == null && (shareImage || AgentRules.imageRequest(request))
                         && !FileDelivery.scheduled(request) && !AgentRules.wantsFile(request)) {
@@ -1146,9 +1155,6 @@ public class NativePhoneAgentRunner {
                     }
                 } else if (delivery!=null && !FileDelivery.scheduled(request) && !needsOnDeviceRead) {
                     deliverDocument(request,myGen,delivery,document);
-                } else if (delivery == null && document == null && FileDelivery.creationOnly(request)
-                        && FileDelivery.parse(goal)==null && !needsOnDeviceRead) {
-                    deliverDocument(request,myGen,FileDelivery.localFile(request),null);
                 } else if (FileDelivery.previous(request) && !FileDelivery.scheduled(request)) {
                     GeneratedDocument previous = previousFile(request);
                     if (previous == null || !FileDelivery.wantsOpen(request) || request.matches("(?s).*(发给|发送|转发|分享).*")) {
@@ -1385,6 +1391,9 @@ public class NativePhoneAgentRunner {
         long loopStartMs = android.os.SystemClock.elapsedRealtime();
         boolean launchedPreApp = false;
         trace("📋 任务类型：" + collector.kind.name() + (dataReadTask ? "（启用跨屏采集器+重叠锚点去重+finish完整性校验）" : ""));
+        if (dataReadTask) {
+            tryRestoreDataCheckpoint(request, goal, collector, history);
+        }
 
         // Resolve from the original request, before a planner can substitute a browser search.
         String preApp = lookup || scheduleOnly ? "" : extractCompoundPreLaunch(svc, clean);
@@ -3653,8 +3662,28 @@ public class NativePhoneAgentRunner {
                     .putInt("scrollCount", collector.getTotalScrolls())
                     .putString("lastAnchor", collector.getLastAnchor())
                     .putString("stopReason", collector.getLastStopReason())
+                    .putString("recordsJson", collector.exportRecordsJson())
                     .putLong("updatedAt", System.currentTimeMillis())
                     .apply();
+        } catch (Throwable ignored) {}
+    }
+
+    private void tryRestoreDataCheckpoint(String request, String goal, TaskDataCollector collector, List<String> history) {
+        String merged = ((request == null ? "" : request) + " " + (goal == null ? "" : goal)).trim();
+        if (!merged.matches("(?is).*(?:继续读取|继续采集|继续汇总|补全|接着读|接着滑|把剩下的|未读完|剩余记录|断点续传|补齐).*")) return;
+        try {
+            android.content.SharedPreferences sp = appCtx.getSharedPreferences("pocket_data_checkpoint", Context.MODE_PRIVATE);
+            long updatedAt = sp.getLong("updatedAt", 0L);
+            if (updatedAt <= 0L || System.currentTimeMillis() - updatedAt > 30L * 60_000L) return;
+            String recordsJson = sp.getString("recordsJson", "");
+            int expectedTotal = sp.getInt("expectedTotal", 0);
+            String lastAnchor = sp.getString("lastAnchor", "");
+            int restored = collector.importCheckpointRecords(recordsJson, expectedTotal);
+            if (restored > 0) {
+                trace("♻️ 已从上次断点恢复 " + restored + " 条已采集记录（上次锚点：" + lastAnchor + "）");
+                history.add("断点续传提示：程序已自动恢复上次未完成任务中已采集的 " + restored
+                        + " 条记录（上次停在「" + lastAnchor + "」）。请直接从当前位置单向向下滑动补全剩余记录，不要重头重复统计！");
+            }
         } catch (Throwable ignored) {}
     }
 

@@ -1,9 +1,21 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.21';
+export const APP_VERSION = '5.14.22';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.22',
+    date: '2026-12-30',
+    title: '系统级虚拟屏全面升级 + Shizuku 四大本机数据直读 + 复合定时与多屏读数断点续传 + 侧边栏精修',
+    items: [
+      'Shizuku 通用底层直读（read_device_data）：支持短信、通讯录、日历日程、通知栏 50ms 静默直读（零切屏、零黑屏、全机型通用）；',
+      '彻底重构后台虚拟屏执行链路：纯本机文档生成/定时管理不再误进虚拟屏；虚拟屏视觉大脑升级 Qwen3-VL-32B、新增列表滑动与跨应用切换、步数上限提至 25 步、支持 Shizuku 剪贴板中文粘贴与独立任务黑屏自恢复；',
+      '修复「生成文档发给我」被误判外发好友及复合指令创建定时发送任务被误拦的问题；',
+      '多屏数据采集强化：首屏零翻页提前结束自动驳回 + 中断记录持久化断点续传；',
+      '对话左侧边栏改为直角上下铺满并避让状态栏，同时收紧话题行高更协调。'
+    ]
+  },
   {
     version: '5.14.21',
     date: '2026-12-30',

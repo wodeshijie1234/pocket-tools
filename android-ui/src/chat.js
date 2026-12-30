@@ -66,8 +66,7 @@ function isDirectPhoneCommand(raw) {
   if (/^(?:帮我|请)?(?:打开|点开)\s*[^\s]{1,40}\.(?:xlsx|docx|md|csv|pdf)$/i.test(s)) return true;
   if (/^(?:帮我|请)?(?:去?微信|去?qq)?\s*给.{1,16}(?:发个?|发送)(?:一条|个)?(?:微信|qq)?消息/i.test(s)) return true;
   if (/^(?:帮我|请)?(?:打开|启动)\s*(?:微信|抖音|淘宝|美团|支付宝|小红书|哔哩哔哩|b站|高德地图|百度地图|网易云音乐|qq音乐|qq|京东|拼多多|微博|知乎|饿了么|滴滴|计算器|相机|相册|日历|闹钟|时钟|浏览器|短信|电话|快手|钉钉|飞书|wps|设置)/i.test(s)) return true;
-  if (/(?:excel|xlsx|表格|word|docx|文档|md|markdown|简报)\s*(?:交付|发我|给我|保存|打开)/i.test(s)) return true;
-  if (/(?:整理|汇总|导出|生成|输出|做成?|写一份?)\s*(?:成|为|一份)?\s*(?:excel|xlsx|表格|word|docx|文档|md|markdown|简报)/i.test(s)) return true;
+  // 纯文档生成/整理（如「生成文档给我」「整理成md发给我」）必须走对话大模型 + save_file（携带完整上下文且纯后台零虚拟屏），不再绕过模型直连手机助手！
   return false;
 }
 
@@ -1358,9 +1357,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const streamingPlaceholder = runningTool
       ? `正在调用「${(CHAT_TOOL_META[runningTool.name]?.label || runningTool.name)}」…`
       : (m.streamingToolHint || (m.reasoning ? '正在思考…' : '正在等待首字响应…'));
+    const allowRetry = canRetry && m.model !== '语音助手';
     const aiFootBtns = ai && !m.streaming ? [
       m.content ? `<button type="button" class="chat-msg-act" data-copy-msg="${esc(m.id)}" aria-label="复制回复">${icon(Copy)}复制</button>` : '',
-      canRetry ? `<button type="button" class="chat-msg-act" data-retry-msg="${esc(m.id)}" aria-label="重试">${icon(RotateCcw)}重试</button>` : ''
+      allowRetry ? `<button type="button" class="chat-msg-act" data-retry-msg="${esc(m.id)}" aria-label="重试">${icon(RotateCcw)}重试</button>` : ''
     ].filter(Boolean).join('') : '';
     const userFoot = !ai ? `<div class="chat-user-foot">${sentTime(m.ts)}${m.content ? `<button type="button" class="chat-msg-act" data-copy-msg="${esc(m.id)}" aria-label="复制消息">${icon(Copy)}复制</button>` : ''}</div>` : '';
     return `<article class="chat-bubble ${ai?'is-ai':'is-user'} ${m.error?'is-err':''}" data-msg-id="${esc(m.id)}">
@@ -1410,7 +1410,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       </div>
       <div class="chat-scroll-wrap">
       <div class="relay-chat-scroll" id="relay-chat-scroll">
-        ${t.messages.length ? t.messages.map((m,i)=>bubble(m,i>(t.contextStart||0) && t.messages[i-1].role==='user')).join('') : `
+        ${t.messages.length ? t.messages.map((m,i)=>bubble(m,t.source!=='voice' && i>(t.contextStart||0) && t.messages[i-1].role==='user')).join('') : `
           <div class="chat-empty chat-welcome">
             ${ready ? `<div class="chat-welcome-avatar" aria-hidden="true"><img src="/app-icon.svg" alt="" /></div>` : ''}
             <h3>${ready?'你好，我是口袋智能体':configured?'请选择对话模型':'先配置对话接口'}</h3>

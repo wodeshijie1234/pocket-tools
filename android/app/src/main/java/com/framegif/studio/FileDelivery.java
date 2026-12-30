@@ -17,8 +17,10 @@ final class FileDelivery {
             "^[\\s，,。]*(?:再|准时|请|记得|自动|帮忙|帮我|给我|到时候|去|就|开始|定时|的时候|时|钟|在|用微信|用QQ)*"
             + "(?:写|做|创|生成|制|拟|整|汇总|打|查|搜|看|发|给|转发|分享|传|把|向|为|用|叫|提醒|通知|播|启动|关|执|运行|设置|导出|保存|签到|截|登录|下单|订|买|抢|记录|读|获取|推送|汇报|报时|唤醒|去|切换|进入|拨|清理|备份)");
     private static final Pattern FORWARD = Pattern.compile(
-            "(?:转发|分享|发送|传送|发|传)(?:一下)?(?:到|给)\\s*(?:我在)?\\s*(?:(?:微信|QQ)(?:上的|上|里的|里|中的|的)?)?\\s*(?:(?:我的|我)?(?:好友|联系人|朋友))?\\s*[:：]?\\s*(.+?)\\s*$",
+            "(?:转发|分享|发送|传送|发|传)(?:一下)?(?:到|给)\\s*(?:我在)?\\s*(?:(?:微信|QQ)(?:上的|上|里的|里|中的|的)?)?\\s*(?:(?:我的|我)?(?:好友|联系人|朋友))?\\s*[:：]?\\s*(.+?)(?=$|[，,。；;！!？?\\n]|\\s*(?:并(?:附上|附带|发送|发|说|告知|留言|写|带)|然后|再(?:发|说)|顺便|同时|附带|附上|文件[:：]))",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern SELF_SEND = Pattern.compile(
+            "(?:转发|分享|发送|传送|发|传)(?:一下)?(?:到|给)\\s*(?:我|我自己)(?=$|[，,。；;！!？?\\s])");
     private static final Pattern REVERSE = Pattern.compile(
             "给\\s*(?:(?:微信|QQ)(?:上的|上|里的|里|中的|的)?)?\\s*(?:好友|联系人|朋友)?\\s*([^给，。！,!?？、]{1,32}?)\\s*(?:转发|发送|分享|发)(?:一份|一个|下|一下|这份|这个|该|个|份)?",
             Pattern.CASE_INSENSITIVE);
@@ -130,12 +132,47 @@ final class FileDelivery {
             if (request.toLowerCase(Locale.ROOT).contains("qq") && !goal.toLowerCase(Locale.ROOT).contains("qq")) return false;
         }
         if (request.matches("(?s).*(?:提醒我|通知我|叫我起床).*") && !hasRealPhoneAction(request)) return false;
-        String operation = WHEN.matcher(request).replaceAll("");
+        String scheduledClause = extractScheduledClause(request);
+        String operation = WHEN.matcher(scheduledClause).replaceAll("").trim();
         FileDelivery requested = parse(operation), proposed = parse(goal);
         if (requested == null) return proposed == null && (!AgentRules.messageRequested(goal) || AgentRules.messageRequested(request));
-        return proposed != null && requested.mode == Mode.DELIVER && proposed.mode == Mode.DELIVER
-                && requested.recipient.equals(proposed.recipient) && requested.pkg.equals(proposed.pkg)
-                && requested.type.equals(proposed.type);
+        if (requested.mode == Mode.SAVE_ONLY) {
+            return proposed == null || proposed.mode == Mode.SAVE_ONLY;
+        }
+        if (requested.mode != Mode.DELIVER) return false;
+        String reqFmt = format(request);
+        String goalFmt = format(goal);
+        boolean fmtCompatible = reqFmt.isEmpty() || goalFmt.isEmpty() || reqFmt.equals(goalFmt);
+        if (proposed != null && proposed.mode == Mode.DELIVER) {
+            return requested.recipient.equalsIgnoreCase(proposed.recipient)
+                    && requested.pkg.equals(proposed.pkg)
+                    && fmtCompatible;
+        }
+        // 允许模型把定时执行目标写成清晰的自然语言步骤（如「打开微信，找到并确认唯一匹配「cc」的微信好友…将xxx.md作为文件原件发给该好友…」），
+        // 只要目标 App、收件人与文件类型都与原指令严格一致，即可安全放行！
+        boolean appMatches = ("com.tencent.mm".equals(requested.pkg) && goal.contains("微信") && !goal.toLowerCase(Locale.ROOT).contains("qq"))
+                || ("com.tencent.mobileqq".equals(requested.pkg) && goal.toLowerCase(Locale.ROOT).contains("qq") && !goal.contains("微信"));
+        String goalPeer = AgentRules.messagePeer(goal);
+        boolean peerMatches = !requested.recipient.isEmpty()
+                && goal.toLowerCase(Locale.ROOT).contains(requested.recipient.toLowerCase(Locale.ROOT))
+                && (goalPeer.isEmpty() || goalPeer.equalsIgnoreCase(requested.recipient));
+        return appMatches && peerMatches && fmtCompatible;
+    }
+
+    /** Extract the future-scheduled clause from a multi-clause compound request (e.g. "做A发给我；2分钟后把文件发给微信的cc"). */
+    private static String extractScheduledClause(String request) {
+        if (request == null) return "";
+        Matcher w = WHEN.matcher(request);
+        if (w.find()) {
+            String before = request.substring(0, w.start());
+            int sep = Math.max(Math.max(before.lastIndexOf('；'), before.lastIndexOf(';')),
+                    Math.max(before.lastIndexOf('。'), before.lastIndexOf('\n')));
+            if (sep >= 0 && sep + 1 < request.length()) {
+                String tail = request.substring(sep + 1).trim();
+                if (!tail.isEmpty()) return tail;
+            }
+        }
+        return request;
     }
 
     static boolean needsPublicData(String raw) {
@@ -213,15 +250,21 @@ final class FileDelivery {
         if (chooser && !SEND.matcher(s).find() && !s.replaceFirst("^给我", "").matches("(?is).*(?:给|发到|传到|发送|定时|禁止分享|请勿分享|不要分享|别分享|取消分享).*"))
             return new FileDelivery(Mode.CHOOSER,"","",type,"");
         boolean wx=s.contains("微信"), qq=s.toLowerCase(Locale.ROOT).contains("qq");
+        String externalCheck = SELF_SEND.matcher(s).replaceAll("");
+        // 仅要求「发给我 / 传给我」（未指定微信/QQ/邮箱等外部应用，也没有其他收件人）→ 表示在当前对话/本机直接交付文件给用户本人，绝不索要好友名！
+        if (!wx && !qq && !s.matches(".*(?:企业微信|微信群|QQ群|群聊|钉钉|飞书|邮件|邮箱|短信|群发).*")
+                && !SEND.matcher(externalCheck).find()) {
+            return new FileDelivery(Mode.SAVE_ONLY,"","",type,"");
+        }
         if (wx==qq || s.matches(".*(?:企业微信|微信群|QQ群|群聊|钉钉|飞书|邮件|邮箱|短信|群发).*"))
             return new FileDelivery(Mode.CLARIFY,"","",type,"请指定一个应用和一位好友，例如「用微信发给好友张三」。");
-        Matcher forward=FORWARD.matcher(s), reverse=REVERSE.matcher(s);
+        Matcher forward=FORWARD.matcher(externalCheck), reverse=REVERSE.matcher(externalCheck);
         String name="";
         if (forward.find()) name=forward.group(1).trim().replaceFirst("^(?:叫做|叫|备注为|名为)\\s*","");
         else if (reverse.find()) name=reverse.group(1).trim();
         name = name.replaceFirst("\\s*(?:好友|联系人|朋友)$", "").trim();
         if (name.matches("「[^」]+」|“[^”]+”|\"[^\"]+\"")) name=name.substring(1,name.length()-1).trim();
-        Matcher sends=SEND.matcher(s);
+        Matcher sends=SEND.matcher(externalCheck);
         boolean multiple=sends.find() && sends.find();
         if (multiple || !name.matches("[\\p{L}\\p{N}_ .·-]{1,32}") ||
                 name.matches(".*(?:好友|朋友|联系人|以及|还有|和|或者|然后|再发|不要|微信群|群聊|发送|微信|给我|某个|某位|同时|并且|之后|全体|群组|刚才|文件夹).*|他|她|我|某|某某|对方|自己|大家|别人|[. ]+|.*群"))
