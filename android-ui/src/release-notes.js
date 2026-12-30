@@ -1,9 +1,18 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.16';
+export const APP_VERSION = '5.14.17';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.17',
+    date: '2026-12-30',
+    title: '紧急修复开启离线语音唤醒闪退问题并增加原生防死循环保护',
+    items: [
+      '修复 Sherpa-ONNX 离线唤醒词资源文件含 UTF-8 BOM 导致开启语音唤醒时原生解析退出闪退的问题；',
+      '新增 Sherpa-ONNX 离线引擎启动防死循环保险丝，异常机型自动降级回云端待命，确保应用绝不反复闪退。'
+    ]
+  },
   {
     version: '5.14.16',
     date: '2026-12-30',

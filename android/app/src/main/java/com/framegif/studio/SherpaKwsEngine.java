@@ -60,6 +60,16 @@ final class SherpaKwsEngine {
                 cur.releaseQuietly();
                 sInstance = null;
             }
+            // 原生崩溃防死循环保险丝：若上次在 native KeywordSpotter 初始化期间异常退出，本次直接跳过离线引擎回落云端，绝不导致 App 进不去
+            android.content.SharedPreferences guardPrefs = ctx.getApplicationContext()
+                    .getSharedPreferences("pocket_kws_guard", Context.MODE_PRIVATE);
+            int curVer = 0;
+            try { curVer = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionCode; } catch (Throwable ignored) {}
+            if (guardPrefs.getInt("failed_ver", -1) == curVer && guardPrefs.getBoolean("init_crash", false)) {
+                Log.w(TAG, "Skipping Sherpa-ONNX KWS due to previous native init crash on versionCode=" + curVer);
+                return null;
+            }
+            guardPrefs.edit().putInt("failed_ver", curVer).putBoolean("init_crash", true).commit();
             try {
                 long t0 = android.os.SystemClock.elapsedRealtime();
                 AssetManager am = ctx.getApplicationContext().getAssets();
@@ -99,12 +109,14 @@ final class SherpaKwsEngine {
                 }
 
                 KeywordSpotter ks = new KeywordSpotter(am, cfg);
+                guardPrefs.edit().putBoolean("init_crash", false).apply();
                 SherpaKwsEngine engine = new SherpaKwsEngine(ks, map, lvl);
                 sInstance = engine;
                 Log.i(TAG, "Sherpa-ONNX KWS initialized in " + (android.os.SystemClock.elapsedRealtime() - t0)
                         + "ms (lvl=" + lvl + ", dict=" + map.size() + ")");
                 return engine;
             } catch (Throwable t) {
+                guardPrefs.edit().putBoolean("init_crash", false).apply();
                 Log.w(TAG, "Sherpa-ONNX KWS unavailable, fallback to cloud standby: " + t.getMessage());
                 return null;
             }
