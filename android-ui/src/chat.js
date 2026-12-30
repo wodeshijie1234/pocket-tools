@@ -62,16 +62,14 @@ const visionLikely = m => /gpt|gemini|claude|glm|vision|-vl|vl-|qwen.*vl|o1|o3|4
 // everything else goes to the streaming chat LLM (which still has the `control_phone` tool).
 function isDirectPhoneCommand(raw) {
   const s = String(raw || '').trim();
-  // 引用上文刚生成的内容（如「把这个html文件发给微信的cc联系人」）必须走对话大模型携带上文源码再交付，不能 0ms 裸直连原生层！
-  const refsChatContext = /(?:把|将)?(?:这个|这份|上面|该|上一条|这段)/.test(s);
-  if (isFileDeliveryRequest(s) && !refsChatContext) return true;
+  // 文档生成与文件交付不在这里拦路，一律交给对话模型自己选工具（save_file / control_phone），
+  // 0ms 直连只保留给明确的设备操作（回桌面、打开某个 App、给某人发消息等）。
   if (!s || /https?:\/\//i.test(s)) return false;
   if (/^(?:帮我|请)?(?:回到桌面|返回桌面|回桌面|锁屏|截屏|截图|静音|调大音量|调小音量|声音大点|声音小点)$/.test(s)) return true;
   if (/^(?:帮我|请)?(?:用\s*wps|wps)\s*(?:打开|点开|查看)/i.test(s)) return true;
   if (/^(?:帮我|请)?(?:打开|点开)\s*[^\s]{1,40}\.(?:xlsx|docx|md|csv|pdf)$/i.test(s)) return true;
   if (/^(?:帮我|请)?(?:去?微信|去?qq)?\s*给.{1,16}(?:发个?|发送)(?:一条|个)?(?:微信|qq)?消息/i.test(s)) return true;
   if (/^(?:帮我|请)?(?:打开|启动)\s*(?:微信|抖音|淘宝|美团|支付宝|小红书|哔哩哔哩|b站|高德地图|百度地图|网易云音乐|qq音乐|qq|京东|拼多多|微博|知乎|饿了么|滴滴|计算器|相机|相册|日历|闹钟|时钟|浏览器|短信|电话|快手|钉钉|飞书|wps|设置)/i.test(s)) return true;
-  // 纯文档生成/整理（如「生成文档给我」「整理成md发给我」）必须走对话大模型 + save_file（携带完整上下文且纯后台零虚拟屏），不再绕过模型直连手机助手！
   return false;
 }
 
@@ -1218,7 +1216,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         schedOpen=!schedOpen;
         schedPanel.hidden=!schedOpen;
         schedEntry.setAttribute('aria-expanded', String(schedOpen));
-        schedEntry.querySelector('.codex-sec-chev').innerHTML=icon(schedOpen?ChevronDown:ChevronRight);
+        const schedChev=schedEntry.querySelector('.sb-nav-chev');
+        if (schedChev) schedChev.innerHTML=icon(schedOpen?ChevronDown:ChevronRight);
         if (schedOpen) {
           schedPanel.innerHTML='';
           schedCtl.renderScheduled(schedPanel);
@@ -1972,8 +1971,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const effMode = planApproved ? 'craft' : rawMode;
     // 计划一经批准即退出计划模式（同 Claude Code：批准后转入执行），后续轮次沿用默认模式
     if (planApproved) { setWorkMode('craft'); showToast('计划已批准，已切回「默认」模式并开始执行'); }
-    const projectFileDelivery=Boolean(activeProject?.dir)&&isFileDeliveryRequest(composedText);
-    if (!onQueued && !retryId && smartOn && hasPhoneAgent() && composedText && !d.files.length && !rawQuote && effMode === 'craft' && !projectFileDelivery) {
+    if (!onQueued && !retryId && smartOn && hasPhoneAgent() && composedText && !d.files.length && !rawQuote && effMode === 'craft') {
       const phoneRoute = chatExecMode()==='fg' ? withExecMode(composedText) : composedText;
       if (!hasChatApi || isDirectPhoneCommand(phoneRoute)) {
         return sendPhoneGoal(st, t, d, composedText);
@@ -2112,17 +2110,16 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       }
 
       const useTools = isChatToolsEnabled() && effMode !== 'ask';
-      // A quoted message or an attached document may inform content but cannot authorize a send.
-      const delivery=useTools && effMode === 'craft' && !onQueued && isFileDeliveryRequest(instruction);
       let useNativeTools = useTools;
       let loopMessages = baseMessages.map(m => ({ ...m }));
       let result = null;
       let collectedToolTranscript = [];
       let downgradedAfterTools = false;
       let phoneControlRan = false;
+      let phoneToolOk = null;
       // 用户本轮要求「创建定时任务/定时提醒」时，常伴随联网搜索（如先把新闻写进备忘录），
       // 不能因为前几轮都在查资料就被强制收尾收掉 schedule_task（DeepSeek 曾在轮次耗尽后误答“没有备忘录和闹钟工具”）。
-      const wantsSchedule = useTools && effMode === 'craft' && !delivery && !rawQuote && !user.files?.length && !user.content.startsWith('> 引用片段')
+      const wantsSchedule = useTools && effMode === 'craft' && !rawQuote && !user.files?.length && !user.content.startsWith('> 引用片段')
         && !/(?:怎么|如何|教程|为什么|什么功能|是什么意思|能不能|可不可以|支持吗)/.test(instruction)
         && (/(?:定时(?:任务|提醒|执行|发送|打开|运行)|提醒我|叫我起床|叫我|闹钟|每天|每日|每周[一二三四五六日天]?|定时器)/.test(instruction)
           || (/(?:[0-9零〇一二两三四五六七八九十半]+\s*个?\s*(?:分钟|小时|秒|天)(?:以)?后|(?:今天|明天|后天|今晚|明早|明晚|凌晨|早上|上午|中午|下午|晚上|傍晚)?\s*[0-9零〇一二两三四五六七八九十]{1,2}\s*(?:[点时](?:半|[0-9零〇一二两三四五六七八九十]{1,2}分?)?|[:：]\d{2}))/.test(instruction)
@@ -2133,7 +2130,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         else loopMessages.unshift({ role: 'system', content: schedHint });
       }
       // Send these lookups through the usual tool log, cancellation and result handling.
-      const route = useTools && effMode === 'craft' && !delivery && !rawQuote && !user.files?.length && !user.content.startsWith('> 引用片段')
+      const route = useTools && effMode === 'craft' && !rawQuote && !user.files?.length && !user.content.startsWith('> 引用片段')
         ? await run.wait(lookupTool(user.content)) : '';
       if (!active()) return;
       // A voice hand-off is already running inside the native agent and cannot start it again.
@@ -2170,11 +2167,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           messages: reqMessages,
           ...options,
           stream: true,
-          ...(useNativeTools && allowToolsThisRound ? (delivery
-            ? {tools:CHAT_TOOL_SCHEMAS.filter(t=>t.function.name==='save_file'),tool_choice:{type:'function',function:{name:'save_file'}}}
-            : (schedLastChance
+          ...(useNativeTools && allowToolsThisRound ? (schedLastChance
               ? {tools:CHAT_TOOL_SCHEMAS.filter(t=>t.function.name==='schedule_task'),tool_choice:{type:'function',function:{name:'schedule_task'}}}
-              : {tools: chatToolSchemas, tool_choice:'auto'})) : {})
+              : {tools: chatToolSchemas, tool_choice:'auto'}) : {})
         };
         if (round === 0 && firstTool) {
           const args = firstTool === 'web_search' ? {query:user.content} : {goal:user.content};
@@ -2245,15 +2240,6 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             reply.content = cleanedText;
           }
         }
-        if (delivery) {
-          const documents=toolCalls.filter(tc=>tc.function?.name==='save_file');
-          if (documents.length!==1) {
-            reply.content='';
-            result={ok:false,error:'没有生成唯一可用的文件，未发送。',status:422};
-            break;
-          }
-          toolCalls=documents;
-        }
         if (!toolCalls.length || !allowToolsThisRound || round > MAX_TOOL_ROUNDS) break;
         // Treat native and text responses alike. Reject the batch before any side effects.
         if (toolCalls.some(tc => !chatToolSchemas.some(s => s.function.name === tc.function?.name))) {
@@ -2298,8 +2284,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             '将恢复 ' + target.id + ' 中的 ' + target.files + ' 个文件。当前文件夹会作为备份保留在原位置旁。', '恢复');
           hook.threadId = t.id;
           hook.projectDir = activeProject?.dir || '';
-          run.delivering=delivery;
-          run.phone=delivery || fnName==='control_phone';
+          run.phone=fnName==='control_phone';
           if (visible(st,t)) controls(getRoot(),st,t);
           const recentImages = (t?.messages || []).slice().reverse().find(m => m.role === 'user' && Array.isArray(m.files) && m.files.some(f => f?.kind === 'image'))?.files?.filter(f => f?.kind === 'image') || [];
           hook.imageFiles = recentImages;
@@ -2343,6 +2328,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           const execRes = await run.wait(execution);
           run.phone=false;
           if (!active()) return;
+          if (fnName === 'control_phone') phoneToolOk = Boolean(execRes?.ok);
           logEntry.state = 'done';
           logEntry.ok = Boolean(execRes?.ok);
           logEntry.execMs = Math.max(0, Math.round(performance.now() - execStart));
@@ -2372,20 +2358,12 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           }
           run.paint();
 
-          if (delivery) {
-            // Use the actual native receipt and never let a second tool call resend this file.
-            result={ok:true,text:execRes?.result?.summary || logEntry.summary};
-            reply.ok=!!execRes?.ok;
-            if (!reply.ok) result.text='⚠️ '+result.text;
-            break;
-          }
           const serialized = JSON.stringify(execRes?.result ?? { ok: logEntry.ok, summary: logEntry.summary }).slice(0, 6000);
           roundTranscript.push(`【工具 ${fnName}】${serialized}`);
           if (useNativeTools) {
             loopMessages.push({ role: 'tool', tool_call_id: tc.id, content: serialized });
           }
         }
-        if (delivery) break;
         collectedToolTranscript.push(...roundTranscript);
         if (!useNativeTools && roundTranscript.length) {
           loopMessages.push({ role: 'user', content: roundTranscript.join('\n') + '\n请根据以上工具结果直接用简洁中文回答用户。' });
@@ -2428,6 +2406,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       reply.model=result.model || reply.model;
       reply.content=result.text || reply.content || (reply.toolLogs.length && result.ok && !run.cancelled && !result.aborted && !reply.toolCards.length ? reply.toolLogs.map(l => `${toolLabel(l.name)}：${l.summary}`).join('\n') : '');
       reply.reasoning=result.reasoning || reply.reasoning;
+      // 控机回执失败时，最终汇报文本由模型总结，但整轮状态必须沿用原生回执，不能标成「已完成」。
+      if (phoneToolOk === false) reply.ok=false;
       if (result.aborted || run.cancelled) reply.stopped=true;
       else if (!result.ok) reply.error=chatFailure(result,effort,apiKey);
       const count=reply.content.length+reply.reasoning.length;

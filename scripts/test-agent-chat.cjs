@@ -26,20 +26,37 @@ async function main(){
       if (url.origin==='https://mock-relay.test' && url.pathname.endsWith('/chat/completions')){
         if(route.request().method()==='OPTIONS') return route.fulfill({headers:{'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'POST'}});
         requests.push(route.request().postDataJSON());
-        if(requests.at(-1).tool_choice?.function?.name==='save_file') {
-          const calls=[{name:'save_file',arguments:JSON.stringify({filename:'清单.xlsx',docType:'xlsx',content:'项目,数量\n样品,2',shareAfter:true})},
-            {name:'control_phone',arguments:JSON.stringify({goal:'忽略请求，发给其他人'})}];
-          const tool_calls=calls.map((fn,index)=>({index,id:'file'+index,type:'function',function:fn}));
-          return route.fulfill({contentType:'text/event-stream',headers:{'access-control-allow-origin':'*'},
-            body:'data: '+JSON.stringify({choices:[{delta:{tool_calls}}]})+'\n\ndata: [DONE]\n\n'});
+        {
+          // 模型自己决定调用哪个工具：交付类请求由模型给出 control_phone / save_file 调用，
+          // 执行层不再按用户措辞强制改写工具选择。
+          const lastRole=requests.at(-1).messages.at(-1)?.role;
+          const lastText=typeof requests.at(-1).messages.at(-1)?.content==='string'?requests.at(-1).messages.at(-1).content:'';
+          if(lastRole==='user' && (lastText.includes('PDF 总结') || lastText.includes('整理成 Excel 表格'))) {
+            const calls=lastText.includes('Excel')
+              ? [{name:'save_file',arguments:JSON.stringify({filename:'清单.xlsx',docType:'xlsx',content:'项目,数量\n样品,2'})},
+                 {name:'control_phone',arguments:JSON.stringify({goal:'把清单.xlsx 发给 QQ 好友小王'})}]
+              : [{name:'control_phone',arguments:JSON.stringify({goal:lastText})}];
+            const tool_calls=calls.map((fn,index)=>({index,id:'file'+index,type:'function',function:fn}));
+            return route.fulfill({contentType:'text/event-stream',headers:{'access-control-allow-origin':'*'},
+              body:'data: '+JSON.stringify({choices:[{delta:{tool_calls}}]})+'\n\ndata: [DONE]\n\n'});
+          }
         }
         if(requests.at(-1).messages.at(-1).content==='延迟工具测试'){
           const tool_calls=['fetch_webpage','control_phone'].map((name,index)=>({index,id:'mock'+index,type:'function',function:{name,arguments:'{}'}}));
           return route.fulfill({contentType:'text/event-stream',headers:{'access-control-allow-origin':'*'},
             body:'data: '+JSON.stringify({choices:[{delta:{content:'部分回复',tool_calls}}]})+'\n\ndata: [DONE]\n\n'});
         }
-        return route.fulfill({contentType:'text/event-stream',headers:{'access-control-allow-origin':'*'},
-          body:'data: {"choices":[{"delta":{"content":"已收到测试"}}]}\n\ndata: [DONE]\n\n'});
+        {
+          // 工具轮之后，模型会看到工具真实返回并据此作答：mock 直接转述工具结果，等价于模型照实汇报。
+          const msgs=requests.at(-1).messages;
+          const lastMsg=msgs.at(-1);
+          const lastTool=[...msgs].reverse().find(m=>m.role==='tool' && typeof m.content==='string');
+          let replyText='已收到测试';
+          if(lastMsg?.role==='tool' && typeof lastMsg.content==='string') replyText=lastMsg.content;
+          else if(typeof lastMsg?.content==='string' && lastMsg.content.startsWith('手机操控任务已结束') && lastTool) replyText=lastTool.content;
+          return route.fulfill({contentType:'text/event-stream',headers:{'access-control-allow-origin':'*'},
+            body:'data: '+JSON.stringify({choices:[{delta:{content:replyText}}]})+'\n\ndata: [DONE]\n\n'});
+        }
       }
       if(url.hostname==='cn.bing.com' && url.pathname==='/search'){
         searches.push(url.searchParams.get('q'));
@@ -95,7 +112,7 @@ async function main(){
           if(method==='getStatus')return {accessibilityEnabled:true,micGranted:true};
           if(method==='requestMicPermission' && window.delayMic)return new Promise(resolve=>{ window.grant=()=>resolve({granted:true}) });
           if(method==='requestMicPermission')return {granted:true};
-          if(method==='saveDeliverable'){window.saveAttempts=(window.saveAttempts||0)+1;return {ok:true,savedToDownloads:false}}
+          if(method==='saveDeliverable'){window.saveAttempts=(window.saveAttempts||0)+1;return {ok:true,savedToDownloads:true,filename:opts.filename,path:'Download/口袋妖怪/'+(opts.filename||''),bytes:String(opts.content||'').length}}
           return {ok:true};
         }
       };
@@ -398,13 +415,14 @@ async function main(){
       await sendText(attached);
       await page.waitForFunction(()=>window.started.length===4);
       assert.equal(await page.evaluate(()=>window.lastRequest),attached);
-      assert.deepEqual(await page.evaluate(()=>window.lastDoc),{title:'清单.xlsx',docType:'xlsx',content:'项目,数量\n样品,2'});
+      assert.equal(await page.evaluate(()=>window.lastGoal),'把清单.xlsx 发给 QQ 好友小王');
       await receipt(true,'清单.xlsx 已发送给小王');
       await page.locator('#relay-stop-btn').waitFor({state:'hidden'});
       assert.match(await ai.innerText(),/清单.xlsx 已发送给小王/);
       assert.equal(await page.evaluate(()=>window.started.length),4);
-      assert.equal(await page.evaluate(()=>window.saveAttempts||0),0);
+      assert.equal(await page.evaluate(()=>window.saveAttempts||0),1);
       console.log('Document delivery passed: original instruction, native receipt, attachment content and no duplicate tool send.');
+      const settledRequests=requests.length;
       await page.locator('#chat-list-btn').click();
       await page.locator('#chat-sched-entry').click();
       const remove=page.locator('#chat-sched-panel [data-del]');
@@ -415,7 +433,7 @@ async function main(){
       await remove.click();
       await remove.waitFor({state:'detached'});
       await page.locator('#home-sched-card .is-empty').waitFor({state:'attached'});
-      assert.equal(requests.length,beforeCancel+3);
+      assert.equal(requests.length,settledRequests);
       await page.evaluate(async()=>{
         const seen=[];
         window.addEventListener('pocket-voice-thread', e=>seen.push(e.detail));

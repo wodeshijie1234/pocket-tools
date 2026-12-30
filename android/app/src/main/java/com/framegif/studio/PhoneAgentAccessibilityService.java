@@ -115,6 +115,10 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
     private volatile long lastDotPulseMs = 0L;
     private volatile long lastUiEventMs = 0L;
     private volatile long lastWindowStateMs = 0L;
+    // 最近一次由本服务经 IME 成功落入输入框的草稿（含包名）：用于把「自己写的残留草稿」与用户手打的
+    // 无关草稿区分开——前者应被新指令自动替换，后者才触发 draftConflict 保护性中止。
+    private volatile String lastOwnImeDraft = "";
+    private volatile String lastOwnImeDraftPkg = "";
     // 语音会话刚被用户点「停止」后的短暂窗口：这期间用户按系统返回 = 「回到语音对话页待命」。
     // 两条路兜底：① 系统把返回键派给 onKeyEvent（能拦到的机型）直接拉起本 App 的对话页；
     // ② 拦不到返回键的机型（部分厂商屏蔽无障碍按键过滤）——返回键退出前台 App 后，本 App 自然回到前台，
@@ -3113,11 +3117,21 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 if (submit && tapX > 0 && tapY > 0 && !needTap &&
                         !bounds.contains(Math.round(tapX), Math.round(tapY))) return false;
                 if (!searching && !fieldValue(target).isEmpty()) {
-                    if (!matchesLandedText(text, fieldValue(target))) {
+                    if (matchesLandedText(text, fieldValue(target))) {
+                        return !submit || submitAndVerify(text, pkg, target, 0, false, active, peer, initialNodes);
+                    }
+                    boolean ownLeftover = pkg.equals(lastOwnImeDraftPkg)
+                            && matchesLandedText(lastOwnImeDraft, fieldValue(target));
+                    if (!ownLeftover) {
                         lastTypeDebug = "draftConflict";
                         return false;
                     }
-                    return !submit || submitAndVerify(text, pkg, target, 0, false, active, peer, initialNodes);
+                    // 上一轮由本服务写入且未发出的残留草稿：清空后按新指令重填，而不是中止
+                    Bundle clearArgs = new Bundle();
+                    clearArgs.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "");
+                    target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, clearArgs);
+                    try { Thread.sleep(90); } catch (InterruptedException ignored) {}
+                    lastOwnImeDraft = "";
                 }
             }
             if (target == null && (submit || searching)) {
@@ -3156,6 +3170,8 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 }
                 if (landed) {
                     lastTypeDebug = "inputVerified";
+                    lastOwnImeDraft = text;
+                    lastOwnImeDraftPkg = pkg;
                     return true;
                 }
                 String observed = target != null ? fieldValue(target) : "";
@@ -3397,6 +3413,139 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         return best;
     }
 
+    /**
+     * 无标签兜底：草稿已落字但所有窗口里都没有带「发送」文案的按钮（图标化发送键 / 折叠屏节点截断）时，
+     * 按几何位置定位发送键——键盘窗口顶缘上方一行内、屏幕右侧、越靠右越可能是发送键。
+     * 不依赖任何文案标签，纯结构 + 几何约束；误触由调用方的「消息已发出」校验兜底。
+     */
+    private int[] findSendButtonGeometrically(String pkg, int sh) {
+        if (pkg == null || pkg.isEmpty() || sh <= 0) return null;
+        if (Build.VERSION.SDK_INT < 34) return null;
+        Rect imeBounds = null;
+        try {
+            List<AccessibilityWindowInfo> wins = getWindows();
+            if (wins != null) {
+                for (AccessibilityWindowInfo w : wins) {
+                    if (w == null || w.getType() != AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
+                    android.graphics.Region rg = new android.graphics.Region();
+                    w.getRegionInScreen(rg);
+                    Rect b = rg.getBounds();
+                    if (b.top > 0 && b.top < sh && (imeBounds == null || b.top < imeBounds.top)) imeBounds = b;
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (imeBounds == null) return null;
+        int[] sz = getRealScreenSize();
+        int sw = sz[0];
+        List<AccessibilityNodeInfo> roots = new ArrayList<>();
+        try {
+            AccessibilityNodeInfo act = getRootInActiveWindow();
+            if (act != null && pkg.equals(String.valueOf(act.getPackageName()))) roots.add(act);
+            else if (act != null) try { act.recycle(); } catch (Throwable ignored) {}
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                List<AccessibilityWindowInfo> wins2 = getWindows();
+                if (wins2 != null) {
+                    for (AccessibilityWindowInfo w : wins2) {
+                        if (w == null || w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                        AccessibilityNodeInfo r = w.getRoot();
+                        if (r == null) continue;
+                        if (pkg.equals(String.valueOf(r.getPackageName()))) roots.add(r);
+                        else try { r.recycle(); } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        int[] best = null;
+        try {
+            for (AccessibilityNodeInfo r : roots) {
+                int[] cand = scanGeometricSubmit(r, imeBounds.top, sw, 0);
+                if (cand != null && (best == null || cand[2] > best[2])) best = cand;
+            }
+        } finally {
+            for (AccessibilityNodeInfo r : roots) try { r.recycle(); } catch (Throwable ignored) {}
+        }
+        return best == null ? null : new int[]{best[0], best[1]};
+    }
+
+    /** 键盘顶缘上方一行内（允许输入法联想条把输入栏再抬高一些）的最右可点击节点，优先贴近键盘顶缘。 */
+    private int[] scanGeometricSubmit(AccessibilityNodeInfo node, int baseY, int sw, int depth) {
+        if (node == null || depth > 48) return null;
+        int[] best = null;
+        if (node.isEnabled() && node.isClickable()) {
+            Rect r = new Rect();
+            node.getBoundsInScreen(r);
+            int cx = (r.left + r.right) / 2;
+            int cy = (r.top + r.bottom) / 2;
+            // 不要求 isVisibleToUser：折叠屏/键盘遮挡时发送键边界可能延伸出屏幕被硬过滤掉
+            if (cx > 0 && cy > 0 && cx >= Math.round(sw * 0.55f)
+                    && cy >= baseY - dp(110) && cy <= baseY + dp(8)
+                    && r.width() > dp(24) && r.height() > dp(16)) {
+                int score = -Math.abs(cy - (baseY - dp(36))) * 100 + cx;
+                best = new int[]{cx, cy, score};
+            }
+        }
+        int n = node.getChildCount();
+        for (int i = 0; i < n; i++) {
+            AccessibilityNodeInfo c = node.getChild(i);
+            if (c == null) continue;
+            try {
+                int[] sub = scanGeometricSubmit(c, baseY, sw, depth + 1);
+                if (sub != null && (best == null || sub[2] > best[2])) best = sub;
+            } finally {
+                try { c.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+        return best;
+    }
+
+    /**
+     * 在主线程请求 IME 编辑器动作（发送/搜索）。带包名、窗口稳定与落字复核守卫；
+     * 返回 false 表示请求未发出（调用方回退到几何兜底或如实报告失败）。
+     */
+    private boolean requestImeEditorAction(String text, String pkg, int action, boolean searchMode,
+                                           long windowMark, BooleanSupplier active) {
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicBoolean requested = new AtomicBoolean();
+        Runnable submitKey = () -> {
+            try {
+                InputMethod ime = getInputMethod();
+                if (ime == null || !active.getAsBoolean()) return;
+                android.view.inputmethod.EditorInfo info = ime.getCurrentInputEditorInfo();
+                InputMethod.AccessibilityInputConnection ic = ime.getCurrentInputConnection();
+                if (ic == null || info == null || !pkg.equals(info.packageName)
+                        || windowMark != lastWindowStateMs) {
+                    lastTypeDebug = "imeActionRejected(pkg/window)";
+                    return;
+                }
+                if (!searchMode) {
+                    android.view.inputmethod.SurroundingText st = ic.getSurroundingText(64, 64, 0);
+                    String cur = (st != null && st.getText() != null) ? st.getText().toString().trim() : "";
+                    if (!matchesLandedText(text, cur)) {
+                        lastTypeDebug = "imeActionDraftGone";
+                        return;
+                    }
+                }
+                ic.performEditorAction(action);
+                requested.set(true);
+            } catch (Throwable ignored) {
+            } finally {
+                done.countDown();
+            }
+        };
+        mainHandler.post(submitKey);
+        try {
+            if (!done.await(750, TimeUnit.MILLISECONDS) || !requested.get()) {
+                return false;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            mainHandler.removeCallbacks(submitKey);
+        }
+        return true;
+    }
+
     static boolean hasLiveSearchResults(JSONArray beforeNodes, JSONArray afterNodes, String query) {
         if (afterNodes == null || afterNodes.length() == 0) return false;
         java.util.HashSet<String> prev = new java.util.HashSet<>();
@@ -3440,11 +3589,15 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         }
         searching |= snap.isSearch;
         boolean alreadyMatches = !snap.draft.isEmpty() && matchesLandedText(text, snap.draft);
-        if (!searching && !snap.draft.isEmpty() && !alreadyMatches) {
+        // 残留草稿若是上一轮本服务自己写入且未发出的（发送失败重试的典型场景），应自动替换而非中止
+        boolean ownLeftover = !snap.draft.isEmpty() && !alreadyMatches
+                && pkg.equals(lastOwnImeDraftPkg) && matchesLandedText(lastOwnImeDraft, snap.draft);
+        if (!searching && !snap.draft.isEmpty() && !alreadyMatches && !ownLeftover) {
             lastTypeDebug = "draftConflict";
             return false;
         }
-        final boolean replaceExisting = searching && !snap.draft.isEmpty() && !alreadyMatches;
+        final boolean replaceExisting = !snap.draft.isEmpty() && !alreadyMatches
+                && (searching || ownLeftover);
         int imeAction = snap.imeAction;
         if (!alreadyMatches) {
             final int[] actBox = { -1 };
@@ -3491,6 +3644,10 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
         if (!active.getAsBoolean()) return false;
         ImeSnapshot afterCommit = inspectLiveIme(pkg);
         boolean landed = afterCommit != null && matchesLandedText(text, afterCommit.draft);
+        if (landed) {
+            lastOwnImeDraft = text;
+            lastOwnImeDraftPkg = pkg;
+        }
         JSONObject before = captureScreenState(false);
         if (!pkg.equals(before.optString("packageName"))) {
             lastTypeDebug = "packageChanged";
@@ -3560,6 +3717,17 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 || imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
                 || imeAction == android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
 
+        if (submitX <= 0 && !searching && active.getAsBoolean()) {
+            // 文案两路（节点 JSON + 原始树）都找不到带「发送」文案的按钮（图标化发送键 / 折叠屏节点截断）时，
+            // 按几何位置兜底：键盘窗口顶缘上方一行内、屏幕右侧的最右可点击节点即发送键，
+            // 是否真的发出由下方「消息已发出」校验把关，不会误报成功
+            int[] geo = findSendButtonGeometrically(pkg, sh);
+            if (geo != null) {
+                submitX = geo[0];
+                submitY = geo[1];
+            }
+        }
+
         if (submitX > 0 && submitY > 0) {
             if (!active.getAsBoolean()) return false;
             final long tapWindowMark = windowMark;
@@ -3568,55 +3736,33 @@ public class PhoneAgentAccessibilityService extends AccessibilityService {
                 lastTypeDebug = "submitUnconfirmed(ime)";
                 return false;
             }
-        } else if (sendKey || searchKey) {
-            final int finalImeAction = imeAction;
-            final boolean isSearchMode = searching;
-            final long submitWindowMark = windowMark;
-            CountDownLatch done = new CountDownLatch(1);
-            AtomicBoolean requested = new AtomicBoolean();
-            Runnable submitKey = () -> {
-                try {
-                    InputMethod ime = getInputMethod();
-                    if (ime == null || !active.getAsBoolean()) return;
-                    android.view.inputmethod.EditorInfo info = ime.getCurrentInputEditorInfo();
-                    InputMethod.AccessibilityInputConnection ic = ime.getCurrentInputConnection();
-                    if (ic == null || info == null || !pkg.equals(info.packageName)
-                            || submitWindowMark != lastWindowStateMs) return;
-                    if (!isSearchMode) {
-                        android.view.inputmethod.SurroundingText st = ic.getSurroundingText(64, 64, 0);
-                        String cur = (st != null && st.getText() != null) ? st.getText().toString().trim() : "";
-                        if (!matchesLandedText(text, cur)) return;
-                    }
-                    ic.performEditorAction(finalImeAction);
-                    requested.set(true);
-                } catch (Throwable ignored) {
-                } finally {
-                    done.countDown();
-                }
-            };
-            mainHandler.post(submitKey);
-            try {
-                if (!done.await(750, TimeUnit.MILLISECONDS) || !requested.get()) {
-                    lastTypeDebug = "noSubmitControl(ime)";
-                    return false;
-                }
-            } finally {
-                mainHandler.removeCallbacks(submitKey);
-            }
-        } else if (searching && landed) {
-            // 搜索词已落入搜索框且无独立搜索键（如即时联想搜索），稍等片刻让候选刷新
-            Thread.sleep(350);
-            JSONObject after = captureScreenState(false);
-            if (pkg.equals(after.optString("packageName"))
-                    && !initialLabels.equals(screenLabels(after.optJSONArray("nodes")))) {
-                lastTypeDebug = "searchLiveResults(ime)";
-                return true;
-            }
-            lastTypeDebug = "searchTextLanded(ime)";
-            return true;
         } else {
-            lastTypeDebug = "noSubmitControl(ime)";
-            return false;
+            boolean actionRequested = false;
+            if (sendKey || searchKey) {
+                actionRequested = requestImeEditorAction(text, pkg, imeAction, searching, windowMark, active);
+            } else if (!searching && landed) {
+                // 无可见「发送」按钮且 EditorInfo 未声明 SEND 动作（部分微信构建如此）：直接请求
+                // IME_ACTION_SEND——聊天输入框会按发送处理；即使无效果，也由下方「消息已发出」校验兜底，
+                // 不再直接判死 noSubmitControl(ime)
+                actionRequested = requestImeEditorAction(text, pkg,
+                        android.view.inputmethod.EditorInfo.IME_ACTION_SEND, searching, windowMark, active);
+            }
+            if (!actionRequested) {
+                if (searching && landed) {
+                    // 搜索词已落入搜索框且无独立搜索键（如即时联想搜索），稍等片刻让候选刷新
+                    Thread.sleep(350);
+                    JSONObject after = captureScreenState(false);
+                    if (pkg.equals(after.optString("packageName"))
+                            && !initialLabels.equals(screenLabels(after.optJSONArray("nodes")))) {
+                        lastTypeDebug = "searchLiveResults(ime)";
+                        return true;
+                    }
+                    lastTypeDebug = "searchTextLanded(ime)";
+                    return true;
+                }
+                lastTypeDebug = "noSubmitControl(ime)";
+                return false;
+            }
         }
 
         lastTypeDebug = "submitUnconfirmed(ime)";

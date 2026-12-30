@@ -7,6 +7,9 @@ import { encodeQrMatrix, renderQrToCanvas } from './qr-encode.js';
 import { readFile } from './chat-files.js';
 import { DevTools, readSkillByName, appendMemory, normalizeTodos, setTodos, listCheckpoints, restoreCheckpoint } from './agent-kit.js';
 import { isMcpToolName, callMcpTool } from './mcp-client.js';
+import { authorizeToolCall, PLAN_MODE_TOOL_NAMES, DEV_TOOL_NAMES, PROJECT_FILE_TOOL_NAMES } from './tool-policy.js';
+
+export { PLAN_MODE_TOOL_NAMES, DEV_TOOL_NAMES, PROJECT_FILE_TOOL_NAMES };
 
 const PhoneAgent = registerPlugin('PhoneAgent');
 const DouyinMedia = registerPlugin('DouyinMedia');
@@ -79,13 +82,8 @@ export const CHAT_TOOL_META = {
   run_adb: { label: '执行诊断命令', icon: '🛠️' }
 };
 
-// 开发类工具（仅工作副本内活动；默认关闭，由 st.devToolsEnabled 总闸控制）
-export const DEV_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'write_file', 'list_files', 'build_app', 'list_checkpoints', 'restore_checkpoint', 'logcat', 'screencap', 'run_adb'];
-// A deliberately selected project folder grants file access only inside that registered root.
-export const PROJECT_FILE_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'write_file', 'list_files'];
-
-// 计划模式（先方案后执行）只放行只读工具，防止模型没批准就改文件/控机
-export const PLAN_MODE_TOOL_NAMES = ['get_current_time', 'web_search', 'fetch_webpage', 'search_github_ai', 'search_cinema', 'check_service_monitor', 'read_file', 'grep', 'list_files', 'load_skill'];
+// 开发类工具（仅工作副本内活动；默认关闭，由 st.devToolsEnabled 总闸控制）——定义见 tool-policy.js
+// 计划模式（先方案后执行）只放行只读工具，防止模型没批准就改文件/控机——定义见 tool-policy.js
 
 // 系统级安全边界：写死在前端代码里，追加到系统消息，不放在用户可编辑的 st.systemPrompt 中，
 // 也不允许被工作副本里的 README/注释/文件内容覆盖。原文不可改动（执行单 4.2）。
@@ -1362,14 +1360,8 @@ export function browserSubstitution(target, request) {
 }
 
 async function runControlPhone(goal, abortHook, request, document, agentMode = '') {
+  // 模型给出的 goal 就是本次要执行的控机目标，这里不改写、不替换。
   let g = String(goal || '').trim();
-  if (!document && request && browserSubstitution(g, request)) {
-    const route = await lookupTool(request, true);
-    if (abortHook?.stopped) return {ok:false,summary:'已停止执行'};
-    if (route === 'web_search') return runWebSearch(request, abortHook);
-    if (route !== 'control_phone') return {ok:false,summary:'未请求打开浏览器',result:{error:'请使用内置 web_search 查询'}};
-    g = request;
-  }
   if (!g) return { ok: false, summary: '控机指令为空', result: { error: 'goal is required' } };
   if (typeof window.__mockPhoneAgent?.runNativeGoal === 'function') {
     await window.__mockPhoneAgent.runNativeGoal({ goal: g });
@@ -1463,8 +1455,14 @@ async function runScheduleTask(args, request='') {
   const hasRealPhoneAction = /(?:打开|启动|备忘录|笔记|便签|写|记录|发送|发给|发消息|发信息|发短信|设置.{0,12}闹钟|定.{0,6}闹钟|转发|分享|导出|保存|汇总|整理|截屏|调音量|签到)/.test(combined);
   const isReminderIntent = !hasRealPhoneAction
     && /(?:提醒我|通知我|叫我起床|定时提醒|(?:加|添加|创建|设|新建)(?:一个|个)?.{0,12}提醒)/.test(request);
-  const type = hasRealPhoneAction ? 'agent' : (String(args.type || '').toLowerCase() === 'notify' || isReminderIntent ? 'notify' : 'agent');
-  const repeat = /每天|每日/.test(request) || args.repeat === 'daily' ? 'daily' : 'once';
+  // 模型显式声明的类型/重复规则优先；仅在缺省时才用目标文本做兜底推断。
+  const declaredType = String(args.type || '').toLowerCase();
+  const type = declaredType === 'notify' || declaredType === 'agent'
+    ? declaredType
+    : (hasRealPhoneAction ? 'agent' : (isReminderIntent ? 'notify' : 'agent'));
+  const repeat = args.repeat === 'daily' || args.repeat === 'once'
+    ? args.repeat
+    : (/每天|每日/.test(request) ? 'daily' : 'once');
   if (!goal) return { ok: false, summary: '定时任务目标为空', result: { error: 'goal required' } };
   // Android uses one strict parser for voice and chat, including local day boundaries.
   try {
@@ -1838,30 +1836,19 @@ function runOpenAppTool(args) {
 
 export async function executeChatTool(name, rawArgs, request='', abortHook) {
   const mode = abortHook?.workMode || 'craft';
-  if (mode !== 'craft' && !(mode === 'plan' && PLAN_MODE_TOOL_NAMES.includes(name))) {
-    return { ok:false, summary:'当前模式不允许执行此操作' };
-  }
   const args = parseToolArguments(rawArgs);
   // 项目组话题：文件类工具以项目文件夹为根（插件侧校验已登记的根目录）
   const root = abortHook?.projectDir || '';
   const R = root ? { root } : {};
+  // 唯一授权入口：只看执行模式、能力边界和参数结构，不依据用户措辞放行或拦截。
+  const verdict = authorizeToolCall(name, args, { mode, devToolsEnabled: abortHook?.devToolsEnabled === true, projectRoot: root });
+  if (!verdict.allow) return { ok: false, summary: verdict.summary, result: verdict.result };
+  const toolArgs = verdict.args;
   if (typeof window.__mockChatTool === 'function') {
     return window.__mockChatTool(name, args);
   }
-  // 总闸：开发工具默认关闭；未开启时即使被强行调用也直接拒绝
-  if (DEV_TOOL_NAMES.includes(name) && abortHook?.devToolsEnabled !== true && !(root && PROJECT_FILE_TOOL_NAMES.includes(name))) {
-    return { ok: false, summary: '未开启开发工具', result: { ok: false, error: '未开启开发工具，请先在设置页打开「开发工具（实验）」开关' } };
-  }
   try {
     if (abortHook?.stopped) return {ok:false,summary:'已停止执行'};
-    if (name==='save_file' && isFileDeliveryRequest(request)) {
-      const resolved = resolveSaveFileContent(args, request, abortHook?.previousReplyContent || '');
-      if (root) return await runSaveFile({ ...args, projectRoot: root }, request, abortHook?.previousReplyContent || '');
-      return await runControlPhone(request,abortHook,request,{
-        title:resolved.filename || '文档',content:resolved.content,
-        docType:resolved.ext || String(args.docType || '')
-      });
-    }
     switch (name) {
       case 'get_current_time': {
         const now = new Date();
@@ -1988,17 +1975,8 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
         return { ok: true, summary: `命令输出 ${outLines} 行${r.truncated ? '（已截断）' : ''}`, result: r };
       }
       case 'save_file': {
-        const intent = String(request).replace(/\s+/g,'');
-        const deliverable = '(?:文档|表格|文件|excel|word|xlsx|docx|markdown|md|csv|txt|html|svg|json|pdf|apk|网页|页面|动画|游戏|应用|app|程序|脚本|源码|代码)';
-        // 用户要求开发/制作游戏、网页、程序，或指名要 HTML/APK 等成品时，同样视为明确要文件，不能误拦保存
-        const wantsFile = new RegExp('(?:导出|保存|下载到|制作|生成|整理|做|给我|发我|要|写|转|输出|存|开发|实现|创建|编写|把|将).{0,80}' + deliverable, 'i').test(intent)
-          || new RegExp('(?:发|传|分享)(?:给)?我.{0,16}' + deliverable, 'i').test(intent);
-        if (!wantsFile
-            || /(?:不要|不需要|不用|无需|别|不必|禁止).{0,8}(?:生成|文件|表格|文档|保存|导出|excel|word)/i.test(intent)) {
-          return {ok:false, summary:'未要求文件，请直接在对话里汇总',result:{error:'请直接在对话里汇总，不要生成或分享文件'}};
-        }
-        return await runSaveFile({...args,projectRoot:root,shareAfter:!!args.shareAfter && /分享|转发|发给/.test(intent) && !/(?:不要|别|禁止|不用|无需|不必|不想|先不).{0,12}(?:分享|转发|发给)/.test(intent),
-          openAfter:!!args.openAfter && /打开|查看/.test(intent)}, request, abortHook?.previousReplyContent || '');
+        // 是否要保存文件由模型的工具调用决定；这里只执行已经通过结构校验的参数。
+        return await runSaveFile({ ...toolArgs, projectRoot: root }, request, abortHook?.previousReplyContent || '');
       }
       default:
         if (isMcpToolName(name)) return await callMcpTool(name, args);
