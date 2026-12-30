@@ -37,6 +37,13 @@ export function initWorkshop(showToast) {
   let root = $('#tool-content');
   let suspended;
   const routeHistory=[];
+  const savedRouteScroll = new Map();
+  const routeScrollKey = (name, sub = '') => `${name || ''}::${sub || ''}`;
+  const rememberCurrentScroll = () => {
+    if (stage.hidden || !stage.dataset.name) return;
+    const sub = stage.dataset.name === 'monitor' ? stage.dataset.monitor : (stage.dataset.view || '');
+    savedRouteScroll.set(routeScrollKey(stage.dataset.name, sub), root.scrollTop);
+  };
   const hooks = {showToast, onBentoUpdate: refresh};
   const net = createRelayAndMonitorController(hooks);
   const schedTool = createScheduledTaskController({ showToast });
@@ -138,6 +145,7 @@ export function initWorkshop(showToast) {
     }
   }
   function closeStage() {
+    rememberCurrentScroll();
     for(const dialog of stage.querySelectorAll('dialog[open]')) dialog.close();
     net.unmountRelay();net.unmountMonitor();cinema.unmountCinema();douyin.unmountDouyin();docstudio.unmountDocStudio();stickerai.unmountStickerStudio();aihot.unmountAiHot();life.cleanupActiveTimers();
     if(suspended){suspended=null;}
@@ -152,12 +160,14 @@ export function initWorkshop(showToast) {
     target?.focus({preventScroll:true});
   }
   function openRoute(name,trigger,sub='') {
-    if(!stage.hidden && trigger?.closest?.('#tool-content')) routeHistory.push({name:stage.dataset.name,sub:stage.dataset.name==='monitor'?stage.dataset.monitor:stage.dataset.view});
+    rememberCurrentScroll();
+    if(!stage.hidden && trigger?.closest?.('#tool-content')) routeHistory.push({name:stage.dataset.name,sub:stage.dataset.name==='monitor'?stage.dataset.monitor:stage.dataset.view,scroll:root.scrollTop});
     else routeHistory.length=0;
     if(!stage.hidden) {net.unmountRelay();net.unmountMonitor();cinema.unmountCinema();douyin.unmountDouyin();docstudio.unmountDocStudio();stickerai.unmountStickerStudio();aihot.unmountAiHot();life.cleanupActiveTimers();}
     suspended=null;
     const tile={dataset:{tool:name,monitor:name==='monitor'?(sub || 'all'):''},querySelector:()=>({textContent:pageTitles[name]})};
-    open(tile,trigger || document.querySelector('[data-pocket=home]'),sub);
+    const restoreScroll = Object.hasOwn(settingsTitles, name) ? (savedRouteScroll.get(routeScrollKey(name, sub)) || 0) : 0;
+    open(tile,trigger || document.querySelector('[data-pocket=home]'),sub, restoreScroll);
   }
   // 通知栏小条点击 → 深链到手机助手的操作界面（聊天页）。MainActivity 原生层调用。
   window.__pocketNavigate = page => {
@@ -201,7 +211,7 @@ export function initWorkshop(showToast) {
     } catch { /* ignore */ }
   }, 450);
 
-  function open(tile, trigger = tile, routeSub = '') {
+  function open(tile, trigger = tile, routeSub = '', restoreScrollTop = 0) {
     opener = trigger;
     $('#maker').inert = true;
     document.body.classList.add('in-tool');
@@ -217,7 +227,12 @@ export function initWorkshop(showToast) {
     if (name==='relay' && (routeSub || trigger.dataset.homeRelay)==='chat') $('#tool-title').textContent='流式对话';
     if (name==='monitor') net.renderMonitor(root,scope);
     else renderers[name](root);
-    root.scrollTop = 0;
+    const targetScroll = Number(restoreScrollTop) || 0;
+    root.scrollTop = targetScroll;
+    if (targetScroll > 0) {
+      requestAnimationFrame(() => { root.scrollTop = targetScroll; });
+      setTimeout(() => { if (stage.dataset.name === name) root.scrollTop = targetScroll; }, 60);
+    }
     updateNavigation(name,routeSub || trigger.dataset.homeRelay || '');
     focusToolHeader();
   }
@@ -247,10 +262,12 @@ export function initWorkshop(showToast) {
       return true;
     }
     if(routeHistory.length){
+      rememberCurrentScroll();
       const previous=routeHistory.pop();
       net.unmountRelay();net.unmountMonitor();cinema.unmountCinema();douyin.unmountDouyin();docstudio.unmountDocStudio();stickerai.unmountStickerStudio();aihot.unmountAiHot();life.cleanupActiveTimers();
       const tile={dataset:{tool:previous.name,monitor:previous.name==='monitor'?previous.sub:''},querySelector:()=>({textContent:pageTitles[previous.name]})};
-      open(tile,document.querySelector('[data-pocket]'),previous.sub);
+      const targetScroll = previous.scroll ?? savedRouteScroll.get(routeScrollKey(previous.name, previous.sub)) ?? 0;
+      open(tile,document.querySelector('[data-pocket]'),previous.sub, targetScroll);
       return true;
     }
     closeStage();

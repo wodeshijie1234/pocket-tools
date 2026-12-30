@@ -106,8 +106,8 @@ function displayVoiceLevel(pane,level) {
   for(const b of pane.querySelectorAll('[data-voice-level]')) b.setAttribute('aria-pressed',String(Number(b.dataset.voiceLevel)===level));
 }
 
-export const settingsTitles={settings:'设置',auth:'系统与授权管理',appearance:'外观与显示',notices:'通知管理',background:'后台与巡检',
-  privacy:'隐私与安全',storage:'存储与备份',capabilities:'Agent 能力与反馈',diagnostics:'日志诊断',general:'通用设置',about:'Contributions 与关于'};
+export const settingsTitles={settings:'设置',auth:'系统与授权管理',appearance:'外观与偏好',notices:'通知管理',background:'后台与巡检',
+  privacy:'隐私与安全',storage:'存储与备份',capabilities:'Agent 能力与反馈',diagnostics:'日志诊断',general:'通用设置',about:'关于与更新'};
 const version=APP_VERSION;
 const icon=shape=>createElement(shape,{'aria-hidden':'true','stroke-width':1.7}).outerHTML;
 const bytes=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(1)+' KB':n+' B';
@@ -129,7 +129,7 @@ function showVoiceHelpDialog(topic) {
   const map = {
     wakeWord: {
       title: '语音唤醒词模式',
-      body: `在线识别唤醒词，外放时暂停识别。安静后喊「${wake.phrase}」即可唤醒。`
+      body: `采用本地离线 Sherpa-ONNX 引擎监听（0 流量、0 API 费用），外放时自动隔离。安静后喊「${wake.phrase}」即可秒唤醒。`
     },
     wakePhrase: {
       title: '自定义唤醒词',
@@ -176,16 +176,16 @@ const home=(p,alerts)=>{
       `<div class="sys-option">${voiceHelpBtn('voiceLevel','语音灵敏度')}
       <div class="sys-pick" role="group" aria-label="语音灵敏度">${voiceLevels.map((name,i)=>
         `<button type="button" data-voice-level="${i}" aria-pressed="${i===voiceLevel}">${name}</button>`).join('')}</div></div>`),
-    section('系统与外观',
-      categories('auth',ShieldCheck,'teal','全部权限授权、防杀自启动、版本更新与系统偏好')+
-      categories('appearance',Palette,'violet',`${choices.theme[p.theme]}配色 · ${choices.mode[p.mode]} · ${choices.font[p.font]}字号`)+
+    section('系统与偏好',
+      categories('auth',ShieldCheck,'teal','5 项核心权限、Shizuku 后台虚拟屏与防杀保活')+
+      categories('appearance',Palette,'violet',`${choices.theme[p.theme]}配色 · ${choices.mode[p.mode]} · ${choices.font[p.font]}字号 · 启动与触觉偏好`)+
       categories('notices',Bell,'ochre',`模型${state(alerts.ai)} · 站点${state(alerts.http)}`)),
-    section('安全、数据与关于',
-      categories('capabilities',Sparkles,'blue','查看已实现与规划中的 Agent 能力 · 功能建议与 Bug 反馈')+
-      categories('diagnostics',FileText,'teal','记录每次任务完整操作日志，支持一键导出与分享排障')+
+    section('日志、安全与关于',
+      categories('diagnostics',FileText,'teal','每次任务完整链路日志，支持一键导出排障')+
       categories('privacy',ShieldCheck,'blue','应用锁、防截屏与首页预览保护')+
       categories('storage',Database,'rose','空间统计、清缓存与加密备份')+
-      categories('about',Info,'violet','Contributions 贡献者 · 应用信息与使用说明'))
+      categories('capabilities',Sparkles,'blue','已实现与规划中的 Agent 能力 · 建议与反馈')+
+      categories('about',Info,'violet',`检查更新（当前 v${version}）、更新日志与贡献者`))
   ].join('');
 };
 function authPage(st, p) {
@@ -238,24 +238,18 @@ function authPage(st, p) {
       row('自启动管理', '前往开启', 'startup', '建议打开自启动，避免重启或久放后唤醒失效') +
       row('应用信息详情页', '打开', 'permissions', '若某项系统设置被拦截，可在此页面手动逐项授权') +
       categories('background', BatteryCharging, 'teal', '后台巡检调度状态与重新检测')
-    ),
-    section('应用更新与版本',
-      row('检查更新', `当前 v${version}`, 'ota-check', '检测并一键在线升级到最新版本', RefreshCw, 'teal') +
-      toggle('otaAuto', '启动时自动检查更新', otaAuto, '发现新版本时弹窗提醒一键升级') +
-      row('版本更新日志', '查看', 'changelog', '查看历史版本新增功能与修复记录', FileText, 'blue')
-    ),
-    section('系统交互与启动偏好',
-      choice(pref, 'start', '启动后默认进入') +
-      choice(pref, 'scope', '监控默认打开') +
-      toggle('haptics', '触觉反馈', pref.haptics, '点击、切换标签与唤醒时轻柔振动') +
-      toggle('history', '记录最近使用的工具', pref.history, '关闭后停止记录并隐藏首页快捷入口')
     )
   ].join('');
 }
 function appearance(p) {
   return section('主题配色',`<div class="theme-options">${Object.entries(choices.theme).map(([id,name])=>`<button data-pref-choice="theme" data-value="${id}" aria-pressed="${p.theme===id}"><span class="theme-card"><i></i><i></i><i></i></span><span>${name}${p.theme===id?icon(Check):''}</span></button>`).join('')}</div>`)+
     section('显示',choice(p,'mode','深色模式')+choice(p,'font','字体大小'))+
-    `<div class="sys-sample"><strong>文字预览</strong><p>调整配色或字号后，可在这里查看效果。</p></div>`;
+    `<div class="sys-sample"><strong>文字预览</strong><p>调整配色或字号后，可在这里查看效果。</p></div>`+
+    section('启动与交互偏好',
+      choice(p, 'start', '启动后默认进入') +
+      choice(p, 'scope', '监控默认打开') +
+      toggle('haptics', '触觉反馈', p.haptics, '点击、切换标签与唤醒时轻柔振动') +
+      toggle('history', '记录最近使用的工具', p.history, '关闭后停止记录并隐藏首页快捷入口'));
 }
 function general(p) {
   const otaAuto=readOtaConfig().autoCheck;
@@ -269,8 +263,8 @@ function privacy(p,d) {
   return section('访问保护',(d?toggle('lock','应用锁',d.lock,'启动或从后台返回时验证手机锁屏凭据'):row('应用锁',loading))+
     (d?toggle('secure','禁止截图与录屏',d.secure||d.lock,d.lock?'开启应用锁后自动保护屏幕':'同时隐藏最近任务中的画面',d.lock):row('禁止截图与录屏',loading))+
     toggle('preview','首页显示最近对话',p.preview,'关闭后隐藏会话标题和消息摘要'))+
-    section('系统权限',onDevice()?row('权限管理','应用详情','permissions')+row('锁屏凭据','安全设置','security'):deviceOnly('权限管理',appOnly),
-      '仅在你选择文件、相册或拍照时访问相应内容。应用锁使用系统验证，应用不保存锁屏密码。')+
+    (onDevice()?section('安全设置',row('锁屏凭据','安全设置','security'),
+      '应用锁使用系统锁屏验证，本应用不保存锁屏密码；权限总览请前往「系统与授权管理」。'):'')+
     section('隐私保护',`<div class="sys-copy"><p>会话、附件和工具记录保存在本机。发送消息时，所选对话服务会收到相关上下文和你附加的内容。</p><p>自动巡检会访问你配置的地址。仅模型请求使用对应密钥，站点检测无需密钥。</p></div>`);
 }
 function notices(p,alerts,status,native) {
@@ -295,24 +289,22 @@ function background(groups,d) {
   return section('后台运行状态',row('系统限制',!onDevice()?'网页预览':!d?'正在读取':d.restricted?'后台受限':d.saver?'省电模式中':'未检测到限制')+
     row('模型巡检',explain('ai'))+row('站点巡检',explain('http'))+
     (onDevice()?row('重新检查','','sync'):''),
-    '后台任务由系统调度，最短周期为 15 分钟，省电或锁屏时可能延迟。前台周期在各自的监控页设置。')+
-    section('系统设置',onDevice()?row('无障碍权限','前往开启','accessibility','语音控机与手机操作模式所需')+
-      row('自启动','前往设置','startup','允许应用在需要时启动')+row('电池优化',!d?'查看':d.batteryExempt?'不受优化':'受优化','battery')+
-      row('应用详情','','permissions'):deviceOnly('自启动',appOnly)+deviceOnly('电池优化',appOnly),
-      '部分系统将自启动放在应用管理中，授权状态请以手机设置为准。强行停止应用后需重新打开。');
+    '后台任务由系统调度，最短周期为 15 分钟，省电或锁屏时可能延迟。权限与防杀自启动请在「系统与授权管理」统一配置。');
 }
 function about() {
+  const otaAuto = readOtaConfig().autoCheck;
   return `<header class="chengkong-profile"><img src="/app-icon.svg" alt=""><div><h2>口袋妖怪</h2><p>版本 ${version}</p></div></header>`+
-    section('',row('当前版本','v'+version)+
-      row('检查更新','在线检测新版','ota-check')+
-      row('更新日志','查看新功能','changelog'),
+    section('应用更新与版本',row('当前版本','v'+version)+
+      row('检查更新','在线检测新版','ota-check','',RefreshCw,'teal')+
+      toggle('otaAuto','启动时自动检查更新',otaAuto,'发现新版本时弹窗提醒一键升级')+
+      row('版本更新日志','查看历史记录','changelog','',FileText,'blue'),
       '发现新版本时将自动校验安装包完整性并安全覆盖升级，保留所有数据。')+
     section('Contributions','<div id="about-contributors"></div>')+
     section('使用说明',[
-      ['AI 对话与工具链','进入「首页 → 对话」即可全能对话；底部「🔧」开关一键切换全能模式（自动联网、去水印、影院搜片、生图、倒计时、控手机与生成 Excel / Word 文档）或纯聊天模式。'],
-      ['语音控机与助手','点语音球，看到「正在聆听」后说出指令，每次最长 30 秒。外放时会暂停识别，点波形或「语音」可尝试暂停播放。开启唤醒后，待命时检测到的人声片段会送到在线识别服务核对唤醒词。'],
-      ['影院与创作工具','「工具」页内置口袋影院（无广播放、弹幕、AI 找片）、全网去水印、文档扫描转换、AI 表情包与动图工坊。'],
-      ['监控与后台保活','「监控」页支持模型首字耗时与站点巡检；如需防系统杀后台或保活无障碍，请在「后台与权限」中放行电池优化与自启动。'],
+      ['AI 对话与执行方式','进入「智能体」即可流式对话；底部工具图标可切换「全工具 / 前台执行 / 后台执行（需 Shizuku 授权）」。'],
+      ['语音唤醒与控机','采用本地离线 Sherpa-ONNX 唤醒（0 流量），唤醒后自动聆听并执行指令；支持定时任务与跨应用自动化。'],
+      ['影院与创作工具','「工具」页内置口袋影院、全网去水印、文档转换、AI 表情包、GitHub AI 热榜与动图工坊。'],
+      ['监控与后台保活','「首页」支持模型首字耗时与站点巡检；所有权限、Shizuku 与自启动保活统一在「系统与授权管理」中配置。'],
       ['隐私与数据备份','聊天记录、密钥与作品均保存在本机；进入「存储与备份」可一键清理缓存或导出加密备份文件。']
     ].map(([q,a])=>`<details><summary>${q}${icon(ChevronRight)}</summary><p>${a}</p></details>`).join(''));
 }

@@ -1,9 +1,19 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.23';
+export const APP_VERSION = '5.14.24';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.24',
+    date: '2026-12-30',
+    title: '合并定时任务复合时间与工具轮次修复（PR #8）+ 设置页去重整理与滚动位置记忆',
+    items: [
+      '融合 PR #8：修复 DeepSeek 工具轮次被搜索占满导致未调用 schedule_task、修复 chat.js finally 作用域诊断日志丢失，以及修复复合定时指令时间解析（优先保留最先出现的时间引用且不被旧轮次劫持）；',
+      '设置页去重精简：版本更新统一收归「关于与更新」，所有权限与保活统一收归「系统与授权管理」，启动与交互偏好合并至「外观与偏好」，同步更新本地离线唤醒与执行方式说明；',
+      '新增设置页滚动位置记忆：从设置进入子页或左滑返回再重新打开设置时，自动恢复到上次停留的滚动位置。'
+    ]
+  },
   {
     version: '5.14.23',
     date: '2026-12-30',
