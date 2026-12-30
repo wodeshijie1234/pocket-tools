@@ -313,6 +313,49 @@ public class DevToolsPlugin extends Plugin {
         });
     }
 
+    /** 删除工作副本/项目根里的单个文件或空目录（只允许 skills/ 下的技能文件），用于卸载技能包。 */
+    @PluginMethod
+    public void removePath(final PluginCall call) {
+        final JSONObject data = call.getData();
+        bg(call, () -> {
+            String path = data.optString("path", "").trim();
+            if (path.isEmpty()) return err("缺少 path");
+            if (!(path.startsWith("skills/") || path.equals("skills"))) {
+                return err("只允许删除 skills/ 目录内的文件：" + path);
+            }
+            File f = resolvePath(path, false);
+            if (!f.exists()) return err("文件不存在：" + path);
+            if (f.isDirectory()) {
+                return err("目标不是文件，不能按文件删除：" + path);
+            }
+            // 删除前把原内容备份到 dev_backups
+            try {
+                String ts = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(new Date());
+                File bk = new File(new File(backupRootDir(), ts), relPath(f));
+                byte[] old = Files.readAllBytes(f.toPath());
+                writeBytes(bk, old);
+            } catch (Exception e) {
+                return err("备份原文件失败，未删除：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+            }
+            boolean deleted = f.delete();
+            if (!deleted) return err("删除失败：" + path);
+            // 顺手清理空的技能目录 skills/<name>
+            File skillDir = f.getParentFile();
+            File skillsRoot = skillDir == null ? null : skillDir.getParentFile();
+            if (skillDir != null && skillsRoot != null && "skills".equals(skillsRoot.getName())) {
+                String[] kids = skillDir.list();
+                if (kids != null && kids.length == 0) {
+                    //noinspection ResultOfMethodCallIgnored
+                    skillDir.delete();
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("removed", relPath(f));
+            return ret;
+        });
+    }
+
     @PluginMethod
     public void listProjectRoots(final PluginCall call) {
         bg(call, () -> {

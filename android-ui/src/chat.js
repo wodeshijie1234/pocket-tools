@@ -2355,6 +2355,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           hook.memoryCtl = {
             confirm: (heading, subject, detail, action) => confirmAction(heading, subject, detail, action || '确定'),
           };
+          hook.skillCtl = {
+            confirm: (heading, subject, detail, action) => confirmAction(heading, subject, detail, action || '卸载'),
+          };
           hook.taskCtl = {
             confirm: (heading, subject, detail, action) => confirmAction(heading, subject, detail, action || '删除'),
             list: async () => {

@@ -15,10 +15,10 @@ const READ_ONLY_TOOL_NAMES = ['get_current_time', 'web_search', 'fetch_webpage',
 export const PLAN_MODE_TOOL_NAMES = READ_ONLY_TOOL_NAMES;
 
 // 开发类工具（仅工作副本内活动；默认关闭，由 st.devToolsEnabled 总闸控制）
-export const DEV_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'write_file', 'list_files', 'build_app', 'list_checkpoints', 'restore_checkpoint', 'logcat', 'screencap', 'run_adb', 'read_office'];
+export const DEV_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'write_file', 'list_files', 'build_app', 'list_checkpoints', 'restore_checkpoint', 'logcat', 'screencap', 'run_adb', 'read_office', 'manage_skill'];
 
 // 在已登记项目目录内可直接使用的文件类开发工具（只读 + 项目内写）
-export const PROJECT_FILE_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'write_file', 'list_files', 'read_office'];
+export const PROJECT_FILE_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'write_file', 'list_files', 'read_office', 'manage_skill'];
 
 export const SAVE_FILE_MAX_CHARS = 8 * 1024 * 1024;
 

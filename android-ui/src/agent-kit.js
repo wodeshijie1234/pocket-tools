@@ -216,9 +216,11 @@ export async function loadWorkspaceContext(projectRoot = '') {
   ]);
   const useProjectRules = Boolean(projectRoot && projectRules.some(text => text.trim()));
   const selectedRules = useProjectRules ? projectRules : ruleTexts;
-  const selectedFiles = projectSkills.length
-    ? projectSkills.map(path => ({ path, root: projectRoot }))
-    : skillFiles.map(path => ({ path, root: '' }));
+  // 项目技能与工作副本技能合并（项目在前、同名项目优先）；这样在工作副本装的「通用技能」在任何项目话题里也看得到
+  const selectedFiles = [
+    ...projectSkills.map(path => ({ path, root: projectRoot })),
+    ...skillFiles.map(path => ({ path, root: '' }))
+  ];
   for (let i = 0; i < RULE_FILES.length; i++) {
     if (selectedRules[i] && selectedRules[i].trim()) {
       ctx.rules = selectedRules[i].trim();
@@ -230,9 +232,13 @@ export async function loadWorkspaceContext(projectRoot = '') {
     ? `项目 MEMORY.md：\n${projectMemory.trim()}${memory.trim() ? `\n\n工作副本 MEMORY.md：\n${memory.trim()}` : ''}`
     : memory;
   if (selectedMemory && selectedMemory.trim()) ctx.memory = selectedMemory.trim();
-  for (const entry of selectedFiles.slice(0, 30)) {
+  const seenSkillNames = new Set();
+  for (const entry of selectedFiles.slice(0, 40)) {
     const s = await readSkill(entry.path, entry.root);
-    if (s) ctx.skills.push({ name: s.name, description: s.description, path: s.path, root: entry.root });
+    if (s && !seenSkillNames.has(s.name.toLowerCase())) {
+      seenSkillNames.add(s.name.toLowerCase());
+      ctx.skills.push({ name: s.name, description: s.description, path: s.path, root: entry.root });
+    }
   }
   return ctx;
 }
@@ -441,7 +447,7 @@ export function workModePrompt(mode) {
 }
 
 // 组装注入到系统消息里的工作区上下文块
-export function composeAgentBlock({ rules, rulesFile, memory, skills, todos, mode, planApproved, project, personalize }) {
+export function composeAgentBlock({ rules, rulesFile, memory, skills, todos, mode, planApproved, project, personalize, skillMarket }) {
   const parts = [];
   if (project && project.dir) {
     parts.push(`【当前项目｜${project.name || '未命名项目'}】项目文件夹：${project.dir}
@@ -461,6 +467,9 @@ ${memory}`);
   if (Array.isArray(skills) && skills.length) {
     parts.push(`【可用技能】任务正好匹配某项技能时，先读取该技能的完整说明，再按说明执行：
 ${skills.map(s => `- ${s.name}：${s.description || '（无说明）'}`).join('\n')}`);
+  }
+  if (skillMarket) {
+    parts.push('【技能市场】如果上面的可用技能里没有合适的、而任务像是某种标准流程（如处理 PDF/Excel/PPT、写作规范、前端设计规范等），可以先用 manage_skill 搜一下公开技能（search），把候选列给用户，用户同意后再 install 装进工作副本的 skills/，装好用 load_skill 读全文照做。技能只是做法说明，不会在本机执行里面的脚本/命令。');
   }
   const todoBlock = formatTodos(todos);
   if (todoBlock) parts.push(todoBlock);
