@@ -1,12 +1,14 @@
 import {registerPlugin} from '@capacitor/core';
 import {createElement,ChevronRight,Palette,Bell,BatteryCharging,ShieldCheck,Database,SlidersHorizontal,Info,
   Check,ArrowUpFromLine,ArrowDownToLine,Trash2,MessagesSquare,Clapperboard,Activity,CalendarDays,Trophy,LockKeyhole,
-  RefreshCw,Sparkles,FileText,Cpu} from 'lucide';
+  RefreshCw,Sparkles,FileText,Cpu,FolderOpen,UserRound} from 'lucide';
 import {choices,prefs,setPref,onDevice,Device} from './system-preferences.js';
+import {WORK_MODES,workMode,setWorkMode,loadWorkspaceContext,loadPersonalize,savePersonalize,writeMemory,REPLY_STYLES} from './agent-kit.js';
+import {listProjects,removeProject,storageStatus,openAllFilesSettings,importWorkspace,exportWorkspace} from './projects.js';
 import {clearRecentTools} from './tool-usage.js';
 import {librarySummary} from './library.js';
 import {attachmentSummary} from './chat-files.js';
-import {confirmAction} from './tool-dialogs.js';
+import {confirmAction,bindChoices} from './tool-dialogs.js';
 import {exportData,restoreData} from './settings-backup.js';
 import {APP_VERSION,showChangelogModal} from './release-notes.js';
 import {AGENT_CAPABILITY_GROUPS,FEEDBACK_EMAILS,capabilityStats} from './agent-capabilities.js';
@@ -106,7 +108,7 @@ function displayVoiceLevel(pane,level) {
   for(const b of pane.querySelectorAll('[data-voice-level]')) b.setAttribute('aria-pressed',String(Number(b.dataset.voiceLevel)===level));
 }
 
-export const settingsTitles={settings:'设置',auth:'系统与授权管理',appearance:'外观与偏好',notices:'通知管理',background:'后台与巡检',
+export const settingsTitles={settings:'设置',agent:'Agent 中心',personalize:'个性化',auth:'系统与授权管理',appearance:'外观与偏好',notices:'通知管理',background:'后台与巡检',
   privacy:'隐私与安全',storage:'存储与备份',capabilities:'Agent 能力与反馈',diagnostics:'日志诊断',general:'通用设置',about:'关于与更新'};
 const version=APP_VERSION;
 const icon=shape=>createElement(shape,{'aria-hidden':'true','stroke-width':1.7}).outerHTML;
@@ -158,7 +160,15 @@ function showVoiceHelpDialog(topic) {
 }
 const appOnly='请在手机 App 内设置';
 const deviceOnly=(title,note='')=>row(title,'手机端', '',note);
-const home=(p,alerts)=>{
+const countMcpServers=raw=>String(raw||'').split('\n').map(l=>l.trim()).filter(l=>l && !l.startsWith('#')).length;
+function agentSummary(net) {
+  const cfg = net?.getAgentConfig?.() || {};
+  const modeName = (WORK_MODES.find(([k]) => k === workMode()) || WORK_MODES[0])[1];
+  const projCount = listProjects().length;
+  const mcpCount = countMcpServers(cfg.mcpServers);
+  return `${modeName}模式 · 开发工具${cfg.devToolsEnabled ? '已开启' : '已关闭'} · MCP ${mcpCount} 个 · 项目 ${projCount} 个`;
+}
+function home(p,alerts,net){
   const wake=getWakeWordCfg();
   return [
     `<section class="sys-hero-card">
@@ -170,6 +180,8 @@ const home=(p,alerts)=>{
         </div>
       </div>
     </section>`,
+    section('Agent',
+      categories('agent',Sparkles,'blue',agentSummary(net))),
     section('语音与唤醒',
       `<div class="sys-item sys-item-split">${voiceHelpBtn('wakeWord','语音唤醒词模式')}<button type="button" role="switch" aria-checked="${wake.enabled}" data-switch="wakeWord" class="sys-toggle-hit" aria-label="语音唤醒词模式"><i class="sys-toggle"></i></button></div>`+
       `<div class="sys-item sys-item-split">${voiceHelpBtn('wakePhrase','自定义唤醒词')}<button type="button" class="sys-row-hit" data-sys="wake-phrase"><span class="sys-value">${escAttr(wake.phrase)}</span>${icon(ChevronRight)}</button></div>`+
@@ -184,10 +196,113 @@ const home=(p,alerts)=>{
       categories('diagnostics',FileText,'teal','每次任务完整链路日志，支持一键导出排障')+
       categories('privacy',ShieldCheck,'blue','应用锁、防截屏与首页预览保护')+
       categories('storage',Database,'rose','空间统计、清缓存与加密备份')+
-      categories('capabilities',Sparkles,'blue','已实现与规划中的 Agent 能力 · 建议与反馈')+
       categories('about',Info,'violet',`检查更新（当前 v${version}）、更新日志与贡献者`))
   ].join('');
-};
+}
+function personalizeSummary() {
+  const per = loadPersonalize();
+  const bits = [];
+  if (per.userName) bits.push(`称呼「${per.userName}」`);
+  if (per.assistantName) bits.push(`助手名「${per.assistantName}」`);
+  const style = REPLY_STYLES.find(([k]) => k === per.replyStyle);
+  if (style && per.replyStyle !== 'default') bits.push(`${style[1]}风格`);
+  if (per.instructions.trim()) bits.push('已写指令');
+  if (per.persona.trim()) bits.push('已设人设');
+  return bits.join(' · ');
+}
+function personalizePage() {
+  const per = loadPersonalize();
+  const starters = prefs().starters !== false;
+  const textBlock = (key, title, desc, placeholder, value) => `
+    <section class="sys-section pers-section">
+      <h3 class="chengkong-section">${title}</h3>
+      <div class="chengkong-group pers-card" data-pers-card="${key}">
+        <div class="pers-row pers-row-head">
+          <span class="pers-label"><strong>${title}</strong><small>${desc}</small></span>
+          <button type="button" class="pers-edit-btn" data-pers-edit="${key}">编辑</button>
+        </div>
+        <textarea class="pers-textarea" id="pers-${key}" rows="5" maxlength="4000" readonly placeholder="${escAttr(placeholder)}">${escAttr(value)}</textarea>
+        <div class="pers-edit-acts" data-pers-acts="${key}" hidden>
+          <button type="button" class="sys-hero-btn" data-pers-cancel="${key}">取消</button>
+          <button type="button" class="sys-hero-btn is-primary" data-pers-save="${key}">保存</button>
+        </div>
+      </div>
+    </section>`;
+  return [
+    `<section class="sys-section pers-section"><div class="chengkong-group pers-card">
+      <div class="pers-row">
+        <span class="pers-label"><strong>助手对你的称呼</strong><small>对话里助手怎么称呼你</small></span>
+        <input type="text" class="pers-input" id="pers-user-name" maxlength="20" placeholder="例如：大支佬" value="${escAttr(per.userName)}" autocomplete="off" />
+      </div>
+      <div class="pers-row">
+        <span class="pers-label"><strong>助手的名字</strong><small>你想怎么叫这个助手</small></span>
+        <input type="text" class="pers-input" id="pers-assistant-name" maxlength="20" placeholder="例如：口袋" value="${escAttr(per.assistantName)}" autocomplete="off" />
+      </div>
+    </div></section>`,
+    `<section class="sys-section pers-section"><div class="chengkong-group pers-card">
+      <div class="pers-row">
+        <span class="pers-label"><strong>回复风格</strong><small>选择助手回复的默认语气。</small></span>
+        <select class="pers-select" id="pers-style" aria-label="回复风格">${REPLY_STYLES.map(([id, name]) =>
+          `<option value="${id}" ${per.replyStyle === id ? 'selected' : ''}>${name}</option>`).join('')}</select>
+      </div>
+    </div></section>`,
+    `<section class="sys-section pers-section"><div class="chengkong-group pers-card">
+      <div class="pers-row">
+        <span class="pers-label"><strong>首页任务推荐</strong><small>在对话首页的欢迎区展示任务示例，帮助你快速开始。</small></span>
+        <button type="button" role="switch" aria-checked="${starters}" data-switch="starters" class="sys-toggle-hit" aria-label="首页任务推荐"><i class="sys-toggle"></i></button>
+      </div>
+    </div></section>`,
+    textBlock('instructions', '给助手的指令', '写下你希望助手一直遵守的要求，之后每次对话和任务都会默认生效。',
+      '例如：回答先给结论再给理由；不要用感叹号；代码注释用中文；涉及金额一律用人民币。', per.instructions),
+    textBlock('persona', '人设设定', '设定助手的身份、性格与表达风格，对所有回复生效。',
+      '例如：你叫「口袋」，是一名务实、直接的手机助手，说话简短，不确定的事会直说不知道。', per.persona),
+    textBlock('memory', '长期记忆', '跨会话保存的重要信息与结论，可随时查看和修改。',
+      '例如：\n- [2026-12-30] 用户希望文档默认朴素格式，不要花哨装饰', '')
+  ].join('');
+}
+function agentPage(net) {
+  const cfg = net?.getAgentConfig?.() || {};
+  const mode = workMode();
+  const curMode = WORK_MODES.find(([k]) => k === mode) || WORK_MODES[0];
+  const projects = listProjects();
+  const stats = capabilityStats();
+  const persNote = personalizeSummary();
+  const projRows = projects.length
+    ? projects.map(p => `<div class="sys-item">${glyph(FolderOpen,'teal')}${label(escAttr(p.name), escAttr(p.dir))}<button type="button" class="agent-link-btn" data-sys="agent-project-remove" data-agent-project="${escAttr(p.id)}">移除</button></div>`).join('')
+    : `<div class="sys-item"><span class="sys-label"><small>还没有项目：到侧边栏「对话」点「＋ 新建项目」创建。</small></span></div>`;
+  return [
+    section('个性化',
+      row('个性化', persNote || '未设置', 'navigate', '称呼、回复风格、首页任务推荐、给助手的指令、人设设定与长期记忆', UserRound, 'violet', 'data-q-tool="personalize"')),
+    section('工作模式',
+      `<div class="sys-option"><strong>助手处理每轮对话的方式</strong>
+        <div class="sys-pick" role="group" aria-label="工作模式">${WORK_MODES.map(([id,name]) =>
+          `<button type="button" data-agent-mode="${id}" aria-pressed="${mode===id}">${name}</button>`).join('')}</div>
+        <p class="sys-note" id="agent-mode-note">${escAttr(curMode[2])}</p>
+      </div>`,
+      '默认：直接执行并调用工具；计划：先只读调研出方案，等你批准后再执行；问答：只回答不动手，不调用任何工具。对话输入框旁也能随时切换。'),
+    section('开发工具',
+      `<button type="button" role="switch" aria-checked="${Boolean(cfg.devToolsEnabled)}" data-agent-toggle="devTools" class="sys-item">${label('启用开发工具', '允许助手读写 App 私有目录里的代码工作副本、抓本机日志与截屏，并把 HTML/JS 轻应用打包成可安装的 APK')}<i class="sys-toggle"></i></button>` +
+      `<div class="agent-field"><div class="agent-actions"><button type="button" class="sys-hero-btn" data-sys="agent-dev-import">导入工作副本</button><button type="button" class="sys-hero-btn" data-sys="agent-dev-export">导出改动</button></div><p class="sys-note">导入：把 dev_workspace.zip 放到 /sdcard/Download/ 后点导入（覆盖旧工作副本）；导出：打包到 /sdcard/Download/dev_workspace_out.zip。开关按站点分别保存，当前站点「${escAttr(cfg.stationName || '默认站点')}」。</p></div>`,
+      '工作副本根目录的 AGENTS.md（项目规则）、skills/<名称>/SKILL.md（技能包）、MEMORY.md（长期记忆）会自动带入对话；改写前自动创建检查点，可在对话里要求回退。'),
+    section('本地项目文件夹',
+      `<div class="agent-field"><p class="sys-note" id="agent-allfiles-status">正在检查「所有文件访问权限」…</p><div class="agent-actions is-single"><button type="button" class="sys-hero-btn" id="agent-open-allfiles" data-sys="agent-open-allfiles">开启所有文件访问权限</button></div></div>` +
+      projRows,
+      '在侧边栏「对话」里新建项目并指定手机上的任意文件夹作为项目根；项目组下的话题，其文件读写、生图保存、检查点与轻应用打包都以该文件夹为根。需先在系统设置里打开「所有文件访问权限」。'),
+    section('MCP 服务器',
+      `<div class="agent-field"><strong class="agent-field-title">远程工具（Streamable HTTP）</strong>
+        <textarea id="agent-mcp" rows="3" placeholder="每行一个：名称=https://example.com/mcp" autocapitalize="off" spellcheck="false">${escAttr(cfg.mcpServers || '')}</textarea>
+        <div class="agent-actions is-single"><button type="button" class="sys-hero-btn is-primary" data-sys="agent-save-mcp">保存 MCP 配置</button></div>
+        <p class="sys-note">对话时会自动读取对方工具列表并由助手按需调用；未填写或连不上时静默跳过，不影响正常对话。需 https 或允许跨域的地址，只填写你信任的服务器。</p>
+      </div>`),
+    section('技能、规则与记忆',
+      row('项目规则（AGENTS.md / CLAUDE.md）', '读取中…', '', '', FileText, 'blue', 'id="agent-ws-rules"') +
+      row('技能包（skills/）', '读取中…', '', '', Sparkles, 'violet', 'id="agent-ws-skills"') +
+      row('长期记忆（MEMORY.md）', '读取中…', '', '', Database, 'teal', 'id="agent-ws-memory"'),
+      '都存放在开发工具的工作副本根目录里，可让助手用工具读写，或在「开发工具」里导入 / 导出工作副本。'),
+    section('能力与反馈',
+      row('Agent 能力清单与反馈', `已实现 ${stats.ready} 项`, 'navigate', '查看已实现与规划中的 Agent 能力，提交功能建议或 Bug 反馈', ShieldCheck, 'blue', 'data-q-tool="capabilities"'))
+  ].join('');
+}
 function authPage(st, p) {
   const s = st || {};
   const pref = p || prefs();
@@ -420,7 +535,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
     const lastScroll=keep?root.scrollTop:0;
     const p=prefs(),data=net.getHomeData(),mobile=onDevice();
     const draw=(d,status)=>({
-      settings:()=>home(p,data.alerts),auth:()=>authPage(d,p),appearance:()=>appearance(p),general:()=>general(p),
+      settings:()=>home(p,data.alerts,net),agent:()=>agentPage(net),personalize:()=>personalizePage(),auth:()=>authPage(d,p),appearance:()=>appearance(p),general:()=>general(p),
       privacy:()=>privacy(p,d),notices:()=>notices(p,data.alerts,status,net.notices.native()),
       background:()=>background(net.getBentoSummaries().groups,d),capabilities:()=>capabilitiesPage(),diagnostics:()=>diagnosticsPage(d),about,storage
     })[name]();
@@ -436,6 +551,66 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
       PhoneAgent.getWakeWordConfig().then(cfg=>{
         if(active() && revision===voiceRevision) displayVoiceLevel(pane,cfg?.antiInterferenceLevel);
       }).catch(()=>{});
+    }
+    if (name === 'agent') {
+      void (async () => {
+        const stEl = pane.querySelector('#agent-allfiles-status');
+        const permBtn = pane.querySelector('#agent-open-allfiles');
+        try {
+          const r = await storageStatus();
+          if (!active()) return;
+          if (stEl) stEl.textContent = r.allFiles
+            ? '已开启「所有文件访问权限」：可以在侧边栏新建本地文件夹项目。'
+            : '未开启「所有文件访问权限」：点下方按钮到系统设置里打开（找不到本应用时，可在系统设置搜索「所有文件访问权限」）。';
+          if (permBtn) permBtn.hidden = !!r.allFiles;
+        } catch {
+          if (stEl) stEl.textContent = '无法读取权限状态（仅手机 App 内可用）';
+        }
+        if (!active()) return;
+        try {
+          const ctx = await loadWorkspaceContext();
+          if (!active()) return;
+          const setVal = (sel, text) => { const el = pane.querySelector(sel + ' .sys-value'); if (el) el.textContent = text; };
+          setVal('#agent-ws-rules', ctx.rulesFile ? `已加载 ${ctx.rulesFile}（${ctx.rules.split('\n').length} 行）` : '未设置');
+          const skillNames = ctx.skills.map(s => s.name).filter(Boolean);
+          setVal('#agent-ws-skills', skillNames.length ? `${skillNames.length} 个：${skillNames.slice(0, 3).join('、')}${skillNames.length > 3 ? '…' : ''}` : '暂无');
+          const memCount = (ctx.memory || '').split('\n').filter(l => /^- \[/.test(l.trim())).length;
+          setVal('#agent-ws-memory', ctx.memory ? `${memCount} 条记忆` : '暂无');
+        } catch {
+          if (!active()) return;
+          for (const sel of ['#agent-ws-rules', '#agent-ws-skills', '#agent-ws-memory']) {
+            const el = pane.querySelector(sel + ' .sys-value'); if (el) el.textContent = '读取失败';
+          }
+        }
+      })();
+    }
+    if (name === 'personalize') {
+      // 回复风格下拉改用应用内统一的选择弹窗（与大模型/对话服务里的下拉同款），不用系统原生单选框
+      bindChoices(pane);
+      void (async () => {
+        const memEl = pane.querySelector('#pers-memory');
+        try {
+          const ctx = await loadWorkspaceContext();
+          if (!active() || !memEl) return;
+          memEl.value = ctx.memory || '';
+        } catch {
+          if (memEl) memEl.placeholder = '读取长期记忆失败，可稍后重试';
+        }
+      })();
+      pane.addEventListener('change', event => {
+        const el = event.target;
+        if (!active() || !el || !el.id) return;
+        if (el.id === 'pers-user-name' || el.id === 'pers-assistant-name') {
+          const patch = el.id === 'pers-user-name' ? { userName: el.value } : { assistantName: el.value };
+          if (!savePersonalize(patch)) { showToast('保存失败，请检查存储空间后重试', true); return; }
+          const v = el.value.trim();
+          showToast(el.id === 'pers-user-name' ? (v ? `已保存称呼：${v}` : '已清空称呼') : (v ? `已保存助手名字：${v}` : '已清空助手名字'));
+        } else if (el.id === 'pers-style') {
+          if (!savePersonalize({ replyStyle: el.value })) { showToast('保存失败，请检查存储空间后重试', true); return; }
+          const st = REPLY_STYLES.find(([k]) => k === el.value) || REPLY_STYLES[0];
+          showToast(`回复风格已设为「${st[1]}」`);
+        }
+      });
     }
     if (name === 'capabilities') {
       let filter = 'all';
@@ -803,6 +978,69 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
       const {sys:action,switch:key,prefChoice,value,qTool}=button.dataset;
       button.disabled=true;
       try{
+        if(button.dataset.persEdit) {
+          const key = button.dataset.persEdit;
+          const card = pane.querySelector(`[data-pers-card="${key}"]`);
+          const ta = pane.querySelector(`#pers-${key}`);
+          if (!card || !ta) return;
+          card.classList.add('is-editing');
+          ta.readOnly = false;
+          ta.dataset.orig = ta.value;
+          const acts = pane.querySelector(`[data-pers-acts="${key}"]`);
+          if (acts) acts.hidden = false;
+          button.hidden = true;
+          ta.focus();
+          try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch { /* ignore */ }
+          return;
+        }
+        if(button.dataset.persCancel) {
+          const key = button.dataset.persCancel;
+          const card = pane.querySelector(`[data-pers-card="${key}"]`);
+          const ta = pane.querySelector(`#pers-${key}`);
+          if (card && ta) { ta.value = ta.dataset.orig || ''; ta.readOnly = true; card.classList.remove('is-editing'); }
+          const acts = pane.querySelector(`[data-pers-acts="${key}"]`); if (acts) acts.hidden = true;
+          const editBtn = pane.querySelector(`[data-pers-edit="${key}"]`); if (editBtn) editBtn.hidden = false;
+          return;
+        }
+        if(button.dataset.persSave) {
+          const key = button.dataset.persSave;
+          const ta = pane.querySelector(`#pers-${key}`);
+          if (!ta) return;
+          const val = ta.value;
+          if (key === 'memory') {
+            const r = await writeMemory(val);
+            if (!r?.ok) { showToast(`保存失败：${r?.error || '写入失败'}`, true); return; }
+            ta.value = val.replace(/\r\n/g, '\n').replace(/\s+$/, '') + (val.trim() ? '\n' : '');
+          } else {
+            if (!savePersonalize({ [key]: val })) { showToast('保存失败，请检查存储空间后重试', true); return; }
+          }
+          ta.dataset.orig = ta.value;
+          ta.readOnly = true;
+          const card = pane.querySelector(`[data-pers-card="${key}"]`); if (card) card.classList.remove('is-editing');
+          const acts = pane.querySelector(`[data-pers-acts="${key}"]`); if (acts) acts.hidden = true;
+          const editBtn = pane.querySelector(`[data-pers-edit="${key}"]`); if (editBtn) editBtn.hidden = false;
+          showToast(key === 'memory' ? '长期记忆已保存' : key === 'persona' ? '人设设定已保存' : '给助手的指令已保存');
+          return;
+        }
+        if(button.dataset.agentMode) {
+          const nextMode = button.dataset.agentMode;
+          if (!WORK_MODES.some(([k]) => k === nextMode)) return;
+          setWorkMode(nextMode);
+          for (const b of pane.querySelectorAll('[data-agent-mode]')) b.setAttribute('aria-pressed', String(b.dataset.agentMode === nextMode));
+          const note = pane.querySelector('#agent-mode-note');
+          const def = WORK_MODES.find(([k]) => k === nextMode);
+          if (note && def) note.textContent = def[2];
+          showToast(`已切换为「${def ? def[1] : '默认'}」工作模式`);
+          return;
+        }
+        if(button.dataset.agentToggle==='devTools') {
+          const cfg = net.getAgentConfig?.() || {};
+          const next = !cfg.devToolsEnabled;
+          if (!net.setAgentConfig?.({ devToolsEnabled: next })) { showToast('保存失败，请检查存储空间后重试', true); return; }
+          showToast(next ? '已开启开发工具' : '已关闭开发工具（开发类工具与检查点停止生效）');
+          redraw();
+          return;
+        }
         if(button.dataset.voiceLevel!==undefined) {
           const level=Number(button.dataset.voiceLevel);
           const revision=++voiceRevision;
@@ -839,6 +1077,34 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
         }
         switch(action) {
           case 'navigate': navigate(qTool,button);break;
+          case 'agent-open-allfiles': await openAllFilesSettings();break;
+          case 'agent-dev-import': {
+            const r = await importWorkspace();
+            showToast(r?.ok ? `已导入工作副本：${r.files || 0} 个文件` : `导入失败：${r?.error || '原生插件不可用'}`, !r?.ok);
+            break;
+          }
+          case 'agent-dev-export': {
+            const r = await exportWorkspace();
+            showToast(r?.ok ? `已导出改动：${r.path || '/sdcard/Download/dev_workspace_out.zip'}（${r.files || 0} 个文件）` : `导出失败：${r?.error || '原生插件不可用'}`, !r?.ok);
+            break;
+          }
+          case 'agent-save-mcp': {
+            const raw = pane.querySelector('#agent-mcp')?.value || '';
+            if (!net.setAgentConfig?.({ mcpServers: raw })) { showToast('保存失败，请检查存储空间后重试', true); break; }
+            showToast('MCP 配置已保存，重新进入对话生效');
+            break;
+          }
+          case 'agent-project-remove': {
+            const id = button.dataset.agentProject || '';
+            const p = listProjects().find(x => x.id === id);
+            if (!p) break;
+            if (!await confirmAction('移除这个项目分组？', p.name, '只移除侧边栏里的项目分组，不会删除手机文件夹里的文件；该组下的话题会回到「未分组对话」。', '移除')) break;
+            const r = await removeProject(id);
+            if (!r.ok) { showToast(r.error || '移除失败', true); break; }
+            showToast('已移除项目分组：' + p.name);
+            redraw();
+            break;
+          }
           case 'model-cfg': navigate('relay',button,'config');break;
           case 'chats': navigate('relay',button,'chat');document.querySelector('#chat-list-btn')?.click();break;
           case 'days': case 'score': case 'vault': navigate(action,button);break;
@@ -935,5 +1201,5 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
     };
   };
   for(const name of Object.keys(settingsTitles)) pages[name]=root=>render(root,name);
-  return {pages,resume(root,name){if(['notices','background','privacy'].includes(name))render(root,name,true);}};
+  return {pages,resume(root,name){if(['notices','background','privacy','agent'].includes(name))render(root,name,true);}};
 }

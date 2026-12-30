@@ -17,4 +17,6 @@ test-*.mp4
 *.apk
 *.jks
 *.keystore
+*.p12
+*.pfx
 *.log

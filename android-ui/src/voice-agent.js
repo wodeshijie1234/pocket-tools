@@ -1,7 +1,7 @@
 import { registerPlugin } from '@capacitor/core';
 import { probeHttp, probeMultipart } from './net-bridge.js';
 import { Device, onDevice } from './system-preferences.js';
-import { CHAT_TOOL_SCHEMAS, executeChatTool, lookupTool, browserSubstitution } from './chat-tools.js';
+import { CHAT_TOOL_META, CHAT_TOOL_SCHEMAS, executeChatTool, lookupTool, browserSubstitution } from './chat-tools.js';
 
 const PhoneAgent = registerPlugin('PhoneAgent');
 const RELAY_STORE_KEY = 'frame_relay_v1';
@@ -1077,7 +1077,7 @@ function withHardTimeout(promise, ms, errMsg) {
             if (!current()) return;
             const fn = tc.function?.name || '';
             if (!VOICE_TOOLS_NO_A11Y.some(t => t.function?.name === fn)) throw new Error('该操作需要无障碍授权');
-            liveCaption = `正在调用「${fn}」…`;
+            liveCaption = `正在${CHAT_TOOL_META[fn]?.label || '执行操作'}…`;
             renderOverlay();
             const ex = await executeChatTool(fn, tc.function?.arguments || '{}', goal, hook);
             if (!current()) return;

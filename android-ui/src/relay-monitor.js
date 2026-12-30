@@ -143,7 +143,9 @@ function defaultRelayState() {
         activeModel: '',
         models: [],
         probeModels: [],
-        systemPrompt: '你是一个精准、简洁、实用的全能技术与生活助手。',
+        systemPrompt: '你是一个精准、简洁、实用的全能技术与生活助手。涉及开发工具时，只能改工作副本，不得修改运行中的 App；HTML/JS 轻应用可直接打包成 App 并由用户确认安装。',
+        devToolsEnabled: false,
+        mcpServers: '',
         temperature: 0.7
       }
     ],
@@ -915,6 +917,7 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     stationEditor=s ? {
       id:s.id, name:s.name, baseUrl:s.baseUrl, apiKey:s.apiKey,
       activeModel:s.activeModel, temperature:s.temperature??0.7, systemPrompt:s.systemPrompt,
+      devToolsEnabled:s.devToolsEnabled===true,
       models:[...(s.models||[])], probeModels:[...(s.probeModels||[])]
     } : {...defaultRelayState().stations[0],name:`站点 ${relayState.stations.length+1}`};
     renderRelayIfMounted();
@@ -1158,6 +1161,11 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     if (typedModel && !st.models.includes(typedModel)) st.models.unshift(typedModel);
     st.temperature = Number(container.querySelector('#cfg-st-temp').value || 0.7);
     st.systemPrompt = container.querySelector('#cfg-st-sys').value;
+    // 开发工具开关 / MCP 服务器已移到「设置 → Agent 中心」，这里若不存在就保留原值
+    const devToolsEl = container.querySelector('#cfg-dev-tools');
+    if (devToolsEl) st.devToolsEnabled = !!devToolsEl.checked;
+    const mcpEl = container.querySelector('#cfg-mcp-servers');
+    if (mcpEl) st.mcpServers = mcpEl.value || '';
     return true;
   }
 
@@ -1826,6 +1834,25 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     unmountRelay() { closeEditor();relayRoot = null; },
     unmountMonitor() { monitorRoot = null; editingServiceId = null; showServiceEditor = false; selectedBarDetail = null; },
     openRelaySubTab(sub) { relayState.subTab = sub; },
+    // 设置 → Agent 中心：读写当前站点的 Agent 扩展配置（开发工具总闸 / MCP 服务器）
+    getAgentConfig() {
+      const st = currentStation() || {};
+      return {
+        stationName: st.name || '默认站点',
+        devToolsEnabled: st.devToolsEnabled === true,
+        mcpServers: st.mcpServers || ''
+      };
+    },
+    setAgentConfig(patch = {}) {
+      const st = currentStation();
+      if (!st) return false;
+      const prev = { devToolsEnabled: st.devToolsEnabled, mcpServers: st.mcpServers };
+      if (Object.prototype.hasOwnProperty.call(patch, 'devToolsEnabled')) st.devToolsEnabled = patch.devToolsEnabled === true;
+      if (Object.prototype.hasOwnProperty.call(patch, 'mcpServers')) st.mcpServers = String(patch.mcpServers ?? '');
+      if (!saveRelay()) { Object.assign(st, prev); return false; }
+      renderRelayIfMounted();
+      return true;
+    },
     getBentoSummaries,getHomeData,resumeConversation,notices,setAlert,
     syncSchedules:background.sync
   };

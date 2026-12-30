@@ -1,3 +1,4 @@
 include ':app'
+include ':lite-shell'
 
 apply from: 'capacitor.settings.gradle'

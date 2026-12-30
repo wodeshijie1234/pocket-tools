@@ -461,6 +461,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(OtaUpdaterPlugin.class);
         registerPlugin(PhoneAgentPlugin.class);
         registerPlugin(ScheduledTaskPlugin.class);
+        registerPlugin(DevToolsPlugin.class);
         registerPlugin(CinemaPlayerPlugin.class);
         super.onCreate(savedInstanceState);
         if (bridge == null) return;

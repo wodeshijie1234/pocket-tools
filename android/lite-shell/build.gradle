@@ -1,0 +1,29 @@
+// Template WebView shell for on-device "light app" packaging (see LiteAppBuilder.java).
+// After changing anything here, rebuild and refresh the asset the app ships:/n//   ./gradlew :lite-shell:assembleRelease --offline
+//   cp lite-shell/build/outputs/apk/release/lite-shell-release-unsigned.apk app/src/main/assets/lite_shell.apk
+// (the asset is *.apk-ignored in git, so `git add -f` it; package name & label are patched at pack time).
+apply plugin: 'com.android.application'
+
+android {
+    namespace = 'com.framegif.lite'
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId 'com.framegif.lite'
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName '1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+    lint {
+        abortOnError false
+    }
+}

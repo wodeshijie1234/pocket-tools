@@ -30,14 +30,25 @@ export const AGENT_CAPABILITY_GROUPS = [
   },
   {
     id: 'chat_tools',
-    title: '对话内置工具（15 项直调）',
+    title: '对话助手能力（内置工具 + 远程 MCP）',
     items: [
       { name: '实时联网搜索 & 网页正文抓取', status: 'ready', desc: '查天气、新闻、排片、百科与文章总结，无需打开浏览器', example: '「查一下今天北京天气」' },
       { name: '文档与交互动画生成导出', status: 'ready', desc: '生成可预览 HTML/SVG 动画，或真实导出 Excel / Word / PDF / Markdown 到下载目录并一键分享', example: '「用 HTML+SVG 画个日落动画并保存」' },
       { name: '口袋影院搜片 & 全网去水印', status: 'ready', desc: '对话里直接搜剧播放，或粘贴抖音/小红书/B站口令解析无水印视频播放与存相册', example: '粘贴抖音分享口令直接发送' },
       { name: 'AI 绘图 & 表情包生成', status: 'ready', desc: '直接按中文描述生成高清图或表情包展示在对话里', example: '「画一张赛博朋克风格的小猫」' },
       { name: '实用随身工具联动', status: 'ready', desc: 'GitHub AI 热榜、服务/站点健康巡检、倒计时日程、二维码/Wi-Fi 码生成、牌局计分、一键跳转任意内置工具', example: '「给我的 Wi-Fi 生成二维码」「张三+20分」' },
-      { name: '系统分享直达新话题', status: 'ready', desc: '从微信、QQ、文件管理或相册「转发/分享」选中口袋妖怪，自动新开对话并将文件设为附件，输入需求即可发送执行', example: '微信长按文件 → 转发/用其他应用打开 → 口袋妖怪' }
+      { name: '系统分享直达新话题', status: 'ready', desc: '从微信、QQ、文件管理或相册「转发/分享」选中口袋妖怪，自动新开对话并将文件设为附件，输入需求即可发送执行', example: '微信长按文件 → 转发/用其他应用打开 → 口袋妖怪' },
+      { name: '工作副本沙箱编辑', status: 'ready', desc: '在设置 → Agent 中心开启开发工具后，助手可以在受控的工作副本里读取、检索、精确修改或新建文件，不触碰正在运行的 App；也能按需读取诊断日志与截屏', example: '「看看工作副本里有哪些项目」「把 xx 文件的标题改一下」' },
+      { name: '轻应用对话直出 APK', status: 'ready', desc: '用自然语言让它写一个轻量网页/小工具，用本机密钥签名并弹出安装确认。同一设备保留主应用时可更新同一路径的项目', example: '「帮我做一个贪吃蛇小游戏并打包成 APK」' },
+      { name: '自定义轻应用桌面图标', status: 'ready', desc: '直接用一句话让助手生成一张图保存到项目里，打包时自动裁成方形并替换为桌面图标，不传图标则用默认图标', example: '「给贪吃蛇画个图标，然后重新打包」' },
+      { name: '本地项目文件夹（项目组 → 话题）', status: 'ready', desc: '在侧边栏新建项目并指定手机上的任意文件夹作为项目根，项目组里的话题在该文件夹内读写文件和保存图片，检查点按项目独立保存；需在 Agent 中心开启「所有文件访问权限」', example: '侧边栏「对话」→ ＋新建项目 → 填名称和文件夹路径' },
+      { name: '项目规则文件 AGENTS.md / CLAUDE.md', status: 'ready', desc: '工作副本根目录放 AGENTS.md（或 CLAUDE.md），每轮对话自动带入，优先级低于系统安全边界与用户当前消息', example: '在工作副本根目录新建 AGENTS.md 写上项目约定' },
+      { name: '可扩展技能包（Skills）', status: 'ready', desc: '在工作副本的 skills/<名称>/SKILL.md 放一份说明书；任务正好匹配时助手会先读取完整说明再照做，不必每轮全量注入', example: '在 skills/weekly-report/SKILL.md 放周报模板后说「写份周报」' },
+      { name: '跨会话长期记忆', status: 'ready', desc: '对话里说「记住…」就追加一条写到工作副本的 MEMORY.md，新会话自动带入，重复内容自动去重', example: '「记住：以后回答别超过三句话」' },
+      { name: '多步骤任务清单', status: 'ready', desc: '遇到步骤较多的任务时，助手会自动列一份待办清单并随时更新进度，以卡片形式展示并随会话保存；简单一问一答不会列', example: '「帮我整理下本周要做的事并列个清单」' },
+      { name: '三种工作模式（默认 / 计划 / 问答）', status: 'ready', desc: '输入框左侧模式菜单或 Agent 中心切换：默认直接动手；计划模式先只读调研出方案，回复「批准执行」后自动切回默认模式并执行；问答模式不挂任何工具只回答', example: '模式切到「计划」→ 提需求 → 回复「批准执行」' },
+      { name: '编辑前自动检查点与一键回退', status: 'ready', desc: '每个项目保留最近 20 个检查点。每轮编辑前完整备份，超过 500 个文件或 16 MB 时停止写入。确认恢复后保留原目录', example: '「刚才改乱了，回退到最近一个检查点」' },
+      { name: '远程 MCP 工具接入', status: 'ready', desc: '在「设置 → Agent 中心 → MCP 服务器」按行填写「名称=URL」接入 Streamable HTTP 的 MCP 服务器，对话时自动发现并按需调用其工具（支持 JSON 与 SSE 两种响应）；未启用或不可达时静默跳过', example: '设置 → Agent 中心 → MCP 服务器填 名称=https://example.com/mcp' }
     ]
   },
   {

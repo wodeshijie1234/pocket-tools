@@ -10,7 +10,7 @@ export const choices={
   start:{home:'首页',monitor:'监控',chat:'对话',tools:'工具'},
   scope:{ai:'模型监控',http:'站点监控'}
 };
-const defaults={theme:'sky',mode:'light',font:'normal',start:'home',scope:'ai',haptics:true,history:true,preview:true,sound:true,vibration:true,vdBackend:true};
+const defaults={theme:'sky',mode:'light',font:'normal',start:'home',scope:'ai',haptics:true,history:true,preview:true,sound:true,vibration:true,vdBackend:true,starters:true};
 export function normalizePrefs(input) {
   const prefs={...defaults};
   for(const key of Object.keys(prefs)) {

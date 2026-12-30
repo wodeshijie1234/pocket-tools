@@ -240,3 +240,40 @@ html[data-font=larger] .home-latest b{font-size:17px}
   html[data-font=larger] .home-monitor-stack .monitor-info strong{font-size:12px}
   html[data-font=larger] .home-latest b{font-size:15px}
 }
+
+/* Agent 中心页面 */
+.agent-field{display:grid;gap:8px;padding:12px 0;border-bottom:1px solid var(--stroke)}
+.agent-field:last-child{border-bottom:0}
+.agent-field-title{font-size:0.88rem;font-weight:600;color:var(--text)}
+.agent-field textarea{width:100%;box-sizing:border-box;border:1px solid var(--stroke-2);border-radius:12px;background:var(--bg);color:var(--text);padding:10px 12px;font-size:0.82rem;line-height:1.5;resize:vertical;font-family:var(--mono,monospace)}
+.agent-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.agent-actions.is-single{grid-template-columns:1fr}
+.agent-actions .sys-hero-btn{min-height:36px}
+.agent-link-btn{flex:none;border:0;background:transparent;color:var(--text-3);font-size:0.76rem;cursor:pointer;padding:4px 2px}
+.agent-link-btn:active{opacity:.65}
+
+/* Agent 中心 → 个性化页面 */
+.pers-card{padding:0 14px}
+.pers-row{display:flex;align-items:center;gap:10px;min-height:56px;padding:11px 0;border-bottom:1px solid var(--stroke)}
+.pers-card>.pers-row:last-child{border-bottom:0}
+.pers-row-head{border-bottom:0}
+.pers-label{display:flex;flex-direction:column;align-items:flex-start;gap:2px;flex:1 1 0;min-width:0}
+.pers-label strong{font-size:0.9rem;line-height:1.45;font-weight:600;color:var(--text)}
+.pers-label small{font-size:0.74rem;line-height:1.45;color:var(--text-2)}
+#tool-content .sys-personalize .pers-input,#tool-content .sys-personalize .pers-select{flex:none;display:block;width:44%;max-width:180px;min-width:0;box-sizing:border-box;height:38px;padding:0 11px;border-radius:10px;border:1px solid var(--stroke-2);background:var(--bg);color:var(--text);font-size:0.84rem;line-height:36px;text-align:left;outline:none;resize:none}
+#tool-content .sys-personalize :is(.pers-input,.pers-select):focus{outline:none;border-color:var(--accent)}
+.pers-input::placeholder{color:var(--text-3)}
+#tool-content .sys-personalize .pers-select{appearance:none;-webkit-appearance:none;padding-right:26px;background-image:linear-gradient(45deg,transparent 50%,var(--text-2) 50%),linear-gradient(135deg,var(--text-2) 50%,transparent 50%);background-position:calc(100% - 15px) 16px,calc(100% - 10px) 16px;background-size:5px 5px,5px 5px;background-repeat:no-repeat}
+.pers-edit-btn{flex:none;height:32px;padding:0 14px;border-radius:10px;border:1px solid var(--stroke);background:var(--raise);color:var(--text);font-size:0.78rem;font-weight:600;cursor:pointer}
+.pers-edit-btn:active{opacity:.7}
+#tool-content .sys-personalize .pers-textarea{display:block;width:100%;box-sizing:border-box;margin:0 0 12px;padding:10px 12px;border-radius:12px;border:1px solid var(--stroke-2);background:var(--bg);color:var(--text);font-size:0.82rem;line-height:1.6;resize:vertical;outline:none}
+#tool-content .sys-personalize .pers-textarea[readonly]{background:transparent;border-color:var(--stroke);color:var(--text-2)}
+#tool-content .sys-personalize .pers-textarea:focus{outline:none;border-color:var(--accent)}
+.pers-card.is-editing{box-shadow:0 0 0 1px var(--accent)}
+.pers-edit-acts{display:flex;justify-content:flex-end;gap:8px;padding:0 0 12px}
+.pers-edit-acts[hidden]{display:none}
+.pers-edit-acts .sys-hero-btn{min-height:34px;padding:0 16px}
+.pers-row .sys-toggle-hit{min-width:0;margin-right:-4px}
+#tool-content .sys-personalize .pers-row .choice-trigger{flex:none;display:flex;align-items:center;justify-content:space-between;width:44%;max-width:180px;min-width:0;min-height:38px;height:38px;box-sizing:border-box;padding:0 9px 0 11px;border-radius:10px;border:1px solid var(--stroke-2);background:var(--bg);color:var(--text);font-size:0.84rem;font-weight:400;box-shadow:none;text-align:left}
+#tool-content .sys-personalize .pers-row .choice-trigger span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tool-content .sys-personalize .pers-row .choice-trigger svg{width:14px;height:14px;flex:none;color:var(--text-3)}
