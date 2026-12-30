@@ -170,6 +170,7 @@ async function buildMessages(thread, user, files, systemPrompt, end=thread.messa
     let budget = contextLimitTokens - reserve;
     if (budget < 0) throw new Error('本条消息或附件超过所选上下文，请缩短内容或调整上下文大小。');
     let sliceStart = end;
+    let excerpt;
     // Never extend a trimmed history with an over-budget question or an orphan answer.
     for (let i = end - 1; i > startBase; i--) {
       const question = thread.messages[i-1], answer = thread.messages[i];
@@ -177,17 +178,25 @@ async function buildMessages(thread, user, files, systemPrompt, end=thread.messa
       if (answer.stopped || answer.streaming) { i--; continue; }
       const cost = messageTokens(question) + messageTokens(answer);
       if (cost > budget) {
-        // 绝不因单条长文回复略超剩余预算就把整个历史裁成 0 条（导致模型失忆编造无关内容）：
-        // 若此前尚未保留任何有效轮次，则至少保留最近一条实质有效问答（超限时按预算保留头尾片段）。
-        if (sliceStart === end && answer.content && answer.content.trim().length > 0) {
-          sliceStart = --i;
+        // Only shorten the replayed answer. The original remains available for full document export.
+        const available = budget - messageTokens(question);
+        if (sliceStart === end && available >= 64 && answer.content?.trim()) {
+          const chars = Array.from(answer.content);
+          const sample = n => chars.slice(0, n).join('') + '\n…（中间内容已省略）…\n' + chars.slice(-n).join('');
+          let low = 0, high = Math.floor(chars.length / 2);
+          while (low < high) {
+            const mid = Math.ceil((low + high) / 2);
+            if (estimateTokens(sample(mid)) <= available) low = mid;
+            else high = mid - 1;
+          }
+          if (low) excerpt = [question, {...answer, content: sample(low), files: []}];
         }
         break;
       }
       budget -= cost;
       sliceStart = --i;
     }
-    history = thread.messages.slice(sliceStart, end);
+    history = excerpt || thread.messages.slice(sliceStart, end);
   }
   // A follow-up like “继续” needs the unanswered question. Only an explicit retry
   // resends a failed turn's attachments, which may have caused the rejection.

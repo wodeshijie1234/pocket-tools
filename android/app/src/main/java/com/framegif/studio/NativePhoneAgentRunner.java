@@ -72,11 +72,13 @@ public class NativePhoneAgentRunner {
 
     private static final String STT_URL = "https://api.siliconflow.cn/v1/audio/transcriptions";
     private static final String STT_WARM_URL = "https://api.siliconflow.cn/";
-    private static final String SF_CHAT_URL = "https://api.siliconflow.cn/v1/chat/completions";
-    private static final String SF_PLANNER_MODEL = "Qwen/Qwen3-VL-32B-Instruct";
-    private static final String STT_PRIMARY_MODEL = "Qwen/Qwen3-ASR-1.7B";
-    private static final String STT_FALLBACK_MODEL = "FunAudioLLM/SenseVoiceSmall";
+    private static final String STT_PRIMARY_MODEL = "FunAudioLLM/SenseVoiceSmall";
     private static final String STT_KEY = BuildConfig.SILICONFLOW_KEY;
+
+    private static final String ZP_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
+    private static final String ZP_TEXT_MODEL = "glm-4-flash";
+    private static final String ZP_VISION_MODEL = "glm-4v-flash";
+    private static final String ZP_KEY = BuildConfig.ZHIPU_KEY;
 
     private static final String DS_URL = "https://api.deepseek.com/chat/completions";
     private static final String DS_WARM_URL = "https://api.deepseek.com/";
@@ -3197,96 +3199,89 @@ public class NativePhoneAgentRunner {
         return requestPlan(sysPrompt,userSb.toString(),b64,attachImg,useReasoningStream,thoughtCb,AgentRules.wantsFile(goal) || dataReadTask);
     }
 
+    private static String normalizeChatEndpoint(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().replaceAll("/+$", "");
+        if (s.isEmpty()) return "";
+        if (s.endsWith("/chat/completions")) return s;
+        if (s.endsWith("/v1") || s.endsWith("/v4")) return s + "/chat/completions";
+        return s + "/v1/chat/completions";
+    }
+
     private JSONObject requestPlan(String sysPrompt,String input,String b64,boolean attachImg,
                                    boolean useReasoningStream,ThoughtCallback thoughtCb,boolean document) {
         final int planningGeneration=runGen.get();
         int maxTokens=document ? 4800 : 1600;
-        // No planner available at all (no chat override, no built-in keys): fail fast with clear guidance.
-        if (ovUrl.isEmpty() && STT_KEY.isEmpty() && DS_KEY.isEmpty()) {
-            throw new RuntimeException("手机助手还没有可用的大模型：请在「流式对话」右上角⚙配置接口和模型后再试（打开App等简单指令不受影响）");
-        }
+        android.content.SharedPreferences cb = appCtx.getSharedPreferences("pocket_custom_brain", Context.MODE_PRIVATE);
+        boolean customOn = cb.getBoolean("enabled", false);
 
-        // 极简双层分流：
-        // - 看图步骤 (attachImg=true)：优先硅基流动 Qwen3-VL-32B-Instruct（强制关闭思考链提速至 ~1.5s），失败回落 DeepSeek；
-        // - 纯文本读屏步骤 (attachImg=false)：优先 DeepSeek-Flash（~0.5s），失败回落硅基流动 Qwen3-VL-32B；
-        // - 仅当内置均不可用时，回落用户已配置的对话站点（彻底移除硬编码中转站冗余层）。
-        if (attachImg && !STT_KEY.isEmpty()) {
+        // 单主选极简架构（无任何备用层串联等待）：
+        // - 开启「自定义控机大脑」：仅走用户自定义接口/模型（推荐 DeepSeek deepseek-flash）；
+        // - 关闭（默认）：仅走内置永久免费智谱（纯文本 glm-4-flash / 看图 glm-4v-flash）。
+        if (customOn) {
+            String tUrl = normalizeChatEndpoint(cb.getString("textUrl", ""));
+            String tKey = cb.getString("textKey", "").trim();
+            String tModel = cb.getString("textModel", "").trim();
+            String vUrl = normalizeChatEndpoint(cb.getString("visionUrl", ""));
+            String vKey = cb.getString("visionKey", "").trim();
+            String vModel = cb.getString("visionModel", "").trim();
+            String url = attachImg && !vUrl.isEmpty() ? vUrl : tUrl;
+            String key = attachImg && !vKey.isEmpty() ? vKey : tKey;
+            String model = attachImg && !vModel.isEmpty() ? vModel : tModel;
+            if (url.isEmpty() || key.isEmpty() || model.isEmpty()) {
+                throw new RuntimeException("已开启「自定义控机大脑」，请在「设置 → 系统与授权管理」补全接口地址、密钥和模型");
+            }
             try {
                 JSONObject payload = new JSONObject();
-                payload.put("model", SF_PLANNER_MODEL);
+                payload.put("model", model);
                 payload.put("temperature", 0.1);
                 payload.put("max_tokens", maxTokens);
-                payload.put("chat_template_kwargs", new JSONObject().put("enable_thinking", false));
-                payload.put("messages", buildMessages(sysPrompt, input, b64));
-                String body = postJson(SF_CHAT_URL, STT_KEY, payload.toString(), 4500, document ? 45000 : 12000);
-                JSONObject act = parseLlmPlan(body);
-                if (act != null) { lastPlannerTag = "SF-32B"; return act; }
-            } catch (Throwable ignored) {}
-        }
-
-        if (planningGeneration!=runGen.get() || !sessionActive.get()) return null;
-        // Pure-text primary / Vision fallback A: Ultra-fast built-in DeepSeek-V4.1-Flash (~0.4-0.6s text)
-        if (!DS_KEY.isEmpty()) {
-            try {
-                JSONObject payload = new JSONObject();
-                payload.put("model", DS_MODEL);
-                payload.put("temperature", 0.1);
-                payload.put("response_format", new JSONObject().put("type", "json_object"));
-                payload.put("messages", buildMessages(sysPrompt, input, attachImg ? b64 : ""));
-
-                if (useReasoningStream) {
-                    payload.put("max_tokens", maxTokens);
-                    payload.put("reasoning_effort", "minimal");
-                    payload.put("stream", true);
-                    JSONObject act = postDeepSeekSseStream(DS_URL, DS_KEY, payload.toString(), 4500, document ? 45000 : 9500, thoughtCb);
-                    if (act != null) { lastPlannerTag = "DS-流"; return act; }
-                } else {
-                    payload.put("max_tokens", maxTokens);
+                if (url.contains("deepseek.com")) {
+                    payload.put("response_format", new JSONObject().put("type", "json_object"));
+                    if (useReasoningStream) {
+                        payload.put("reasoning_effort", "minimal");
+                        payload.put("stream", true);
+                        payload.put("messages", buildMessages(sysPrompt, input, attachImg ? b64 : ""));
+                        JSONObject act = postDeepSeekSseStream(url, key, payload.toString(), 4500, document ? 45000 : 12000, thoughtCb);
+                        if (act != null) { lastPlannerTag = "自定义:" + model; return act; }
+                        throw new RuntimeException("自定义控机大脑无有效返回");
+                    }
                     payload.put("thinking", new JSONObject().put("type", "disabled"));
-                    String body = postJson(DS_URL, DS_KEY, payload.toString(), 4500, document ? 45000 : 8500);
-                    JSONObject act = parseLlmPlan(body);
-                    if (act != null) { lastPlannerTag = "DS"; return act; }
+                } else if (url.contains("siliconflow.cn") || model.toLowerCase(Locale.ROOT).contains("qwen3")) {
+                    payload.put("chat_template_kwargs", new JSONObject().put("enable_thinking", false));
                 }
-            } catch (Throwable ignored) {}
+                payload.put("messages", buildMessages(sysPrompt, input, attachImg ? b64 : ""));
+                String body = postJson(url, key, payload.toString(), 4500, document ? 45000 : 12000);
+                JSONObject act = parseLlmPlan(body);
+                if (act != null) { lastPlannerTag = "自定义:" + model; return act; }
+                throw new RuntimeException("自定义控机大脑返回无法解析");
+            } catch (RuntimeException re) {
+                throw re;
+            } catch (Throwable t) {
+                throw new RuntimeException("自定义控机大脑调用失败：" + (t.getMessage() == null ? "请检查网络或配置" : t.getMessage()));
+            }
         }
 
         if (planningGeneration!=runGen.get() || !sessionActive.get()) return null;
-        // Pure-text fallback: SiliconFlow Qwen3-VL-32B-Instruct (no-thinking)
-        if (!attachImg && !STT_KEY.isEmpty()) {
-            try {
-                JSONObject payload = new JSONObject();
-                payload.put("model", SF_PLANNER_MODEL);
-                payload.put("temperature", 0.1);
-                payload.put("max_tokens", maxTokens);
-                payload.put("chat_template_kwargs", new JSONObject().put("enable_thinking", false));
-                payload.put("messages", buildMessages(sysPrompt, input, ""));
-                String body = postJson(SF_CHAT_URL, STT_KEY, payload.toString(), 4500, document ? 45000 : 12000);
-                JSONObject act = parseLlmPlan(body);
-                if (act != null) { lastPlannerTag = "SF-32B"; return act; }
-            } catch (Throwable ignored) {}
+        if (ZP_KEY.isEmpty()) {
+            throw new RuntimeException("未内置智谱密钥：请在「设置 → 系统与授权管理」开启「自定义控机大脑」并填写接口配置");
         }
-
-        if (planningGeneration!=runGen.get() || !sessionActive.get()) return null;
-        // Final fallback: User's configured chat station (only when built-in keys are absent or unavailable)
-        if (!ovUrl.isEmpty() && !ovKey.isEmpty() && !ovModel.isEmpty()) {
-            try {
-                JSONObject payload = new JSONObject();
-                payload.put("model", ovModel);
-                payload.put("max_tokens", maxTokens);
-                if (ovModel.matches("(?i).*(gpt-5|gpt-6|o1|o3|o4|reasoner|r1).*")) {
-                    payload.put("reasoning_effort", "low");
-                }
-                payload.put("messages", buildMessages(sysPrompt, input, (ovVision && attachImg) ? b64 : ""));
-                String body = postJson(ovUrl, ovKey, payload.toString(), 4500, document ? 45000 : 12000);
-                JSONObject act = parseLlmPlan(body);
-                if (act != null) { lastPlannerTag = "站点:" + ovModel; return act; }
-            } catch (Throwable ignored) {}
+        try {
+            String model = attachImg ? ZP_VISION_MODEL : ZP_TEXT_MODEL;
+            JSONObject payload = new JSONObject();
+            payload.put("model", model);
+            payload.put("temperature", 0.1);
+            payload.put("max_tokens", maxTokens);
+            payload.put("messages", buildMessages(sysPrompt, input, attachImg ? b64 : ""));
+            String body = postJson(ZP_URL, ZP_KEY, payload.toString(), 4500, document ? 45000 : 12000);
+            JSONObject act = parseLlmPlan(body);
+            if (act != null) { lastPlannerTag = attachImg ? "ZP-4V" : "ZP-4F"; return act; }
+            throw new RuntimeException("智谱模型返回无法解析");
+        } catch (RuntimeException re) {
+            throw re;
+        } catch (Throwable t) {
+            throw new RuntimeException("智谱控机请求失败：" + (t.getMessage() == null ? "请稍后重试" : t.getMessage()));
         }
-
-        boolean hasAnyKey = !ovKey.isEmpty() || !STT_KEY.isEmpty() || !DS_KEY.isEmpty();
-        throw new RuntimeException(hasAnyKey
-                ? "思考超时，请再说一次"
-                : "手机助手还没有可用的大模型：请在「流式对话」右上角⚙配置接口和模型后再试（打开App等简单指令不受影响）");
     }
 
     private JSONArray buildMessages(String sys, String userText, String imgB64) throws Exception {
@@ -3407,44 +3402,14 @@ public class NativePhoneAgentRunner {
      * 强制短连接防 VPN/5G 闲置陈旧套接字假超时；遇 402/403/网络波动自动秒切免费 SenseVoiceSmall 兜底重试。
      */
     private String transcribeWavStandby(byte[] wavBytes) throws Exception {
-        long now = System.currentTimeMillis();
-        if (now >= qwenSttDisabledUntilMs) {
-            try {
-                lastSttTag = "Qwen3";
-                return transcribeWavWithModel(wavBytes, STT_PRIMARY_MODEL, 9000, true);
-            } catch (Exception firstErr) {
-                if (staleWorker()) throw firstErr;
-                String msg = firstErr.getMessage() == null ? "" : firstErr.getMessage();
-                if (msg.contains("402") || msg.contains("403")) {
-                    qwenSttDisabledUntilMs = System.currentTimeMillis() + 600_000L;
-                }
-            }
-        }
         lastSttTag = "SV";
-        return transcribeWavWithModel(wavBytes, STT_FALLBACK_MODEL, 10000, true);
+        return transcribeWavWithModel(wavBytes, STT_PRIMARY_MODEL, 9000, true);
     }
 
-    /**
-     * Primary: Flagship Qwen/Qwen3-ASR-1.7B (~370ms, per-second billing).
-     * Auto-Fallback: Free FunAudioLLM/SenseVoiceSmall if balance runs out (HTTP 402) or error.
-     */
+    /** 单主选免费语音听写：FunAudioLLM/SenseVoiceSmall（无备用层）。 */
     private String transcribeWavSmart(byte[] wavBytes) throws Exception {
-        long now = System.currentTimeMillis();
-        if (now >= qwenSttDisabledUntilMs) {
-            try {
-                String txt = transcribeWavWithModel(wavBytes, STT_PRIMARY_MODEL, 8000, false);
-                lastSttTag = "Qwen3";
-                return txt;
-            } catch (Throwable primaryErr) {
-                String msg = primaryErr.getMessage() == null ? "" : primaryErr.getMessage();
-                if (msg.contains("402") || msg.contains("403")) {
-                    qwenSttDisabledUntilMs = System.currentTimeMillis() + 600_000L;
-                    trace("💡 已自动切换备用听写通道");
-                }
-            }
-        }
         lastSttTag = "SV";
-        return transcribeWavWithModel(wavBytes, STT_FALLBACK_MODEL, 10000, true);
+        return transcribeWavWithModel(wavBytes, STT_PRIMARY_MODEL, 9000, true);
     }
 
     private String transcribeWavWithModel(byte[] wavBytes, String modelName, int readMs) throws Exception {
@@ -3675,28 +3640,33 @@ public class NativePhoneAgentRunner {
                     + "只输出一行JSON：{\"isChatPage\":true,\"chatTitle\":\"顶部标题原文\"}；若当前是消息列表/首页/搜索页而非具体聊天窗口，输出 {\"isChatPage\":false,\"chatTitle\":\"\"}。";
             String user = "请核对截图顶部聊天标题栏：";
             String body = null;
-            if (!STT_KEY.isEmpty()) {
-                try {
+            android.content.SharedPreferences cb = appCtx.getSharedPreferences("pocket_custom_brain", Context.MODE_PRIVATE);
+            if (cb.getBoolean("enabled", false)) {
+                String vUrl = normalizeChatEndpoint(cb.getString("visionUrl", ""));
+                if (vUrl.isEmpty()) vUrl = normalizeChatEndpoint(cb.getString("textUrl", ""));
+                String vKey = cb.getString("visionKey", "").trim();
+                if (vKey.isEmpty()) vKey = cb.getString("textKey", "").trim();
+                String vModel = cb.getString("visionModel", "").trim();
+                if (vModel.isEmpty()) vModel = cb.getString("textModel", "").trim();
+                if (!vUrl.isEmpty() && !vKey.isEmpty() && !vModel.isEmpty()) {
                     JSONObject p = new JSONObject();
-                    p.put("model", SF_PLANNER_MODEL);
+                    p.put("model", vModel);
                     p.put("temperature", 0.0);
                     p.put("max_tokens", 80);
-                    p.put("chat_template_kwargs", new JSONObject().put("enable_thinking", false));
+                    if (vUrl.contains("deepseek.com")) p.put("thinking", new JSONObject().put("type", "disabled"));
+                    else if (vUrl.contains("siliconflow.cn") || vModel.toLowerCase(Locale.ROOT).contains("qwen3")) {
+                        p.put("chat_template_kwargs", new JSONObject().put("enable_thinking", false));
+                    }
                     p.put("messages", buildMessages(sys, user, b64));
-                    body = postJson(SF_CHAT_URL, STT_KEY, p.toString(), 4000, 9000);
-                } catch (Throwable ignored) {}
-            }
-            if ((body == null || body.isEmpty()) && !DS_KEY.isEmpty()) {
-                try {
-                    JSONObject p = new JSONObject();
-                    p.put("model", DS_MODEL);
-                    p.put("temperature", 0.0);
-                    p.put("max_tokens", 80);
-                    p.put("thinking", new JSONObject().put("type", "disabled"));
-                    p.put("response_format", new JSONObject().put("type", "json_object"));
-                    p.put("messages", buildMessages(sys, user, b64));
-                    body = postJson(DS_URL, DS_KEY, p.toString(), 4000, 8000);
-                } catch (Throwable ignored) {}
+                    body = postJson(vUrl, vKey, p.toString(), 4000, 9000);
+                }
+            } else if (!ZP_KEY.isEmpty()) {
+                JSONObject p = new JSONObject();
+                p.put("model", ZP_VISION_MODEL);
+                p.put("temperature", 0.0);
+                p.put("max_tokens", 80);
+                p.put("messages", buildMessages(sys, user, b64));
+                body = postJson(ZP_URL, ZP_KEY, p.toString(), 4000, 9000);
             }
             if (body == null || body.isEmpty()) return false;
             JSONObject obj = parseLlmPlan(body);

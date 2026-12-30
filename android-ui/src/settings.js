@@ -170,6 +170,7 @@ function agentSummary(net) {
 }
 function home(p,alerts,net){
   const wake=getWakeWordCfg();
+  const cbCfg=readCustomBrain();
   return [
     `<section class="sys-hero-card">
       <div class="sys-hero-top">
@@ -188,6 +189,18 @@ function home(p,alerts,net){
       `<div class="sys-option">${voiceHelpBtn('voiceLevel','语音灵敏度')}
       <div class="sys-pick" role="group" aria-label="语音灵敏度">${voiceLevels.map((name,i)=>
         `<button type="button" data-voice-level="${i}" aria-pressed="${i===voiceLevel}">${name}</button>`).join('')}</div></div>`),
+    section('控机大脑',
+      toggle('customBrain', '自定义控机大脑', cbCfg.enabled,
+        cbCfg.enabled ? '已启用自定义控机大脑' : '关闭时使用内置默认控机大脑') +
+      (cbCfg.enabled ? `<div style="padding:10px 14px 14px;display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--stroke)">
+        <label class="field-group"><span>控机接口地址 (Base URL)</span><input type="url" id="cb-text-url" value="${escAttr(cbCfg.textUrl)}" placeholder="https://api.example.com" autocapitalize="off" spellcheck="false" /></label>
+        <label class="field-group"><span>控机 API Key</span><input type="password" id="cb-text-key" value="${escAttr(cbCfg.textKey)}" placeholder="sk-..." autocapitalize="off" spellcheck="false" /></label>
+        <label class="field-group"><span>纯文本控机模型</span><input type="text" id="cb-text-model" value="${escAttr(cbCfg.textModel)}" placeholder="填写文本模型 ID" autocapitalize="off" /></label>
+        <label class="field-group"><span>看图视觉模型（可选，留空复用上方模型）</span><input type="text" id="cb-vision-model" value="${escAttr(cbCfg.visionModel)}" placeholder="填写视觉模型 ID" autocapitalize="off" /></label>
+        <label class="field-group"><span>看图接口地址（可选，留空复用上方地址）</span><input type="url" id="cb-vision-url" value="${escAttr(cbCfg.visionUrl)}" placeholder="留空复用上方接口地址" autocapitalize="off" spellcheck="false" /></label>
+        <label class="field-group"><span>看图 API Key（可选，留空复用上方密钥）</span><input type="password" id="cb-vision-key" value="${escAttr(cbCfg.visionKey)}" placeholder="留空复用上方密钥" autocapitalize="off" spellcheck="false" /></label>
+        <div><button type="button" class="accent-sm" data-sys="custom-brain-save">保存控机大脑配置</button></div>
+      </div>` : '')),
     section('系统与偏好',
       categories('auth',ShieldCheck,'teal','5 项核心权限、Shizuku 后台虚拟屏与防杀保活')+
       categories('appearance',Palette,'violet',`${choices.theme[p.theme]}配色 · ${choices.mode[p.mode]} · ${choices.font[p.font]}字号 · 启动与触觉偏好`)+
@@ -198,7 +211,28 @@ function home(p,alerts,net){
       categories('storage',Database,'rose','空间统计、清缓存与加密备份')+
       categories('about',Info,'violet',`检查更新（当前 v${version}）、更新日志与贡献者`))
   ].join('');
+};
+const CUSTOM_BRAIN_KEY = 'pocket.custom_brain.v1';
+function readCustomBrain() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CUSTOM_BRAIN_KEY) || 'null');
+    return {
+      enabled: Boolean(raw?.enabled),
+      textUrl: String(raw?.textUrl || ''),
+      textKey: String(raw?.textKey || ''),
+      textModel: String(raw?.textModel || ''),
+      visionUrl: String(raw?.visionUrl || ''),
+      visionKey: String(raw?.visionKey || ''),
+      visionModel: String(raw?.visionModel || '')
+    };
+  } catch {
+    return { enabled: false, textUrl: '', textKey: '', textModel: '', visionUrl: '', visionKey: '', visionModel: '' };
+  }
 }
+function writeCustomBrain(cfg) {
+  try { localStorage.setItem(CUSTOM_BRAIN_KEY, JSON.stringify(cfg)); } catch {}
+}
+
 function personalizeSummary() {
   const per = loadPersonalize();
   const bits = [];
@@ -1072,6 +1106,14 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
           } else if(key==='vdBackend') {
             await PhoneAgent.setVdEnabled?.({enabled:enable}).catch?.(()=>null);
             setPref(key,enable);
+          } else if(key==='customBrain') {
+            const cur = readCustomBrain();
+            const next = { ...cur, enabled: enable };
+            writeCustomBrain(next);
+            await PhoneAgent.setCustomBrainConfig?.(next).catch?.(()=>null);
+            showToast(enable ? '已开启自定义控机大脑' : '已切回默认控机大脑');
+            redraw();
+            return;
           } else {setPref(key,enable);refresh();}
           redraw();return;
         }
@@ -1113,6 +1155,26 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
           case 'permission': case 'channel': await net.notices.permission(action==='permission');redraw();break;
           case 'sync': await net.syncSchedules();redraw();break;
           case 'auth-refresh': await refreshAuth();showToast('已刷新权限状态');break;
+          case 'custom-brain-save': {
+            const cur = readCustomBrain();
+            const next = {
+              enabled: true,
+              textUrl: (pane.querySelector('#cb-text-url')?.value || '').trim(),
+              textKey: (pane.querySelector('#cb-text-key')?.value || '').replace(/[\u200B-\u200D\uFEFF\s]+/g, '').replace(/^Bearer/i, ''),
+              textModel: (pane.querySelector('#cb-text-model')?.value || '').trim(),
+              visionUrl: (pane.querySelector('#cb-vision-url')?.value || '').trim(),
+              visionKey: (pane.querySelector('#cb-vision-key')?.value || '').replace(/[\u200B-\u200D\uFEFF\s]+/g, '').replace(/^Bearer/i, ''),
+              visionModel: (pane.querySelector('#cb-vision-model')?.value || '').trim()
+            };
+            if (!next.textUrl || !next.textKey || !next.textModel) {
+              showToast('请至少填写控机接口地址、API Key 和纯文本控机模型', true);
+              break;
+            }
+            writeCustomBrain(next);
+            await PhoneAgent.setCustomBrainConfig?.(next).catch?.(()=>null);
+            showToast('已保存自定义控机大脑配置');
+            break;
+          }
           case 'auth-a11y': await PhoneAgent.openAccessibilitySettings?.().catch?.(() => Device.open({ page: 'accessibility' }));break;
           case 'shizuku-auth': {
             const sr = await PhoneAgent.requestShizukuPermission?.().catch?.(e => ({ granted: false, error: e?.message || '' })) || {};

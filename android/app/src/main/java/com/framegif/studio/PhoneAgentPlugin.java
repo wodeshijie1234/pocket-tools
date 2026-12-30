@@ -54,6 +54,14 @@ public class PhoneAgentPlugin extends Plugin {
     private static final ExecutorService IO = Executors.newCachedThreadPool();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private SpeechRecognizer recognizer;
+    private volatile boolean dictating;
+    private final Runnable dictationTimeout = () -> {
+        if (!dictating) return;
+        JSObject event = new JSObject();
+        event.put("message", "语音识别超时，请重试");
+        notifyListeners("voiceError", event);
+        finishDictation();
+    };
     private final AtomicBoolean recordingAudio = new AtomicBoolean(false);
     private final AtomicBoolean discardAudio = new AtomicBoolean(false);
     private final AtomicInteger captureSeq = new AtomicInteger(0);
@@ -395,7 +403,7 @@ public class PhoneAgentPlugin extends Plugin {
 
             @Override
             public void onRequestListen(boolean manual) {
-                if (!hasMicPermission()) return;
+                if (dictating || !hasMicPermission()) return;
                 final int reqId = listenReqSeq.incrementAndGet();
                 IO.execute(() -> {
                     long[] delays = { 450L, 650L, 900L, 1200L, 1500L, 1800L, 2200L, 2500L };
@@ -525,6 +533,7 @@ public class PhoneAgentPlugin extends Plugin {
     @Override
     protected void handleOnResume() {
         super.handleOnResume();
+        if (dictating) return;
         // Returning to foreground guarantees Android grants mic access & MICROPHONE FGS:
         // if FGS was downgraded to specialUse while in background, re-promote it cleanly on resume!
         if (nativeRunner != null && nativeRunner.isWaitingForWakeWord() && hasMicPermission()
@@ -966,29 +975,42 @@ public class PhoneAgentPlugin extends Plugin {
             return;
         }
         mainHandler.post(() -> {
+            if (dictating || (nativeRunner != null && nativeRunner.isActivelyListening())
+                    || (recordingAudio.get() && (nativeRunner == null || !nativeRunner.isWaitingForWakeWord()))) {
+                call.reject("麦克风正在使用，请先结束录音或语音控机");
+                return;
+            }
             try {
-                destroyRecognizerLocked();
+                // 暂让待命录音，作废尚未执行的抢麦重试。保留唤醒会话本身。
+                dictating = true;
+                listenReqSeq.incrementAndGet();
+                stopAudioCaptureInternal(true);
                 if (hasCloud) {
                     recognizer = SpeechRecognizer.createSpeechRecognizer(getContext());
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(getContext());
                 }
                 if (recognizer == null) {
+                    finishDictation();
                     call.reject("无法初始化语音识别器");
                     return;
                 }
+                final SpeechRecognizer owner = recognizer;
                 recognizer.setRecognitionListener(new RecognitionListener() {
                     @Override public void onReadyForSpeech(Bundle params) {
+                        if (recognizer != owner) return;
                         JSObject e = new JSObject();
                         e.put("state", "ready");
                         notifyListeners("voiceState", e);
                     }
                     @Override public void onBeginningOfSpeech() {
+                        if (recognizer != owner) return;
                         JSObject e = new JSObject();
                         e.put("state", "speaking");
                         notifyListeners("voiceState", e);
                     }
                     @Override public void onRmsChanged(float rmsdB) {
+                        if (recognizer != owner) return;
                         float norm = Math.max(0f, Math.min(1f, (rmsdB + 2f) / 12f));
                         JSObject e = new JSObject();
                         e.put("level", norm);
@@ -996,19 +1018,22 @@ public class PhoneAgentPlugin extends Plugin {
                     }
                     @Override public void onBufferReceived(byte[] buffer) {}
                     @Override public void onEndOfSpeech() {
+                        if (recognizer != owner) return;
                         JSObject e = new JSObject();
                         e.put("state", "processing");
                         notifyListeners("voiceState", e);
                     }
                     @Override public void onError(int error) {
+                        if (recognizer != owner) return;
                         JSObject e = new JSObject();
                         e.put("code", error);
                         e.put("recoverable", error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT);
                         e.put("message", mapSpeechError(error));
                         notifyListeners("voiceError", e);
-                        destroyRecognizerLocked();
+                        finishDictation();
                     }
                     @Override public void onResults(Bundle results) {
+                        if (recognizer != owner) return;
                         ArrayList<String> list = results == null ? null
                                 : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                         float[] scores = results == null ? null
@@ -1028,9 +1053,10 @@ public class PhoneAgentPlugin extends Plugin {
                         e.put("text", best);
                         e.put("final", true);
                         notifyListeners("voiceResult", e);
-                        destroyRecognizerLocked();
+                        finishDictation();
                     }
                     @Override public void onPartialResults(Bundle partialResults) {
+                        if (recognizer != owner) return;
                         ArrayList<String> list = partialResults == null ? null
                                 : partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                         String text = (list != null && !list.isEmpty()) ? list.get(0) : "";
@@ -1053,11 +1079,13 @@ public class PhoneAgentPlugin extends Plugin {
                 intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L);
                 intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
                 intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 900L);
+                mainHandler.postDelayed(dictationTimeout, 65000L);
                 recognizer.startListening(intent);
                 JSObject ret = new JSObject();
                 ret.put("ok", true);
                 call.resolve(ret);
             } catch (Throwable t) {
+                finishDictation();
                 call.reject("启动语音识别失败: " + t.getMessage());
             }
         });
@@ -1067,7 +1095,13 @@ public class PhoneAgentPlugin extends Plugin {
     public void stopVoiceInput(PluginCall call) {
         mainHandler.post(() -> {
             if (recognizer != null) {
-                try { recognizer.stopListening(); } catch (Throwable ignored) {}
+                if (Boolean.TRUE.equals(call.getBoolean("cancel", false))) {
+                    finishDictation();
+                } else {
+                    mainHandler.removeCallbacks(dictationTimeout);
+                    mainHandler.postDelayed(dictationTimeout, 4500L);
+                    try { recognizer.stopListening(); } catch (Throwable ignored) { dictationTimeout.run(); }
+                }
             }
             JSObject ret = new JSObject();
             ret.put("ok", true);
@@ -1382,6 +1416,7 @@ public class PhoneAgentPlugin extends Plugin {
     private String startAudioCaptureInternal(boolean bargeInMode, int reqId, boolean manual, int captureId) {
         synchronized (audioLock) {
             final boolean nativeCapture = reqId != 0;
+            if (dictating) return nativeCapture ? null : "请先结束对话语音输入";
             if (nativeCapture && (reqId != listenReqSeq.get() || nativeRunner == null
                     || !nativeRunner.shouldListenOnResume() || !hasMicPermission())) return null;
             stopAudioCaptureInternal(true);
@@ -1893,12 +1928,23 @@ public class PhoneAgentPlugin extends Plugin {
         }
     }
 
-    private void destroyRecognizerLocked() {
-        if (recognizer != null) {
-            try { recognizer.cancel(); } catch (Throwable ignored) {}
-            try { recognizer.destroy(); } catch (Throwable ignored) {}
-            recognizer = null;
+    private void finishDictation() {
+        destroyRecognizerLocked();
+        // 待命时 sessionActive 也为 true。仅恢复仍需要收音的会话，不重启已关闭的唤醒。
+        if (nativeRunner != null && nativeRunner.shouldListenOnResume() && hasMicPermission()) {
+            nativeRunner.resumeListeningOnForeground("dictation_end");
         }
+    }
+
+    private void destroyRecognizerLocked() {
+        mainHandler.removeCallbacks(dictationTimeout);
+        SpeechRecognizer old = recognizer;
+        recognizer = null;
+        if (old != null) {
+            try { old.cancel(); } catch (Throwable ignored) {}
+            try { old.destroy(); } catch (Throwable ignored) {}
+        }
+        dictating = false;
     }
 
     @PluginMethod
@@ -2152,6 +2198,51 @@ public class PhoneAgentPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("ok", true);
         ret.put("level", lvl);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void setCustomBrainConfig(PluginCall call) {
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        String textUrl = call.getString("textUrl", "").trim();
+        String textKey = call.getString("textKey", "").trim();
+        String textModel = call.getString("textModel", "").trim();
+        String visionUrl = call.getString("visionUrl", "").trim();
+        String visionKey = call.getString("visionKey", "").trim();
+        String visionModel = call.getString("visionModel", "").trim();
+        try {
+            getContext().getApplicationContext()
+                    .getSharedPreferences("pocket_custom_brain", Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean("enabled", enabled)
+                    .putString("textUrl", textUrl)
+                    .putString("textKey", textKey)
+                    .putString("textModel", textModel)
+                    .putString("visionUrl", visionUrl)
+                    .putString("visionKey", visionKey)
+                    .putString("visionModel", visionModel)
+                    .apply();
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("enabled", enabled);
+            call.resolve(ret);
+        } catch (Throwable t) {
+            call.reject(t.getMessage() == null ? "保存失败" : t.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void getCustomBrainConfig(PluginCall call) {
+        android.content.SharedPreferences sp = getContext().getApplicationContext()
+                .getSharedPreferences("pocket_custom_brain", Context.MODE_PRIVATE);
+        JSObject ret = new JSObject();
+        ret.put("enabled", sp.getBoolean("enabled", false));
+        ret.put("textUrl", sp.getString("textUrl", ""));
+        ret.put("textKey", sp.getString("textKey", ""));
+        ret.put("textModel", sp.getString("textModel", ""));
+        ret.put("visionUrl", sp.getString("visionUrl", ""));
+        ret.put("visionKey", sp.getString("visionKey", ""));
+        ret.put("visionModel", sp.getString("visionModel", ""));
         call.resolve(ret);
     }
 

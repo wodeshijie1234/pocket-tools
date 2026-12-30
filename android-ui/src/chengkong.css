@@ -353,13 +353,17 @@ button:active:enabled {transform:scale(.985)}
   .health-badge {font-size:0.66667rem;padding-inline:6px}
 }
 /* Conversation */
-.chat-top .thread-head {display:grid;grid-template-columns:1fr minmax(0,1.4fr) 1fr;margin:0;min-height:42px;gap:2px}
+.chat-top .thread-head {display:grid;grid-template-columns:42px minmax(0,1fr) 108px;margin:0;min-height:42px;gap:2px}
 .chat-top .chat-title {font-size:1.13333rem}
+.chat-top .chat-title-box {transform:translateX(-7px)}
 #chat-list-btn {width:38px;justify-content:flex-start;padding:0}
 .chat-header-actions {justify-content:flex-end;gap:1px}
-.chat-header-actions button {flex:none;width:33px;padding:0}
+.chat-header-actions>button {flex:none;width:34px;padding:0}
+.chat-header-actions .chat-header-menu-panel button {width:100%;padding:0 10px}
 .chat-top button svg {width:20px;height:20px;stroke-width:1.65}
-#chat-config-btn,#chat-list-btn,#relay-clear-chat {color:var(--accent)}
+.chat-top .chat-header-menu-panel button svg {width:17px;height:17px}
+.chat-top .chat-search-row button svg {width:16px;height:16px}
+#chat-list-btn {color:var(--accent)}
 #relay-clear-chat svg {width:16px;height:16px}
 .chat-bubble.is-ai {margin:5px 0 24px;padding:0;box-shadow:none;background:none;color:var(--text)}
 .is-user .chat-role {display:none}
@@ -373,8 +377,13 @@ button:active:enabled {transform:scale(.985)}
 #tool-content .chat-actions [data-picker=chat-effort] {background:var(--sage);color:var(--accent)}
 #tool-content .chat-actions .send-btn {background:var(--accent)}
 @media(max-width:380px) {
-  .chat-top .thread-head {grid-template-columns:89px minmax(0,1fr) 89px}
-  .chat-header-actions button {width:29px}
+  .chat-top .thread-head {grid-template-columns:38px minmax(0,1fr) 102px}
+  .chat-header-actions>button {width:32px}
+}
+@media(max-width:340px) {
+  .chat-top .thread-head {grid-template-columns:34px minmax(0,1fr) 96px}
+  .chat-header-actions>button {width:30px}
+  #chat-search-count {min-width:36px;font-size:.66rem}
 }
 
 #tool-content .relay-pane .chat-bubble.is-user .chat-msg-text {line-height:1.65}

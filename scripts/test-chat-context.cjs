@@ -36,6 +36,10 @@ async function main(){
   const tail=await buildMessages(thread(history),current('继续'),[],'');
   assert.doesNotMatch(tail[0].content,/第3题/);
   assert.match(tail[0].content,/第4题.*第9题.*继续/s);
+  const longAnswer='开头'+'文'.repeat(12000)+'结尾';
+  const clipped=await buildMessages(thread([current('写一篇长文'),{role:'assistant',content:longAnswer}]),current('继续'),[],'',2,4096);
+  assert.match(clipped[1].content,/^开头.*中间内容已省略.*结尾$/s);
+  assert.ok(clipped[1].content.length * 0.75 < 4096 * 0.85);
   const big=thread([current('字'.repeat(50000)),{role:'assistant',content:'词'.repeat(50000)}]);
   assert.deepEqual(await buildMessages(big,current('继续'),[],'',2,32768),[{role:'user',content:'继续'}]);
   assert.equal((await buildMessages(big,current('继续'),[],'',2,131072)).length,3);

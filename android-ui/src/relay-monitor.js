@@ -146,7 +146,12 @@ function defaultRelayState() {
         systemPrompt: '你是一个精准、简洁、实用的全能技术与生活助手。涉及开发工具时，只能改工作副本，不得修改运行中的 App；HTML/JS 轻应用可直接打包成 App 并由用户确认安装。',
         devToolsEnabled: false,
         mcpServers: '',
-        temperature: 0.7
+        temperature: 0.7,
+        imageGenEnabled: false,
+        imageGenUrl: '',
+        imageGenKey: '',
+        imageGenModel: '',
+        imageGenModels: []
       }
     ],
     probeResults: {}
@@ -778,6 +783,28 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     showToast(`成功同步 ${st.models.length} 个可用模型并已自动保存 (${result.totalMs}ms)`);
   }
 
+  async function fetchImageModels() {
+    const st = stationEditor;
+    const base = st.imageGenUrl || st.baseUrl;
+    const token = st.imageGenKey || st.apiKey;
+    if (!base) {
+      showToast('请先填写生图接口地址或上方站点地址', true);
+      return;
+    }
+    showToast('正在拉取生图模型列表…');
+    const result = await listRelayModels(base, token);
+    if (stationEditor !== st || !relayRoot) return;
+    if (result.error) return showToast(result.error + '，也可手动输入生图模型 ID', true);
+    st.imageGenModels = result.models;
+    if (!st.imageGenModel && st.imageGenModels.length) {
+      const likely = st.imageGenModels.find(m => /flux|image|kolors|sd|dall|ideogram|seedream|imagen|z-image|wanx|cogview|midjourney/i.test(m));
+      st.imageGenModel = likely || st.imageGenModels[0];
+    }
+    commitEditor(false, false);
+    renderRelayIfMounted();
+    showToast(`成功拉取 ${st.imageGenModels.length} 个模型 (${result.totalMs}ms)`);
+  }
+
   async function runModelBenchmarks() {
     const st = currentStation();
     if (!st.baseUrl || !st.apiKey) {
@@ -918,6 +945,8 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
       id:s.id, name:s.name, baseUrl:s.baseUrl, apiKey:s.apiKey,
       activeModel:s.activeModel, temperature:s.temperature??0.7, systemPrompt:s.systemPrompt,
       devToolsEnabled:s.devToolsEnabled===true,
+      imageGenEnabled:Boolean(s.imageGenEnabled), imageGenUrl:s.imageGenUrl||'', imageGenKey:s.imageGenKey||'', imageGenModel:s.imageGenModel||'',
+      imageGenModels:[...(s.imageGenModels||[])],
       models:[...(s.models||[])], probeModels:[...(s.probeModels||[])]
     } : {...defaultRelayState().stations[0],name:`站点 ${relayState.stations.length+1}`};
     renderRelayIfMounted();
@@ -1101,6 +1130,32 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
                 <span>系统提示词 (System Prompt)</span>
                 <textarea id="cfg-st-sys" rows="2" placeholder="可选系统角色设定">${esc(st.systemPrompt || '')}</textarea>
               </label>
+              <div class="field-group" style="margin-top:6px;padding:10px 12px;border-radius:12px;background:var(--raise,rgba(15,23,42,.04));border:1px solid var(--stroke)">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;margin:0">
+                  <input type="checkbox" id="cfg-st-img-on" ${st.imageGenEnabled ? 'checked' : ''} style="width:17px;height:17px;accent-color:var(--accent,#2563eb)" />
+                  <span>启用对话生图</span>
+                </label>
+                <div id="cfg-st-img-fields" ${st.imageGenEnabled ? '' : 'hidden'} style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
+                  <label class="field-group">
+                    <span>生图 API Key（留空复用上方密钥）</span>
+                    <input type="${showApiKey ? 'text' : 'password'}" id="cfg-st-img-key" value="${esc(st.imageGenKey || '')}" placeholder="sk-..." autocapitalize="off" spellcheck="false" />
+                  </label>
+                  <div class="two-col-fields">
+                    <label class="field-group">
+                      <span>生图接口地址（可选）</span>
+                      <input type="url" id="cfg-st-img-url" value="${esc(st.imageGenUrl || '')}" placeholder="留空复用上方站点地址" autocapitalize="off" spellcheck="false" />
+                    </label>
+                    <label class="field-group">
+                      <span>生图模型 ID（可选）</span>
+                      <input type="text" id="cfg-st-img-model" value="${esc(st.imageGenModel || '')}" placeholder="如 flux / gpt-image-1" autocapitalize="off" />
+                    </label>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                    <button type="button" class="glass-btn" id="cfg-fetch-img-models">拉取生图模型${st.imageGenModels?.length ? ` (${st.imageGenModels.length})` : ''}</button>
+                  </div>
+                  ${st.imageGenModels?.length ? `<div class="model-directory" style="max-height:130px;overflow:auto">${st.imageGenModels.slice(0, 60).map(m => `<button type="button" class="selectable-chip ${m === st.imageGenModel ? 'on' : ''}" data-select-img-model="${esc(m)}">${esc(m)}</button>`).join('')}</div>` : ''}
+                </div>
+              </div>
             </div>
 
             <p class="muted-note">请使用可信的 HTTPS 地址。HTTP 会以明文传输密钥和对话。</p>
@@ -1166,6 +1221,14 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     if (devToolsEl) st.devToolsEnabled = !!devToolsEl.checked;
     const mcpEl = container.querySelector('#cfg-mcp-servers');
     if (mcpEl) st.mcpServers = mcpEl.value || '';
+    const imgOnEl = container.querySelector('#cfg-st-img-on');
+    if (imgOnEl) {
+      st.imageGenEnabled = Boolean(imgOnEl.checked);
+      st.imageGenKey = (container.querySelector('#cfg-st-img-key')?.value || '')
+        .replace(/[\u200B-\u200D\uFEFF]/g, '').trim().replace(/^Bearer(?:\s+|$)/i, '').replace(/\s+/g, '');
+      st.imageGenUrl = normalizeRelayBase(container.querySelector('#cfg-st-img-url')?.value || '');
+      st.imageGenModel = (container.querySelector('#cfg-st-img-model')?.value || '').trim();
+    }
     return true;
   }
 
@@ -1183,6 +1246,31 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
         container.scrollTop = 0;
         saveRelay();
         renderRelay(container);
+      };
+    });
+
+    const imgOnCheck = container.querySelector('#cfg-st-img-on');
+    const imgFields = container.querySelector('#cfg-st-img-fields');
+    if (imgOnCheck && imgFields) {
+      imgOnCheck.onchange = () => {
+        imgFields.hidden = !imgOnCheck.checked;
+        if (stationEditor) stationEditor.imageGenEnabled = imgOnCheck.checked;
+      };
+    }
+    const fetchImgBtn = container.querySelector('#cfg-fetch-img-models');
+    if (fetchImgBtn) {
+      fetchImgBtn.onclick = () => {
+        if (!readStationForm(container)) return;
+        fetchImageModels();
+      };
+    }
+    container.querySelectorAll('[data-select-img-model]').forEach(btn => {
+      btn.onclick = () => {
+        const m = btn.dataset.selectImgModel || '';
+        const inp = container.querySelector('#cfg-st-img-model');
+        if (inp) inp.value = m;
+        if (stationEditor) stationEditor.imageGenModel = m;
+        container.querySelectorAll('[data-select-img-model]').forEach(b => b.classList.toggle('on', b === btn));
       };
     });
 

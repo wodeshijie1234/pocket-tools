@@ -80,7 +80,7 @@ async function main(){
     await nav('settings');
     assert.match(await page.locator('#tool-content').innerText(),/澄空/);await overflow();await shot('07-settings');
     assert.equal(await page.locator('#tool-content [data-q-tool=relay]').count(),0);
-    await nav('chat');await page.locator('#chat-config-btn').click();
+    await nav('chat');await page.locator('#chat-more-btn').click();await page.locator('#chat-config-btn').click();
     assert.equal(await page.locator('#cfg-st-url').count(),0);
     assert.equal(await page.locator('.station-list').isVisible(),true);await shot('08-services');
     await nav('tools');await page.locator('#tool-content [data-q-tool=gif]').click();await shot('09-gif');

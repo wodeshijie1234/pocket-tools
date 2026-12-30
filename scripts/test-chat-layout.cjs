@@ -62,11 +62,53 @@ async function main(){
       await page.locator('#chat-model-dialog [data-close-model]').click();
     }
     await page.setViewportSize({width:390,height:844});
-    await page.locator('[data-picker=chat-effort]').click();
-    await page.locator('.choice-dialog[open] [data-choice=high]').click();
+    await page.locator('#chat-add').click();
+    assert.equal(await page.locator('#chat-add-menu .chat-menu-caption').filter({hasText:'添加文件'}).count(),0);
+    await page.locator('#chat-add-menu .chat-menu-shade').click();
+    await page.locator('#chat-params-btn').click();
+    await page.locator('#chat-params-dialog [data-param-effort=high]').click();
+    await page.locator('#chat-params-dialog [data-close-params]').click();
     await page.locator('#relay-send-btn').click();
     await page.waitForFunction(()=>document.querySelector('.chat-bubble.is-ai .chat-msg-text')?.textContent==='布局测试回复');
     assert.equal(requests.at(-1).model,longModel);assert.equal(requests.at(-1).reasoning_effort,'high');
+    await page.locator('#chat-search-toggle').click();
+    await page.locator('#chat-search-input').fill('布局测试回复');
+    assert.equal(await page.locator('#chat-search-count').innerText(),'1 / 1');
+    assert.equal(await page.locator('.chat-search-hit.is-current').innerText(),'布局测试回复');
+    await page.locator('#chat-search-next').click();
+    assert.equal(await page.locator('#chat-search-count').innerText(),'1 / 1');
+    await page.locator('#chat-search-close').click();
+    assert.equal(await page.locator('.chat-search-hit').count(),0);
+    await page.locator('#chat-more-btn').click();
+    assert.equal(await page.locator('#chat-new-btn').isVisible(),true);
+    assert.equal(await page.locator('#chat-config-btn').isVisible(),true);
+    assert.equal(await page.locator('#relay-clear-chat').isVisible(),true);
+    await page.locator('#chat-header-menu .chat-header-menu-shade').click();
+    for(const theme of ['sky','lake','honey']){
+      await page.evaluate(value=>document.documentElement.dataset.theme=value,theme);
+      await page.locator('#chat-share-btn').click();
+      assert.notEqual(await page.locator('#chat-share-menu .chat-header-menu-panel').evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+      await page.locator('#chat-share-menu .chat-header-menu-shade').click();
+    }
+    await page.evaluate(()=>{
+      navigator.canShare=()=>true;
+      navigator.share=async()=>{throw new DOMException('Permission denied','NotAllowedError');};
+    });
+    const mdDownloadPromise=page.waitForEvent('download');
+    await page.locator('#chat-share-btn').click();
+    await page.locator('[data-share-format=md]').click();
+    const mdDownload=await mdDownloadPromise;
+    assert.match(mdDownload.suggestedFilename(),/\.md$/);
+    assert.match(fs.readFileSync(await mdDownload.path(),'utf8'),/布局测试回复/);
+    await page.evaluate(()=>{navigator.canShare=()=>false;});
+    const htmlDownloadPromise=page.waitForEvent('download');
+    await page.locator('#chat-share-btn').click();
+    await page.locator('[data-share-format=html]').click();
+    const htmlDownload=await htmlDownloadPromise;
+    const sharedHtml=fs.readFileSync(await htmlDownload.path(),'utf8');
+    assert.match(htmlDownload.suggestedFilename(),/\.html$/);
+    assert.match(sharedHtml,/布局测试回复/);
+    assert.match(sharedHtml,/<!doctype html>/i);
     await page.locator('#relay-chat-input').fill('留在第一个服务的草稿');
     await picker.click();await page.locator('[data-picker=relay-quick-station]').click();
     await page.locator('.choice-dialog[open]').last().locator('[data-choice=b]').click();
@@ -81,7 +123,7 @@ async function main(){
     await picker.click();await page.locator('#relay-custom-model-btn').click();
     assert.equal(await page.locator('.station-list').isVisible(),true);
     assert.deepEqual(errors,[]);
-    console.log('Chat layout passed: bottom model selector, search, long names, independent effort, service switch, retained drafts, correct payload, management route and six viewport sizes.');
+    console.log('Chat layout passed: bottom model selector and plus menu, conversation search, HTML/Markdown sharing, three color themes, long names, independent effort, service switch, retained drafts and six viewport sizes.');
   }finally{await browser.close();}
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

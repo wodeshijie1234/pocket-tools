@@ -1,17 +1,18 @@
-import {createElement, Images, Camera, Paperclip, Plus, X, Trash2, Pencil, List, Sparkles, Settings, FileText, MessageSquarePlus, MessageSquare, Mic, History, Clock, Search, ArrowUp, Check, Folder, ChevronLeft, ChevronRight, Copy, Square, RotateCcw, ChevronDown, Settings2, Wrench, Pin, PinOff, MoreHorizontal} from 'lucide';
+import {createElement, Images, Camera, Paperclip, Plus, X, Trash2, Pencil, List, Sparkles, Settings, FileText, MessageSquarePlus, MessageSquare, Mic, History, Clock, Search, Share2, ArrowUp, Check, Folder, ChevronLeft, ChevronRight, Copy, Square, RotateCcw, ChevronDown, Settings2, Wrench, Pin, PinOff, MoreHorizontal} from 'lucide';
 import {Capacitor, registerPlugin} from '@capacitor/core';
 import {buildRelayEndpoint} from './net-bridge.js';
 import {streamConversation, chatFailure} from './chat-stream.js';
 import {confirmAction} from './tool-dialogs.js';
 import {createScheduledTaskController} from './scheduled-task.js';
 import {canAttach, acceptDocuments, appendFiles, buildMessages, fileLabel, metadata, readFile, removeFiles, storeFiles} from './chat-files.js';
-import {CHAT_TOOL_META, CHAT_TOOL_SCHEMAS, DEV_TOOL_GUARD_PROMPT, DEV_TOOL_NAMES, FALLBACK_TOOL_PROMPT, PLAN_MODE_TOOL_NAMES, executeChatTool, extractTextToolCalls, lookupTool, isFileDeliveryRequest} from './chat-tools.js';
+import {CHAT_TOOL_META, CHAT_TOOL_SCHEMAS, DEV_TOOL_GUARD_PROMPT, DEV_TOOL_NAMES, PROJECT_FILE_TOOL_NAMES, FALLBACK_TOOL_PROMPT, PLAN_MODE_TOOL_NAMES, executeChatTool, extractTextToolCalls, lookupTool, isFileDeliveryRequest} from './chat-tools.js';
 import {renderChatMarkdown} from './chat-markdown.js';
 import {bindChatSelection} from './chat-selection.js';
-import {WORK_MODES, workMode, setWorkMode, isPlanApproval, loadWorkspaceContext, loadPersonalize, composeAgentBlock, getTodos, createCheckpoint} from './agent-kit.js';
+import {DevTools, WORK_MODES, workMode, setWorkMode, isPlanApproval, loadWorkspaceContext, loadPersonalize, composeAgentBlock, getTodos, createCheckpoint} from './agent-kit.js';
 import {prefs as readPrefs} from './system-preferences.js';
 import {listMcpTools, isMcpToolName} from './mcp-client.js';
 import {listProjects, getProject, findProjectByDir, createProject, renameProject, removeProject, pickFolder, storageStatus, openAllFilesSettings} from './projects.js';
+import {bindDictation} from './chat-dictation.js';
 
 const CHAT_MODE_KEY = 'pocket.chat.exec_mode.v1';
 const CHAT_MODES = [
@@ -682,9 +683,16 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   function openThread(st,t,projectId) {
     const previousThreads=st.threads, previousId=st.chatId;
     if (!t) {
-      t=newThread();
-      if (projectId) t.projectId=projectId;
-      st.threads=[t,...st.threads];
+      // 仅复用真正空白的会话，保留未发送的听写、引用与附件草稿。
+      const empty = x => {
+        const d = drafts.get(x.id);
+        return (x.projectId || '') === (projectId || '') && x.source !== 'voice' && !x.messages.length && !pending.has(x.id)
+          && !d?.text && !d?.files.length && !d?.quote && !d?.loading;
+      };
+      const cur = current(st);
+      t = (cur && empty(cur) ? cur : st.threads.find(empty)) || newThread();
+      if (projectId) t.projectId = projectId;
+      st.threads = [t, ...st.threads.filter(x => x !== t && !empty(x))];
     }
     st.chatId=t.id;
     if (!save()) {
@@ -698,6 +706,21 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const menu=getRoot()?.querySelector('#chat-add-menu:not([hidden])');
     if (menu) {
       menu.querySelector('.chat-menu-shade').click();
+      return true;
+    }
+    const headerMenu=getRoot()?.querySelector('#chat-header-menu:not([hidden])');
+    if (headerMenu) {
+      headerMenu.querySelector('.chat-header-menu-shade').click();
+      return true;
+    }
+    const shareMenu=getRoot()?.querySelector('#chat-share-menu:not([hidden])');
+    if (shareMenu) {
+      shareMenu.querySelector('.chat-header-menu-shade').click();
+      return true;
+    }
+    const searchBar=getRoot()?.querySelector('#chat-search-bar:not([hidden])');
+    if (searchBar) {
+      searchBar.querySelector('#chat-search-close').click();
       return true;
     }
     const modal=document.querySelector('dialog.html-fullscreen-modal[open]') || getRoot()?.querySelector('dialog[open]');
@@ -863,6 +886,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const match=text=>text?.toLowerCase().includes(q);
       return st.threads
         .filter(t=>isVoice ? t.source==='voice' : t.source!=='voice')
+        .filter(t=>t.messages.length > 0 || pending.has(t.id) || Boolean(drafts.get(t.id)?.text || drafts.get(t.id)?.files.length || drafts.get(t.id)?.quote || drafts.get(t.id)?.loading))
         .filter(t=>!q || match(title(t)) || t.messages.some(m=>match(m.content)||m.files?.some(f=>match(f.name))))
         .sort((a,b)=>b.updated-a.updated);
     };
@@ -1652,6 +1676,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const startersOn = readPrefs().starters !== false;
     // 当前话题绑定的项目文件夹（对话页标题下方显示项目名称小字）
     const curProj = t.projectId ? getProject(t.projectId) : null;
+    const projectBound=Boolean(t.projectId);
     return `
       <div class="chat-top">
         <div class="thread-head">
@@ -1661,10 +1686,33 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             ${curProj?`<small class="chat-title-proj">${esc(curProj.name)}</small>`:''}
           </div>
           <div class="chat-header-actions">
-            <button type="button" id="chat-new-btn" aria-label="新建会话" title="新建会话">${icon(Plus)}</button>
-            <button type="button" id="chat-config-btn" aria-label="对话设置" title="对话设置">${icon(Settings)}</button>
-            <button type="button" id="relay-clear-chat" ${t.messages.length?'':'hidden'} aria-label="清空当前会话" title="清空当前会话">${icon(Trash2)}</button>
+            <button type="button" id="chat-search-toggle" aria-label="搜索当前对话" title="搜索当前对话" aria-expanded="false">${icon(Search)}</button>
+            <button type="button" id="chat-share-btn" aria-label="分享当前对话" title="分享当前对话" aria-haspopup="menu" aria-expanded="false">${icon(Share2)}</button>
+            <button type="button" id="chat-more-btn" aria-label="更多操作" title="更多操作" aria-haspopup="menu" aria-expanded="false">${icon(MoreHorizontal)}</button>
+            <div id="chat-header-menu" hidden>
+              <button type="button" class="chat-header-menu-shade" aria-label="关闭更多操作"></button>
+              <div class="chat-header-menu-panel" role="menu" aria-label="会话操作">
+                <button type="button" id="chat-new-btn" role="menuitem">${icon(Plus)}<span>新建会话</span></button>
+                <button type="button" id="chat-config-btn" role="menuitem">${icon(Settings)}<span>对话设置</span></button>
+                <button type="button" id="relay-clear-chat" role="menuitem" ${t.messages.length?'':'hidden'}>${icon(Trash2)}<span>清空当前会话</span></button>
+              </div>
+            </div>
+            <div id="chat-share-menu" hidden>
+              <button type="button" class="chat-header-menu-shade" aria-label="关闭分享格式"></button>
+              <div class="chat-header-menu-panel" role="menu" aria-label="选择分享格式">
+                <button type="button" data-share-format="html" role="menuitem">${icon(FileText)}<span>分享为 HTML</span></button>
+                <button type="button" data-share-format="md" role="menuitem">${icon(FileText)}<span>分享为 Markdown</span></button>
+              </div>
+            </div>
           </div>
+        </div>
+        <div class="chat-search-row" id="chat-search-bar" hidden>
+          <span class="chat-search-icon">${icon(Search)}</span>
+          <input id="chat-search-input" type="search" aria-label="搜索当前对话" placeholder="搜索当前对话" autocomplete="off" />
+          <span id="chat-search-count" aria-live="polite"></span>
+          <button type="button" id="chat-search-prev" aria-label="上一个结果" title="上一个结果">${icon(ChevronLeft)}</button>
+          <button type="button" id="chat-search-next" aria-label="下一个结果" title="下一个结果">${icon(ChevronRight)}</button>
+          <button type="button" id="chat-search-close" aria-label="关闭搜索" title="关闭搜索">${icon(X)}</button>
         </div>
       </div>
       <div class="chat-scroll-wrap">
@@ -1709,15 +1757,14 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           <div id="chat-add-menu" hidden>
             <button type="button" class="chat-menu-shade" aria-label="关闭添加菜单"></button>
             <div class="chat-menu-panel">
-              <button type="button" class="chat-proj-entry" id="chat-project-pick">
+              <button type="button" class="chat-proj-entry" id="chat-project-pick" ${projectBound?'disabled title="当前话题的项目路径已固定，请在目标项目中创建新话题"':''}>
                 <span class="chat-proj-entry-ico">${icon(Folder)}</span>
                 <span class="chat-proj-entry-meta">
-                  <strong>项目路径</strong>
-                  <small>${curProj?esc(curProj.name)+' · '+esc(curProj.dir):'未选择项目，点此选择手机文件夹'}</small>
+                  <strong>项目路径${projectBound?' · 已固定':''}</strong>
+                  <small>${curProj?esc(curProj.name)+' · '+esc(curProj.dir):projectBound?'项目记录不可用':'未选择项目，点此选择手机文件夹'}</small>
                 </span>
-                <span class="chat-proj-entry-chev">${icon(ChevronRight)}</span>
+                ${projectBound?'':`<span class="chat-proj-entry-chev">${icon(ChevronRight)}</span>`}
               </button>
-              <div class="chat-menu-caption">添加文件</div>
               <div class="chat-photo-row">
                 <button type="button" data-choose="chat-album">${icon(Images)}相册</button>
                 <button type="button" data-choose="chat-camera">${icon(Camera)}拍照</button>
@@ -1740,6 +1787,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             ${contextChoices.map(([value,label,hint,short])=>`<option value="${value}" data-hint="${hint}" ${short?`data-short="${short}"`:''} ${value===ctxTurns?'selected':''}>${label}</option>`).join('')}
           </select>
           <button type="button" id="chat-params-btn" class="chat-params-pill" ${st.activeModel?'':'disabled'} aria-haspopup="dialog" aria-controls="chat-params-dialog" title="思考强度与上下文窗口"><span>${esc(effortShort)} · ${esc(ctxShort)}</span></button>
+          <button type="button" id="chat-voice-input-btn" class="chat-voice-btn" aria-pressed="false" aria-label="语音输入" title="语音输入（点击开始/停止）">${icon(Mic)}</button>
           <button type="submit" id="relay-send-btn" class="send-btn" aria-label="发送消息" title="发送" disabled>${icon(ArrowUp)}</button>
           <button type="button" id="relay-stop-btn" class="stop-btn" aria-label="停止生成" title="停止生成" hidden>${icon(Square)}</button>
         </div>
@@ -1779,9 +1827,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           ${WORK_MODES.map(([key,label,hint])=>`<button type="button" data-workmode="${key}" aria-pressed="${key===workMode()}"><span>${esc(label)}</span><small>${esc(hint)}</small></button>`).join('')}
         </div>
       </dialog>
-      <dialog id="chat-project-dialog" class="tool-dialog chat-project-dialog" aria-label="项目路径">
+      ${projectBound?'':`<dialog id="chat-project-dialog" class="tool-dialog chat-project-dialog" aria-label="项目路径">
         <header><h2>项目路径</h2><button type="button" data-close-proj aria-label="关闭">${icon(X)}</button></header>
-        <div class="proj-dlg-cur" id="proj-dlg-cur"></div>
+        <div class="proj-dlg-cur">绑定后，此话题的项目路径将固定。要使用其他路径，请新建话题。</div>
         <button type="button" class="proj-pick-btn" id="proj-pick-btn">${icon(Folder)}<span>选择手机文件夹</span>${icon(ChevronRight)}</button>
         <p class="proj-dlg-tip" id="proj-dlg-tip" hidden></p>
         <button type="button" class="proj-perm-btn" id="proj-perm-btn" hidden>去开启「所有文件访问权限」</button>
@@ -1794,8 +1842,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           </div>
         </div>
         <div class="proj-dlg-list" id="proj-dlg-list"></div>
-        <button type="button" class="text-btn proj-unbind-btn" id="proj-unbind-btn" hidden>取消绑定（移到「最近任务」）</button>
-      </dialog>
+      </dialog>`}
       <dialog id="chat-camera-view" aria-label="拍照">
         <video muted playsinline></video><p class="muted-note"></p>
         <div><button type="button" class="glass-btn" data-cancel-camera>取消</button>
@@ -1920,7 +1967,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const effMode = planApproved ? 'craft' : rawMode;
     // 计划一经批准即退出计划模式（同 Claude Code：批准后转入执行），后续轮次沿用默认模式
     if (planApproved) { setWorkMode('craft'); showToast('计划已批准，已切回「默认」模式并开始执行'); }
-    if (!onQueued && !retryId && smartOn && hasPhoneAgent() && composedText && !d.files.length && !rawQuote && effMode === 'craft') {
+    const projectFileDelivery=Boolean(activeProject?.dir)&&isFileDeliveryRequest(composedText);
+    if (!onQueued && !retryId && smartOn && hasPhoneAgent() && composedText && !d.files.length && !rawQuote && effMode === 'craft' && !projectFileDelivery) {
       const phoneRoute = chatExecMode()==='fg' ? withExecMode(composedText) : composedText;
       if (!hasChatApi || isDirectPhoneCommand(phoneRoute)) {
         return sendPhoneGoal(st, t, d, composedText);
@@ -1993,13 +2041,15 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       // 开发工具总闸：默认关闭。关闭时开发类工具不进 tools 数组、executeChatTool 直接拒绝；
       // 开启时把写死在代码里的系统级安全边界追加到系统消息（不放进用户可编辑的 st.systemPrompt，也不可被仓库文件覆盖）。
       const devToolsOn = st.devToolsEnabled === true;
-      if (devToolsOn) {
+      const projectToolsOn = Boolean(activeProject?.dir);
+      const fileToolsOn = devToolsOn || projectToolsOn;
+      if (fileToolsOn) {
         if (baseMessages[0]?.role === 'system') baseMessages[0] = { ...baseMessages[0], content: `${baseMessages[0].content || ''}\n\n${DEV_TOOL_GUARD_PROMPT}` };
         else baseMessages.unshift({ role: 'system', content: DEV_TOOL_GUARD_PROMPT });
       }
       // Agent 工作区上下文：AGENTS.md/CLAUDE.md 项目规则、skills 技能包目录、MEMORY.md 长期记忆、本会话待办清单、工作模式要求
       let wsCtx = { rules: '', rulesFile: '', memory: '', skills: [] };
-      try { wsCtx = await run.wait(loadWorkspaceContext()); } catch {}
+      try { wsCtx = await run.wait(loadWorkspaceContext(activeProject?.dir || '')); } catch {}
       if (!active()) return;
       const agentBlock = composeAgentBlock({ ...wsCtx, todos: getTodos(t.id), mode: effMode, planApproved, project: activeProject, personalize: loadPersonalize() });
       if (agentBlock) {
@@ -2084,7 +2134,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       // A voice hand-off is already running inside the native agent and cannot start it again.
       const firstTool = onQueued && route === 'control_phone' ? '' : route;
       // 本轮工具表：按开关过滤开发工具；计划模式只放行只读工具且不接 MCP；MCP 远程工具追加在末尾
-      const enabledToolSchemas = devToolsOn ? CHAT_TOOL_SCHEMAS : CHAT_TOOL_SCHEMAS.filter(t=>!DEV_TOOL_NAMES.includes(t.function?.name));
+      const enabledToolSchemas = devToolsOn ? CHAT_TOOL_SCHEMAS : CHAT_TOOL_SCHEMAS.filter(t=>
+        !DEV_TOOL_NAMES.includes(t.function?.name) || (projectToolsOn && PROJECT_FILE_TOOL_NAMES.includes(t.function?.name)));
       const chatToolSchemas = effMode === 'plan'
         ? enabledToolSchemas.filter(t=>PLAN_MODE_TOOL_NAMES.includes(t.function?.name))
         : enabledToolSchemas.concat(effMode === 'ask' ? [] : mcpTools);
@@ -2102,7 +2153,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         const forceFinalAnswer = phoneControlRan || (firstTool && round > 0) || round > MAX_TOOL_ROUNDS || (round === MAX_TOOL_ROUNDS && !schedPending);
         const allowToolsThisRound = useTools && !downgradedAfterTools && !forceFinalAnswer;
         const baseReqMessages = (!useNativeTools && allowToolsThisRound && effMode === 'craft')
-          ? [{ role: 'system', content: FALLBACK_TOOL_PROMPT + (devToolsOn ? '\n\n' + DEV_TOOL_GUARD_PROMPT : '') }, ...loopMessages]
+          ? [{ role: 'system', content: FALLBACK_TOOL_PROMPT + (fileToolsOn ? '\n\n' + DEV_TOOL_GUARD_PROMPT : '') }, ...loopMessages]
           : loopMessages;
         const reqMessages = forceFinalAnswer
           ? [...baseReqMessages, { role: 'user', content: phoneControlRan
@@ -2268,7 +2319,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             }
           }
           // 修改工作副本前自动创建检查点（每轮第一次写入前快照一次完整工作区），快照不完整时中止写入
-          if (devToolsOn && !reply.checkpointId && (fnName === 'apply_patch' || fnName === 'write_file')) {
+          if (fileToolsOn && !reply.checkpointId && (fnName === 'apply_patch' || fnName === 'write_file')) {
             logEntry.checkpointing = true;
             const cp = await run.wait(createCheckpoint(String(instruction || '').slice(0, 40) || '编辑前', activeProject?.dir || ''));
             logEntry.checkpointing = false;
@@ -2487,6 +2538,40 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const input=$('#relay-chat-input');
     const list=$('#relay-chat-scroll');
     const form=$('#relay-chat-form');
+    const pane=root.querySelector('.relay-pane');
+    if (input && pane) {
+      const setComposing = on => pane.classList.toggle('is-composing', Boolean(on));
+      input.addEventListener('focus', () => setComposing(true));
+      input.addEventListener('blur', () => setComposing(false));
+      if (list) {
+        list.addEventListener('pointerdown', ev => {
+          if (pane.classList.contains('is-composing') && !ev.target.closest('button,a,input,textarea')) {
+            input.blur();
+            setComposing(false);
+          }
+        });
+      }
+      if (window.visualViewport) {
+        let kbPeakHeight = window.visualViewport.height;
+        const onVvResize = () => {
+          if (!input.isConnected) { window.visualViewport.removeEventListener('resize', onVvResize); return; }
+          const vh = window.visualViewport.height;
+          if (vh > kbPeakHeight) kbPeakHeight = vh;
+          // 键盘收起后视口恢复到接近满屏高度时，自动取消聚焦并恢复欢迎区
+          if (pane.classList.contains('is-composing') && vh >= kbPeakHeight - 60 && document.activeElement === input && kbPeakHeight - vh < 60 && !input.value) {
+            // 仅当之前键盘确实弹起过（视口缩小过）才自动恢复
+            if (pane.dataset.kbShrank === '1') {
+              pane.dataset.kbShrank = '';
+              input.blur();
+              setComposing(false);
+            }
+          } else if (kbPeakHeight - vh > 120) {
+            pane.dataset.kbShrank = '1';
+          }
+        };
+        window.visualViewport.addEventListener('resize', onVvResize);
+      }
+    }
     const syncParamsPill = () => {
       const btn = $('#chat-params-btn');
       if (!btn) return;
@@ -2511,6 +2596,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       save();
       syncParamsPill();
     };
+    const cancelDictation = bindDictation({
+      button: $('#chat-voice-input-btn'), input, showToast,
+      phone: hasPhoneAgent() ? PhoneAgent : null
+    });
+
     const paramsDlg = $('#chat-params-dialog');
     const paramsBtn = $('#chat-params-btn');
     if (paramsBtn && paramsDlg) {
@@ -2566,6 +2656,153 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     };
     $('#chat-config-btn').onclick=()=>openSubTab ? openSubTab('config') : root.querySelector('[data-rsub="config"]')?.click();
     $('#chat-list-btn').onclick=()=>showThreads(root,st);
+    const headerMenu=$('#chat-header-menu');
+    const headerMenuShade=headerMenu.querySelector('.chat-header-menu-shade');
+    const moreBtn=$('#chat-more-btn');
+    const closeHeaderMenu=()=>{
+      headerMenu.hidden=true;
+      moreBtn.setAttribute('aria-expanded','false');
+    };
+    moreBtn.onclick=()=>{
+      closeShareMenu();
+      const open=headerMenu.hidden;
+      headerMenu.hidden=!open;
+      moreBtn.setAttribute('aria-expanded',String(open));
+      if(open)headerMenu.querySelector('#chat-new-btn').focus({preventScroll:true});
+    };
+    headerMenuShade.onclick=()=>{closeHeaderMenu();moreBtn.focus({preventScroll:true});};
+    const shareMenu=$('#chat-share-menu');
+    const shareBtn=$('#chat-share-btn');
+    const closeShareMenu=()=>{
+      shareMenu.hidden=true;
+      shareBtn.setAttribute('aria-expanded','false');
+    };
+    shareBtn.onclick=()=>{
+      closeHeaderMenu();
+      const open=shareMenu.hidden;
+      shareMenu.hidden=!open;
+      shareBtn.setAttribute('aria-expanded',String(open));
+      if(open)shareMenu.querySelector('[data-share-format]').focus({preventScroll:true});
+    };
+    shareMenu.querySelector('.chat-header-menu-shade').onclick=()=>{closeShareMenu();shareBtn.focus({preventScroll:true});};
+    const searchBar=$('#chat-search-bar');
+    const searchInput=$('#chat-search-input');
+    const searchCount=$('#chat-search-count');
+    const searchToggle=$('#chat-search-toggle');
+    let searchHits=[],activeSearchHit=-1;
+    const clearSearchMarks=()=>{
+      for(const mark of root.querySelectorAll('.chat-search-hit'))mark.replaceWith(document.createTextNode(mark.textContent||''));
+      for(const block of root.querySelectorAll('.chat-msg-text'))block.normalize();
+      searchHits=[];activeSearchHit=-1;
+    };
+    const selectSearchHit=index=>{
+      if(!searchHits.length){searchCount.textContent='0 个结果';return;}
+      activeSearchHit=(index+searchHits.length)%searchHits.length;
+      for(const mark of searchHits)mark.classList.toggle('is-current',mark===searchHits[activeSearchHit]);
+      searchCount.textContent=`${activeSearchHit+1} / ${searchHits.length}`;
+      searchHits[activeSearchHit].scrollIntoView({block:'center',behavior:'smooth'});
+    };
+    const runSearch=()=>{
+      clearSearchMarks();
+      const query=searchInput.value.trim().toLocaleLowerCase();
+      if(!query){searchCount.textContent='';return;}
+      for(const block of root.querySelectorAll('.chat-msg-text')){
+        const walker=document.createTreeWalker(block,NodeFilter.SHOW_TEXT);
+        const nodes=[];
+        while(walker.nextNode())nodes.push(walker.currentNode);
+        for(const node of nodes){
+          const text=node.nodeValue||'',lower=text.toLocaleLowerCase();
+          let from=0,at;
+          const frag=document.createDocumentFragment();
+          while((at=lower.indexOf(query,from))!==-1){
+            if(at>from)frag.append(document.createTextNode(text.slice(from,at)));
+            const mark=document.createElement('mark');
+            mark.className='chat-search-hit';
+            mark.textContent=text.slice(at,at+query.length);
+            frag.append(mark);searchHits.push(mark);from=at+query.length;
+          }
+          if(from){if(from<text.length)frag.append(document.createTextNode(text.slice(from)));node.replaceWith(frag);}
+        }
+      }
+      if(searchHits.length)selectSearchHit(0);else searchCount.textContent='0 个结果';
+    };
+    const closeSearch=()=>{
+      clearSearchMarks();
+      searchInput.value='';searchCount.textContent='';searchBar.hidden=true;
+      searchToggle.setAttribute('aria-expanded','false');
+      searchToggle.focus({preventScroll:true});
+    };
+    searchToggle.onclick=()=>{
+      closeHeaderMenu();closeShareMenu();
+      searchBar.hidden=false;searchToggle.setAttribute('aria-expanded','true');
+      searchInput.focus({preventScroll:true});
+    };
+    searchInput.oninput=runSearch;
+    $('#chat-search-prev').onclick=()=>selectSearchHit(activeSearchHit-1);
+    $('#chat-search-next').onclick=()=>selectSearchHit(activeSearchHit+1);
+    $('#chat-search-close').onclick=closeSearch;
+    searchInput.onkeydown=e=>{
+      if(e.key==='Enter'){e.preventDefault();selectSearchHit(activeSearchHit+(e.shiftKey?-1:1));}
+      if(e.key==='Escape'){e.preventDefault();closeSearch();}
+    };
+    const shareConversation=async format=>{
+      closeShareMenu();
+      const rows=(t.messages||[]).filter(m=>['user','assistant'].includes(m.role)).map(m=>{
+        const body=String(m.content||'').trim();
+        const files=Array.isArray(m.files)?m.files.map(f=>String(f?.name||'').trim()).filter(Boolean):[];
+        return {role:m.role==='user'?'你':'助手',body,files,ts:Number(m.ts)||0};
+      }).filter(m=>m.body||m.files.length);
+      if(!rows.length){showToast('当前对话还没有可分享的文字',true);return;}
+      const titleText=String(title(t)||'对话记录').trim()||'对话记录';
+      const stamp=new Date().toISOString().slice(0,23).replace(/[-:T.]/g,'');
+      const safeName=titleText.replace(/[\\/:*?"<>|\s]+/g,'-').slice(0,40)||'对话记录';
+      const filename=`${safeName}-${stamp}.${format}`;
+      let content,mime;
+      if(format==='html'){
+        const escapeHtml=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+        const body=rows.map(m=>`<article class="message"><header>${m.role}${m.ts?` · ${escapeHtml(dateStamp(m.ts))}`:''}</header><div>${escapeHtml(m.body).replace(/\n/g,'<br>')}${m.files.length?`<p class="files">附件：${m.files.map(escapeHtml).join('、')}</p>`:''}</div></article>`).join('\n');
+        content=`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(titleText)}</title><style>body{margin:0;padding:24px;max-width:820px;margin-inline:auto;color:#172033;background:#f5f7fb;font:16px/1.75 system-ui,-apple-system,"Segoe UI",sans-serif}h1{font-size:1.35rem;margin:0 0 20px}.message{margin:0 0 14px;padding:16px 18px;border-radius:16px;background:#fff;box-shadow:0 2px 12px #14213d0c;overflow-wrap:anywhere}.message header{margin-bottom:6px;color:#2563eb;font-size:.84rem;font-weight:650}.files{margin:9px 0 0;color:#64748b;font-size:.9rem}@media(prefers-color-scheme:dark){body{background:#111827;color:#e5e7eb}.message{background:#1f2937}.message header{color:#93c5fd}.files{color:#9ca3af}}</style></head><body><h1>${escapeHtml(titleText)}</h1>${body}</body></html>`;
+        mime='text/html;charset=utf-8';
+      }else{
+        content=`# ${titleText}\n\n${rows.map(m=>`## ${m.role}${m.ts?` · ${dateStamp(m.ts)}`:''}\n\n${m.body}${m.files.length?`${m.body?'\n\n':''}附件：${m.files.join('、')}`:''}`).join('\n\n---\n\n')}\n`;
+        mime='text/markdown;charset=utf-8';
+      }
+      try{
+        if(hasPhoneAgent()){
+          const project=t.projectId?getProject(t.projectId):null;
+          if(project?.dir){
+            const res=await DevTools.saveProjectDeliverable({root:project.dir,path:filename,content,docType:format,shareAfter:true});
+            if(!res?.ok||res.savedToProject!==true)throw new Error(res?.error||'文件未写入项目目录');
+            const savedPath=`${project.dir.replace(/[\\/]+$/,'')}/${res.path||filename}`;
+            showToast(res.chooserStarted?`已保存到 ${savedPath}，分享面板已打开`:`已保存到 ${savedPath}`);
+            return;
+          }
+          const res=await PhoneAgent.saveDeliverable({filename,content,docType:format,shareAfter:true});
+          if(!res?.ok||res.savedToDownloads!==true)throw new Error(res?.error||'文件准备失败');
+          showToast(`已准备分享 ${res.filename||filename}`);
+          return;
+        }
+        const file=new File([content],filename,{type:mime});
+        if(typeof navigator.share==='function'&&navigator.canShare?.({files:[file]})){
+          try {
+            await navigator.share({title:titleText,files:[file]});
+            showToast('已打开系统分享面板');
+            return;
+          } catch (err) {
+            // Some browsers advertise file sharing but deny it in embedded contexts.
+            if (err?.name!=='NotAllowedError') throw err;
+          }
+        }
+        const url=URL.createObjectURL(new Blob([content],{type:mime}));
+        const a=document.createElement('a');a.href=url;a.download=filename;document.body.append(a);a.click();a.remove();
+        setTimeout(()=>URL.revokeObjectURL(url),1500);
+        showToast(`已导出 ${filename}`);
+      }catch(err){
+        if(err?.name==='AbortError')return;
+        showToast(`分享失败：${err?.message||'未知错误'}`,true);
+      }
+    };
+    for(const btn of shareMenu.querySelectorAll('[data-share-format]'))btn.onclick=()=>shareConversation(btn.dataset.shareFormat);
     // 聊天页左边缘向右滑动跟手拉出抽屉
     const chatPane = root.querySelector('.relay-pane');
     if (chatPane) {
@@ -2856,7 +3093,6 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     // 输入框「＋」菜单 → 项目路径：选手机文件夹（默认用文件夹名作项目名称，可改），当前话题归到该项目
     const projDialog=$('#chat-project-dialog');
     if (projDialog) {
-      const projCur=$('#proj-dlg-cur');
       const projTipEl=$('#proj-dlg-tip');
       const projPermBtn=$('#proj-perm-btn');
       const projFormEl=$('#proj-dlg-form');
@@ -2864,7 +3100,6 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const projNameInput=$('#proj-name-input');
       const projDirEl=$('#proj-dir-input');
       const projListEl=$('#proj-dlg-list');
-      const projUnbindBtn=$('#proj-unbind-btn');
       let pickedDir='', pickedExisting=null;
       const showProjTip=(msg,showPerm)=>{ projTipEl.textContent=msg||''; projTipEl.hidden=!msg; projPermBtn.hidden=!showPerm; };
       const baseNameOf=dir=>{
@@ -2872,29 +3107,26 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         if (!d || d==='/storage/emulated/0') return '内部存储';
         return d.split('/').filter(Boolean).pop()||'项目';
       };
+      const bindProject=p=>{
+        if (!p || t.projectId || !projDialog.open) return;
+        t.projectId=p.id;
+        if (!save()) { delete t.projectId; return; }
+        projDialog.close();
+        render();
+        showToast(`已绑定项目「${p.name}」`);
+      };
       const refreshProjDialog=()=>{
-        const cur=t.projectId?getProject(t.projectId):null;
-        projCur.innerHTML=cur
-          ? `<span class="proj-dlg-cur-lbl">当前项目</span><strong>${esc(cur.name)}</strong><small>${esc(cur.dir)}</small>`
-          : `<span class="proj-dlg-cur-lbl">当前未绑定项目，话题会出现在「最近任务」</span>`;
-        projUnbindBtn.hidden=!cur;
         const list=listProjects();
         projListEl.innerHTML=list.length
           ? `<div class="chat-menu-caption">已有项目</div>${list.map(p=>`
-              <button type="button" class="proj-item ${cur&&cur.id===p.id?'is-current':''}" data-bind-proj="${esc(p.id)}">
+              <button type="button" class="proj-item" data-bind-proj="${esc(p.id)}">
                 <span class="proj-item-ico">${icon(Folder)}</span>
                 <span class="proj-meta"><strong>${esc(p.name)}</strong><small>${esc(p.dir)}</small></span>
-                ${cur&&cur.id===p.id?icon(Check):icon(ChevronRight)}
+                ${icon(ChevronRight)}
               </button>`).join('')}`
           : '';
         for (const b of projListEl.querySelectorAll('[data-bind-proj]')) {
-          b.onclick=()=>{
-            t.projectId=b.dataset.bindProj;
-            if (!save()) return;
-            projDialog.close();
-            render();
-            showToast('已切换项目');
-          };
+          b.onclick=()=>bindProject(getProject(b.dataset.bindProj));
         }
         projFormEl.hidden=true;
         projPickBtn.hidden=false;
@@ -2939,24 +3171,13 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             if (!r.ok) { showProjTip(r.error||'创建项目失败', !!r.needPermission); return; }
             p=r.project;
           }
-          t.projectId=p.id;
-          if (!save()) return;
-          projDialog.close();
-          render();
-          showToast(`已设置项目「${p.name}」`);
+          bindProject(p);
         } catch (err) { showProjTip(String(err?.message||'保存失败'), false); }
         finally { btn.disabled=false; }
       };
-      projUnbindBtn.onclick=()=>{
-        delete t.projectId;
-        if (!save()) return;
-        projDialog.close();
-        render();
-        showToast('已移到「最近任务」');
-      };
       projDialog.querySelector('[data-close-proj]').onclick=()=>projDialog.close();
       const projEntry=$('#chat-project-pick');
-      if (projEntry) projEntry.onclick=()=>{ toggle(false); openProjDialog(); };
+      if (projEntry && !t.projectId) projEntry.onclick=()=>{ toggle(false); openProjDialog(); };
     }
     $('.chat-menu-shade').onclick=()=>toggle(false);
     for (const btn of form.querySelectorAll('[data-choose]')) {
@@ -2997,7 +3218,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         form.requestSubmit();
       }
     };
-    form.onsubmit=e=>{e.preventDefault();send(st,t);};
+    form.onsubmit=e=>{e.preventDefault();cancelDictation();send(st,t);};
     $('#relay-stop-btn').onclick=()=>pending.get(t.id)?.cancel();
     for (const modal of root.querySelectorAll('dialog')) {
       modal.onclick=e=>{

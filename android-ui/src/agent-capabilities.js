@@ -32,6 +32,8 @@ export const AGENT_CAPABILITY_GROUPS = [
     id: 'chat_tools',
     title: '对话助手能力（内置工具 + 远程 MCP）',
     items: [
+      { name: '本地项目工作区与工具箱联动', status: 'ready', desc: '选择手机上的项目文件夹后，直接读取、搜索和编辑项目文件，生成的文档默认保存回项目目录，也能在对话中打开内置工具', example: '「读取项目里的说明，转成 Markdown 并保存回项目」' },
+      { name: '对话语音输入', status: 'ready', desc: '点输入框旁的麦克风，说完后可编辑文字，点发送才会提交。需麦克风权限和系统语音识别支持。', example: '点麦克风说「帮我整理今天的计划」，核对文字后发送' },
       { name: '实时联网搜索 & 网页正文抓取', status: 'ready', desc: '查天气、新闻、排片、百科与文章总结，无需打开浏览器', example: '「查一下今天北京天气」' },
       { name: '文档与交互动画生成导出', status: 'ready', desc: '生成可预览 HTML/SVG 动画，或真实导出 Excel / Word / PDF / Markdown 到下载目录并一键分享', example: '「用 HTML+SVG 画个日落动画并保存」' },
       { name: '口袋影院搜片 & 全网去水印', status: 'ready', desc: '对话里直接搜剧播放，或粘贴抖音/小红书/B站口令解析无水印视频播放与存相册', example: '粘贴抖音分享口令直接发送' },

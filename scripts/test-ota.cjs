@@ -57,7 +57,7 @@ async function main() {
     // Open Settings -> About
     await page.locator('[data-pocket="settings"]').click();
     await page.locator('[data-q-tool="about"]').click();
-    assert.equal(await page.locator('#tool-title').innerText(), '关于应用');
+    assert.equal(await page.locator('#tool-title').innerText(), '关于与更新');
 
     // Verify OTA source URL & local APK check are completely hidden from user
     const aboutText = await page.locator('#tool-content').innerText();
@@ -112,16 +112,14 @@ async function main() {
     await page.waitForTimeout(300);
     assert.equal(await page.locator('#ota-update-modal').count(), 0);
 
-    // Verify General settings has "启动时自动检查更新" toggle
-    await page.locator('#tool-back').click();
-    await page.locator('[data-q-tool="general"]').click();
+    // The automatic check toggle now lives on the About & Updates page.
     const otaToggle = page.locator('[data-switch="otaAuto"]');
     assert.equal(await otaToggle.getAttribute('aria-checked'), 'true');
     await otaToggle.click();
     assert.equal(await otaToggle.getAttribute('aria-checked'), 'false');
 
     assert.deepEqual(errors, []);
-    console.log('Hidden OTA source, cleaned About/General settings, and remote update checks passed');
+    console.log('Hidden OTA source, About & Updates settings, and remote update checks passed');
   } finally {
     await browser.close();
   }

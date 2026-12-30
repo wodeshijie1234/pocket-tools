@@ -1041,6 +1041,81 @@ public class DevToolsPlugin extends Plugin {
         });
     }
 
+    /** Write generated documents inside the explicitly selected and registered project root. */
+    @PluginMethod
+    public void saveProjectDeliverable(PluginCall call) {
+        final JSONObject data = call.getData();
+        if (data == null || data.optString("root", "").trim().isEmpty()) {
+            call.resolve(err("缺少已选择的项目文件夹"));
+            return;
+        }
+        bg(call, () -> {
+            String path = data.optString("path", data.optString("filename", "")).trim();
+            String content = data.optString("content", "");
+            String ext = data.optString("docType", "").trim().toLowerCase(Locale.ROOT);
+            boolean overwrite = data.optBoolean("overwrite", false);
+            boolean openAfter = data.optBoolean("openAfter", false);
+            boolean shareAfter = data.optBoolean("shareAfter", false);
+            if (path.isEmpty()) return err("缺少文件名");
+            if (content.trim().isEmpty()) return err("文件内容不能为空");
+            if (content.getBytes(StandardCharsets.UTF_8).length > 16L * 1024 * 1024) return err("文件内容过大（上限 16MB）");
+
+            File target = resolvePath(path, false);
+            String fileName = target.getName();
+            int dot = fileName.lastIndexOf('.');
+            String fileExt = dot > 0 && dot < fileName.length() - 1 ? fileName.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+            if (ext.isEmpty()) ext = fileExt;
+            if ("markdown".equals(ext)) ext = "md";
+            if ("word".equals(ext)) ext = "docx";
+            if ("excel".equals(ext)) ext = "xlsx";
+            if ("htm".equals(ext)) ext = "html";
+            if (!ext.matches("html|svg|md|txt|csv|json|pdf|docx|xlsx")) return err("不支持的文件格式：" + ext);
+            if (!fileExt.isEmpty() && !fileExt.equals(ext)) return err("文件名扩展名与所选格式不一致");
+            if (fileExt.isEmpty()) target = new File(target.getParentFile(), fileName + "." + ext).getCanonicalFile();
+            if (target.exists() && target.isDirectory()) return err("目标是文件夹，不能写入文件：" + path);
+            if (target.exists() && !overwrite) return err("项目里已存在同名文件：" + relPath(target) + "（请换一个文件名）");
+
+            String title = target.getName();
+            int finalDot = title.lastIndexOf('.');
+            String stem = finalDot > 0 ? title.substring(0, finalDot) : title;
+            File generated = SimpleDocWriter.buildDocument(getContext(), ext, stem, content,
+                    "project-export-" + java.util.UUID.randomUUID().toString().replace("-", ""));
+            boolean existed = target.exists();
+            if (existed) {
+                String ts = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(new Date());
+                File backup = new File(new File(backupRootDir(), ts), relPath(target));
+                writeBytes(backup, Files.readAllBytes(target.toPath()));
+            }
+            byte[] bytes = Files.readAllBytes(generated.toPath());
+            writeBytes(target, bytes);
+            generated.delete();
+
+            boolean chooserStarted = false;
+            if (openAfter || shareAfter) {
+                Activity activity = getActivity();
+                if (activity != null) {
+                    CountDownLatch done = new CountDownLatch(1);
+                    AtomicReference<Boolean> started = new AtomicReference<>(false);
+                    final File saved = target;
+                    final boolean doShare = shareAfter;
+                    activity.runOnUiThread(() -> {
+                        try { started.set(SimpleDocWriter.showChooser(getContext(), null, saved, SimpleDocWriter.mimeFor(saved.getName()), doShare)); }
+                        finally { done.countDown(); }
+                    });
+                    if (done.await(5, TimeUnit.SECONDS)) chooserStarted = Boolean.TRUE.equals(started.get());
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("savedToProject", true);
+            ret.put("path", relPath(target));
+            ret.put("filename", target.getName());
+            ret.put("bytes", bytes.length);
+            ret.put("chooserStarted", chooserStarted);
+            return ret;
+        });
+    }
+
     // ------------------------------------------------------------------
     // 进程 / Shizuku 执行辅助
     // ------------------------------------------------------------------

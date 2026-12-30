@@ -72,7 +72,10 @@ async function main() {
   });
   const el = s => page.locator(s);
   const click = async s => {
-    if(s.includes('[data-rsub=') && await el(s).first().isHidden() && await el('#chat-config-btn').count()) await el('#chat-config-btn').click();
+    if(s.includes('[data-rsub=') && await el(s).first().isHidden() && await el('#chat-config-btn').count()) {
+      if(await el('#chat-config-btn').isHidden()) await el('#chat-more-btn').click();
+      await el('#chat-config-btn').click();
+    }
     if(s.includes('data-picker') && s.includes('relay-quick-station') && await el(s).first().isHidden()) await el('#chat-model-btn').click();
     return clickEntry(page,s);
   };
@@ -350,6 +353,7 @@ async function main() {
     assert.equal(await el('[data-qprompt]').count(),0);
     assert.doesNotMatch(await el('#tool-content').innerText(),/模型自我介绍|测试代码流式吐字速度|日常文案生成/);
     await fill('#relay-chat-input','保留原草稿');
+    await click('#chat-more-btn');
     await click('#chat-new-btn');
     assert.equal(await el('#relay-chat-input').inputValue(),'');
     const before=await page.evaluate(()=>window.requests.length);

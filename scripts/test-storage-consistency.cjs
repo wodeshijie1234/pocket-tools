@@ -198,12 +198,13 @@ async function main() {
         if(mode==='delete') {
           if(!await page.locator('#chat-sheet[open]').count()) await page.locator('#chat-list-btn').click();
           await page.locator('.thread-row').filter({has:page.locator('[data-thread="thread-one"]')}).locator('[data-delete]').click();
-        } else if(mode==='clear') await page.locator('#relay-clear-chat').click();
+        } else if(mode==='clear') { await page.locator('#chat-more-btn').click(); await page.locator('#relay-clear-chat').click(); }
         else await page.locator('#relay-del-station').click();
         await page.locator('.action-dialog[open] [data-accept]').click();
         await page.waitForFunction(() => !document.querySelector('.action-dialog[open]'));
       };
       if(mode==='station') {
+        await page.locator('#chat-more-btn').click();
         await page.locator('#chat-config-btn').click();
         await page.locator('[data-edit-station="station"]').click();
         await page.locator('#cfg-st-name').fill('未保存的接口');

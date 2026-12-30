@@ -7,7 +7,7 @@ const ui = path.resolve(__dirname, '../android/app/src/main/assets/public');
 async function main() {
   const browser = await chromium.launch({channel:'chrome',headless:true});
   try {
-    const page = await browser.newPage({viewport:{width:390,height:844}});
+    const page = await browser.newPage({viewport:{width:390,height:844},hasTouch:true});
     page.setDefaultTimeout(8000);
     const errors = [], payloads = [];
     page.on('pageerror', e=>errors.push(e.message));
@@ -30,7 +30,7 @@ async function main() {
       return route.fulfill({path:file});
     });
     await page.addInitScript(()=>{
-      localStorage.setItem('frame_relay_v1', JSON.stringify({activeStationId:'a',stations:[
+      if (!localStorage.getItem('frame_relay_v1')) localStorage.setItem('frame_relay_v1', JSON.stringify({activeStationId:'a',stations:[
         {id:'a',name:'测试',baseUrl:'https://fixture.invalid',apiKey:'test',activeModel:'test',models:['test'],devToolsEnabled:true}
       ]}));
       window.ran = [];
@@ -63,8 +63,73 @@ async function main() {
     const approved = await send('plan','批准执行',[]);
     assert.ok(approved.includes('schedule_task'));
     assert.equal(await page.evaluate(()=>localStorage.getItem('pocket.workmode.v1')),'craft');
+    await page.evaluate(()=>{
+      localStorage.setItem('pocket.projects.v1',JSON.stringify([
+        {id:'project-test',name:'测试项目',dir:'/storage/emulated/0/测试项目'},
+        {id:'other',name:'另一个项目',dir:'/storage/emulated/0/另一个项目'}
+      ]));
+      const relay=JSON.parse(localStorage.getItem('frame_relay_v1'));
+      relay.stations[0].devToolsEnabled=false;
+      localStorage.setItem('frame_relay_v1',JSON.stringify(relay));
+    });
+    await page.reload();
+    await page.locator('#splash').waitFor({state:'detached'});
+    await page.locator('#home-chat-mini').click();
+    const picker=page.locator('#chat-project-pick');
+    const activeThread=()=>page.evaluate(()=>{
+      const st=JSON.parse(localStorage.getItem('frame_relay_v1')).stations[0];
+      return st.threads.find(t=>t.id===st.chatId);
+    });
+    const originalId=(await activeThread()).id;
+    await page.locator('#chat-add').click();
+    assert.ok(await picker.isEnabled());
+    await picker.click();
+    await page.locator('[data-bind-proj="project-test"]').click();
+    async function checkLocked(theme) {
+      await page.evaluate(value=>document.documentElement.dataset.theme=value,theme);
+      await page.locator('#chat-add').click();
+      assert.ok(await picker.isDisabled());
+      assert.match(await picker.innerText(),/测试项目[\s\S]*\/storage\/emulated\/0\/测试项目/);
+      assert.equal(await picker.locator('.chat-proj-entry-chev').isVisible(),false);
+      const box=await picker.boundingBox();
+      await page.touchscreen.tap(box.x+box.width/2,box.y+box.height/2);
+      assert.equal(await page.locator('#chat-project-dialog').isVisible(),false);
+      assert.equal(await page.locator('#proj-unbind-btn').count(),0);
+      const thread=await activeThread();
+      assert.equal(thread.id,originalId);
+      assert.equal(thread.projectId,'project-test');
+      await page.locator('#chat-add-menu .chat-menu-shade').click();
+    }
+    await checkLocked('sky');
+    await page.reload();
+    await page.locator('#splash').waitFor({state:'detached'});
+    await page.locator('#home-chat-mini').click();
+    await checkLocked('lake');
+    await checkLocked('honey');
+    const projectTools=await send('craft','查看项目文件',['list_files']);
+    for(const name of ['read_file','grep','write_file','apply_patch','list_files','open_app_tool']) assert.ok(projectTools.includes(name),`project tool missing ${name}`);
+    for(const name of ['build_app','run_adb','logcat','screencap']) assert.ok(!projectTools.includes(name),`project folder exposed unrelated tool ${name}`);
+    assert.match(payloads.at(-1).messages[0].content,/\/storage\/emulated\/0\/测试项目/);
+    await page.locator('#chat-more-btn').click();
+    await page.locator('#chat-new-btn').click();
+    await page.locator('#chat-add').click();
+    await picker.click();
+    await page.locator('[data-bind-proj="other"]').click();
+    assert.equal((await activeThread()).projectId,'other');
+    assert.notEqual((await activeThread()).id,originalId);
+    assert.equal(await page.evaluate(id=>JSON.parse(localStorage.getItem('frame_relay_v1')).stations[0].threads.find(t=>t.id===id).projectId,originalId),'project-test');
+    assert.equal(await page.evaluate(()=>window.__pocketNavigate('days')),true);
+    await page.waitForFunction(()=>document.querySelector('#tool-stage')?.dataset.name==='days');
+    assert.equal(await page.locator('#tool-title').innerText(),'纪念与倒数日');
+    assert.equal(await page.evaluate(()=>window.frameBack()),true);
+    assert.equal(await page.evaluate(()=>window.__pocketNavigate('monitor')),true);
+    await page.waitForFunction(()=>document.querySelector('#tool-stage')?.dataset.name==='monitor');
+    assert.equal(await page.evaluate(()=>window.frameBack()),true);
+    assert.equal(await page.evaluate(()=>window.__pocketNavigate('gif')),true);
+    await page.waitForFunction(()=>document.querySelector('#tool-stage')?.dataset.name==='gif');
+    assert.equal(await page.locator('#tool-title').innerText(),'动图工坊');
     assert.deepEqual(errors,[]);
-    console.log('PASS ask, read-only plan, restricted batches, schedule and file routes, explicit approval');
+    console.log('PASS ask, read-only plan, project-scoped file tools and context, tool-box access, restricted batches, schedule and file routes, explicit approval');
   } finally { await browser.close(); }
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

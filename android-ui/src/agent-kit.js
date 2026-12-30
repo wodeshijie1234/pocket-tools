@@ -116,9 +116,9 @@ function stripLineNumbers(text) {
 }
 
 // 通过 DevTools 读取工作副本里的文本文件；不存在或未实现时静默返回空串
-export async function readWorkspaceText(path, maxLines = 200) {
+export async function readWorkspaceText(path, maxLines = 200, root = '') {
   try {
-    const r = await DevTools.readFile({ path, start: 1, limit: maxLines });
+    const r = await DevTools.readFile({ path, start: 1, limit: maxLines, ...(root ? { root } : {}) });
     if (!r?.ok) return '';
     return stripLineNumbers(r.text || '');
   } catch { return ''; }
@@ -146,9 +146,9 @@ function normalizeEntries(raw) {
   return [s];
 }
 
-async function listSkillFiles() {
+async function listSkillFiles(root = '') {
   try {
-    const r = await DevTools.listFiles({ path: 'skills', depth: 2 });
+    const r = await DevTools.listFiles({ path: 'skills', depth: 2, ...(root ? { root } : {}) });
     if (!r?.ok) return [];
     return normalizeEntries(r.entries)
       .filter(e => /\/SKILL\.md \(\d+B\)$/.test(e))
@@ -156,8 +156,8 @@ async function listSkillFiles() {
   } catch { return []; }
 }
 
-async function readSkill(rel) {
-  const text = await readWorkspaceText(rel, 240);
+async function readSkill(rel, root = '') {
+  const text = await readWorkspaceText(rel, 240, root);
   if (!text.trim()) return null;
   const { meta, body } = parseFrontmatter(text);
   const dirName = rel.split('/').slice(-2, -1)[0] || rel;
@@ -169,51 +169,67 @@ async function readSkill(rel) {
   return { name, description: description.slice(0, 200), body: trimmed, path: rel };
 }
 
-export async function readSkillByName(name) {
+export async function readSkillByName(name, root = '') {
   const want = String(name || '').trim().toLowerCase().replace(/^skills\//, '');
   if (!want) return { ok: false, error: '缺少技能名称' };
-  const files = await listSkillFiles();
-  if (!files.length) return { ok: false, error: '工作副本里没有 skills/ 技能包（目录结构：skills/<名称>/SKILL.md）' };
-  for (const rel of files) {
-    const dirName = rel.split('/').slice(-2, -1)[0] || '';
-    if (dirName.toLowerCase() === want || rel.toLowerCase() === want) {
-      const s = await readSkill(rel);
+  const scopes = root ? [root, ''] : [''];
+  const entries = (await Promise.all(scopes.map(async scope => (await listSkillFiles(scope)).map(path => ({ path, root: scope }))))).flat();
+  if (!entries.length) return { ok: false, error: '当前工作区里没有 skills/ 技能包（目录结构：skills/<名称>/SKILL.md）' };
+  for (const entry of entries) {
+    const dirName = entry.path.split('/').slice(-2, -1)[0] || '';
+    if (dirName.toLowerCase() === want || entry.path.toLowerCase() === want) {
+      const s = await readSkill(entry.path, entry.root);
       if (s) return { ok: true, ...s };
     }
   }
   // frontmatter 里的 name 与目录名不一致时，再按 frontmatter 匹配
-  for (const rel of files) {
-    const s = await readSkill(rel);
+  for (const entry of entries) {
+    const s = await readSkill(entry.path, entry.root);
     if (s && s.name.toLowerCase() === want) return { ok: true, ...s };
   }
-  return { ok: false, error: `未找到技能「${name}」，现有技能：${files.map(f => f.split('/').slice(-2, -1)[0]).join('、')}` };
+  return { ok: false, error: `未找到技能「${name}」，现有技能：${entries.map(e => e.path.split('/').slice(-2, -1)[0]).join('、')}` };
 }
 
-export async function loadWorkspaceContext() {
+export async function loadWorkspaceContext(projectRoot = '') {
   const ctx = { rules: '', rulesFile: '', memory: '', skills: [] };
-  const [ruleTexts, memory, skillFiles] = await Promise.all([
+  const [projectRules, projectMemory, projectSkills, ruleTexts, memory, skillFiles] = await Promise.all([
+    projectRoot ? Promise.all(RULE_FILES.map(f => readWorkspaceText(f, 200, projectRoot))) : Promise.resolve([]),
+    projectRoot ? readWorkspaceText(MEMORY_FILE, 160, projectRoot) : Promise.resolve(''),
+    projectRoot ? listSkillFiles(projectRoot) : Promise.resolve([]),
     Promise.all(RULE_FILES.map(f => readWorkspaceText(f, 200))),
     readWorkspaceText(MEMORY_FILE, 160),
     listSkillFiles()
   ]);
+  const useProjectRules = Boolean(projectRoot && projectRules.some(text => text.trim()));
+  const selectedRules = useProjectRules ? projectRules : ruleTexts;
+  const selectedFiles = projectSkills.length
+    ? projectSkills.map(path => ({ path, root: projectRoot }))
+    : skillFiles.map(path => ({ path, root: '' }));
   for (let i = 0; i < RULE_FILES.length; i++) {
-    if (ruleTexts[i] && ruleTexts[i].trim()) { ctx.rules = ruleTexts[i].trim(); ctx.rulesFile = RULE_FILES[i]; break; }
+    if (selectedRules[i] && selectedRules[i].trim()) {
+      ctx.rules = selectedRules[i].trim();
+      ctx.rulesFile = useProjectRules ? `项目/${RULE_FILES[i]}` : RULE_FILES[i];
+      break;
+    }
   }
-  if (memory && memory.trim()) ctx.memory = memory.trim();
-  for (const rel of skillFiles.slice(0, 30)) {
-    const s = await readSkill(rel);
-    if (s) ctx.skills.push({ name: s.name, description: s.description, path: s.path });
+  const selectedMemory = projectMemory.trim()
+    ? `项目 MEMORY.md：\n${projectMemory.trim()}${memory.trim() ? `\n\n工作副本 MEMORY.md：\n${memory.trim()}` : ''}`
+    : memory;
+  if (selectedMemory && selectedMemory.trim()) ctx.memory = selectedMemory.trim();
+  for (const entry of selectedFiles.slice(0, 30)) {
+    const s = await readSkill(entry.path, entry.root);
+    if (s) ctx.skills.push({ name: s.name, description: s.description, path: s.path, root: entry.root });
   }
   return ctx;
 }
 
 // 追加一条长期记忆到 MEMORY.md（纯 Markdown 清单，重复内容不重复写）
-export async function appendMemory(note) {
+export async function appendMemory(note, root = '') {
   const clean = String(note || '').replace(/\s+/g, ' ').trim().slice(0, 400);
   if (!clean) return { ok: false, error: '记忆内容为空' };
   const day = new Date().toISOString().slice(0, 10);
   const line = `- [${day}] ${clean}`;
-  const cur = await readWorkspaceText(MEMORY_FILE, 400);
+  const cur = await readWorkspaceText(MEMORY_FILE, 400, root);
   if (cur.split('\n').some(l => l.replace(/^- \[[0-9-]+\]\s*/, '').trim() === clean)) {
     return { ok: true, duplicate: true, line, path: MEMORY_FILE };
   }
@@ -224,7 +240,7 @@ export async function appendMemory(note) {
   for (let i = 0; i < lines.length; i++) if (/^- \[[0-9-]+\]/.test(lines[i])) bulletIdx.push(i);
   const drop = new Set(bulletIdx.slice(0, Math.max(0, bulletIdx.length - 100)));
   const content = lines.filter((_, i) => !drop.has(i)).join('\n').trim() + '\n';
-  const r = await DevTools.writeFile({ path: MEMORY_FILE, content, overwrite: true });
+  const r = await DevTools.writeFile({ path: MEMORY_FILE, content, overwrite: true, ...(root ? { root } : {}) });
   if (!r?.ok) return { ok: false, error: r?.error || '写入失败' };
   return { ok: true, line, path: MEMORY_FILE, total: Math.min(bulletIdx.length, 100) };
 }

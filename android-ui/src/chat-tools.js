@@ -81,6 +81,8 @@ export const CHAT_TOOL_META = {
 
 // 开发类工具（仅工作副本内活动；默认关闭，由 st.devToolsEnabled 总闸控制）
 export const DEV_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'write_file', 'list_files', 'build_app', 'list_checkpoints', 'restore_checkpoint', 'logcat', 'screencap', 'run_adb'];
+// A deliberately selected project folder grants file access only inside that registered root.
+export const PROJECT_FILE_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'write_file', 'list_files'];
 
 // 计划模式（先方案后执行）只放行只读工具，防止模型没批准就改文件/控机
 export const PLAN_MODE_TOOL_NAMES = ['get_current_time', 'web_search', 'fetch_webpage', 'search_github_ai', 'search_cinema', 'check_service_monitor', 'read_file', 'grep', 'list_files', 'load_skill'];
@@ -1091,23 +1093,47 @@ async function runGenerateImage(prompt, size = '1024x1024', abortHook, opts = {}
   const p = String(prompt || '').trim();
   if (!p) return { ok: false, summary: '提示词为空', result: { error: 'prompt is required' } };
   const resolution = normalizeResolution(size);
-  let baseUrl = ZIMAGE_DEFAULT_URL;
-  let apiKey = ZIMAGE_DEFAULT_KEY;
+  let baseUrl = '';
+  let apiKey = '';
+  let imgModel = '';
+  let fromStation = false;
+  // 1. 优先读取当前对话站点「模型配置」里勾选启用的生图配置
   try {
-    const saved = JSON.parse(localStorage.getItem(STICKER_CFG_KEY) || 'null');
-    if (saved?.baseUrl && saved.baseUrl !== 'https://itsupport.tail4d67d4.ts.net') baseUrl = saved.baseUrl.trim();
-    if (saved?.customApiKey?.trim()) apiKey = saved.customApiKey.trim();
+    const relay = JSON.parse(localStorage.getItem('frame_relay_v1') || 'null');
+    const stations = Array.isArray(relay?.stations) ? relay.stations : [];
+    const active = stations.find(s => s.id === relay?.activeStationId) || stations[0];
+    if (active?.imageGenEnabled) {
+      baseUrl = String(active.imageGenUrl || active.baseUrl || '').trim();
+      apiKey = String(active.imageGenKey || active.apiKey || '').trim();
+      imgModel = String(active.imageGenModel || '').trim();
+      fromStation = Boolean(baseUrl && apiKey);
+    }
   } catch { /* ignore */ }
-  if (!apiKey) {
-    return { ok: false, summary: '未配置生图密钥', result: { error: '请在「AI 表情包」设置中配置绘图密钥' } };
+  // 2. 若未在模型配置启用独立生图，则回落到「AI 表情包」默认/自定义绘图配置
+  if (!fromStation) {
+    baseUrl = ZIMAGE_DEFAULT_URL;
+    apiKey = ZIMAGE_DEFAULT_KEY;
+    try {
+      const saved = JSON.parse(localStorage.getItem(STICKER_CFG_KEY) || 'null');
+      if (saved?.baseUrl && saved.baseUrl !== 'https://itsupport.tail4d67d4.ts.net') baseUrl = saved.baseUrl.trim();
+      if (saved?.customApiKey?.trim()) apiKey = saved.customApiKey.trim();
+    } catch { /* ignore */ }
+  }
+  if (!apiKey || !baseUrl) {
+    return { ok: false, summary: '未配置生图密钥', result: { error: '请在「模型配置」中勾选「启用对话生图」并填写生图 API Key' } };
   }
   const cleanBase = baseUrl.replace(/\/+$/, '');
-  const endpoint = cleanBase + '/v1/images/generations';
+  const endpoint = /\/images\/generations$/i.test(cleanBase)
+    ? cleanBase
+    : (/\/v1$/i.test(cleanBase) ? cleanBase + '/images/generations' : cleanBase + '/v1/images/generations');
+  const reqBody = fromStation
+    ? { prompt: p, size: resolution, resolution, ...(imgModel ? { model: imgModel } : {}) }
+    : { prompt: p, resolution };
   const res = await probeHttp({
     url: endpoint,
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ prompt: p, resolution }),
+    body: JSON.stringify(reqBody),
     timeoutMs: 180000
   });
   if (!res?.ok) {
@@ -1609,11 +1635,26 @@ async function runSaveFile(args, request = '', previousReplyContent = '') {
   const docType = String(args?.docType || args?.type || resolved.ext || '').trim();
   const openAfter = Boolean(args?.openAfter);
   const shareAfter = Boolean(args?.shareAfter);
+  const projectRoot = String(args?.projectRoot || '').trim();
   if (!content.trim()) {
     return { ok: false, summary: '文件内容为空，无法保存', result: { error: 'empty content' } };
   }
   const preserveTag = resolved.preservedFromPrevious ? `（已完整保留前文原文 ${content.length} 字）` : '';
   if (hasNativePhoneAgent()) {
+    if (projectRoot) {
+      const res = await DevTools.saveProjectDeliverable({ root: projectRoot, path: filename, content, docType, openAfter, shareAfter });
+      if (!res?.ok || res.savedToProject !== true) {
+        return { ok: false, summary: `保存到项目失败：${res?.error || '文件未写入项目目录'}`, result: { error: res?.error || 'project save failed' } };
+      }
+      const savedPath = `${projectRoot.replace(/[\\/]+$/, '')}/${res.path || filename}`;
+      return {
+        ok: true,
+        summary: `已保存至 ${savedPath}${preserveTag}` + (shareAfter || openAfter
+          ? (res.chooserStarted ? (shareAfter ? '，请在分享页选择收件人并确认' : '，已请求打开') : '，文件已保存，分享或打开面板未能启动') : ''),
+        result: { ok: true, filename: res.filename || filename, path: savedPath, bytes: res.bytes || content.length, chars: content.length, savedToProject: true, preservedFromPrevious: resolved.preservedFromPrevious, openRequested: openAfter && !shareAfter, shareRequested: shareAfter, chooserStarted: res.chooserStarted === true, shared: false },
+        card: { kind: 'file', filename: res.filename || filename, path: savedPath, bytes: res.bytes || content.length }
+      };
+    }
     const res = await PhoneAgent.saveDeliverable({ filename, content, docType, openAfter, shareAfter });
     if (!res?.ok || res.savedToDownloads !== true) {
       return { ok: false, summary: `保存失败：${res?.error || '未写入下载目录'}`, result: { error: res?.error || 'save failed' } };
@@ -1808,13 +1849,14 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
     return window.__mockChatTool(name, args);
   }
   // 总闸：开发工具默认关闭；未开启时即使被强行调用也直接拒绝
-  if (DEV_TOOL_NAMES.includes(name) && abortHook?.devToolsEnabled !== true) {
+  if (DEV_TOOL_NAMES.includes(name) && abortHook?.devToolsEnabled !== true && !(root && PROJECT_FILE_TOOL_NAMES.includes(name))) {
     return { ok: false, summary: '未开启开发工具', result: { ok: false, error: '未开启开发工具，请先在设置页打开「开发工具（实验）」开关' } };
   }
   try {
     if (abortHook?.stopped) return {ok:false,summary:'已停止执行'};
     if (name==='save_file' && isFileDeliveryRequest(request)) {
       const resolved = resolveSaveFileContent(args, request, abortHook?.previousReplyContent || '');
+      if (root) return await runSaveFile({ ...args, projectRoot: root }, request, abortHook?.previousReplyContent || '');
       return await runControlPhone(request,abortHook,request,{
         title:resolved.filename || '文档',content:resolved.content,
         docType:resolved.ext || String(args.docType || '')
@@ -1882,12 +1924,12 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
         return { ok: true, summary: `已打包「${r.label}」（${r.packageName}）：${r.webFiles || 0} 个网页文件 → ${kb}KB APK（${r.apkPath}）${iconNote}${r.note ? '；' + r.note : ''}`, result: r };
       }
       case 'load_skill': {
-        const r = await readSkillByName(args.name || args.skill || '');
+        const r = await readSkillByName(args.name || args.skill || '', root);
         if (!r?.ok) return { ok: false, summary: `加载技能失败：${r?.error || '未知错误'}`, result: r || { ok: false, error: 'load_skill failed' } };
         return { ok: true, summary: `已加载技能「${r.name}」（${r.path}，${r.body.length} 字）`, result: { ok: true, name: r.name, path: r.path, instructions: r.body } };
       }
       case 'save_memory': {
-        const r = await appendMemory(args.note || args.content || args.text || '');
+        const r = await appendMemory(args.note || args.content || args.text || '', root);
         if (!r?.ok) return { ok: false, summary: `写入记忆失败：${r?.error || '未知错误'}`, result: r || { ok: false, error: 'save_memory failed' } };
         return { ok: true, summary: r.duplicate ? `长期记忆里已有这条：${r.line}` : `已写入长期记忆（MEMORY.md）：${r.line}`, result: r };
       }
@@ -1951,7 +1993,7 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
             || /(?:不要|不需要|不用|无需|别|不必|禁止).{0,8}(?:生成|文件|表格|文档|保存|导出|excel|word)/i.test(intent)) {
           return {ok:false, summary:'未要求文件，请直接在对话里汇总',result:{error:'请直接在对话里汇总，不要生成或分享文件'}};
         }
-        return await runSaveFile({...args,shareAfter:!!args.shareAfter && /分享|转发|发给/.test(intent) && !/(?:不要|别|禁止|不用|无需|不必|不想|先不).{0,12}(?:分享|转发|发给)/.test(intent),
+        return await runSaveFile({...args,projectRoot:root,shareAfter:!!args.shareAfter && /分享|转发|发给/.test(intent) && !/(?:不要|别|禁止|不用|无需|不必|不想|先不).{0,12}(?:分享|转发|发给)/.test(intent),
           openAfter:!!args.openAfter && /打开|查看/.test(intent)}, request, abortHook?.previousReplyContent || '');
       }
       default:

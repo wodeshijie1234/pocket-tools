@@ -1,9 +1,19 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.24';
+export const APP_VERSION = '5.14.25';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.25',
+    date: '2026-12-30',
+    title: '对话快捷搜索与分享 + 本地项目工作区升级',
+    items: [
+      '对话页新增文本搜索，可逐条定位匹配内容；新增 HTML 与 Markdown 两种对话分享格式；新建、设置和清空入口合并到右上角更多菜单。',
+      '选择本地项目文件夹后，可直接读取、搜索和编辑其中的文件；导出的文档保存回项目目录，并可从对话中直接打开内置工具。已绑定项目的话题保持原路径，需要切换时可在目标项目中新建话题。',
+      '精简底部添加菜单并调整标题位置，三种主题配色下保持一致。'
+    ]
+  },
   {
     version: '5.14.24',
     date: '2026-12-30',

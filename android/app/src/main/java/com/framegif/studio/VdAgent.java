@@ -55,6 +55,8 @@ public class VdAgent {
     public static final int SCREEN_DPI = 480;
     private static final int REQ_CODE = 4201;
     private static final int MAX_STEPS = 25;
+    private static final String ZP_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
+    private static final String ZP_VISION_MODEL = "glm-4v-flash";
     private static final String SF_URL = "https://api.siliconflow.cn/v1/chat/completions";
     private static final String SF_VISION_MODEL = "Qwen/Qwen3-VL-32B-Instruct";
 
@@ -1349,39 +1351,38 @@ public class VdAgent {
         return "";
     }
 
+    private static String normalizeChatUrl(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().replaceAll("/+$", "");
+        if (s.isEmpty()) return "";
+        if (s.endsWith("/chat/completions")) return s;
+        if (s.endsWith("/v1") || s.endsWith("/v4")) return s + "/chat/completions";
+        return s + "/v1/chat/completions";
+    }
+
     private JSONObject askVision(String sys, String user, byte[] jpeg) throws Exception {
-        loadPrefsIfNeeded();
         String b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP);
-        String err = "";
-        // 优先使用专用高准确度 GUI 视觉模型（硅基流动 Qwen3-VL-32B-Instruct，已关闭思考链），再回退 DeepSeek / 用户对话站点
-        if (BuildConfig.SILICONFLOW_KEY != null && !BuildConfig.SILICONFLOW_KEY.isEmpty()) {
-            try {
-                lastModel = "SF-32B";
-                return postPlan(SF_URL, BuildConfig.SILICONFLOW_KEY, SF_VISION_MODEL, sys, user, b64, 1);
-            } catch (Throwable t) {
-                err += " [siliconflow] " + t.getMessage();
-                Log.w(TAG, "siliconflow vision failed: " + t);
+        // 单主选架构（无任何备用层）：开启「自定义控机大脑」走自定义视觉模型，关闭默认走内置免费智谱 glm-4v-flash
+        android.content.SharedPreferences cb = appCtx.getSharedPreferences("pocket_custom_brain", Context.MODE_PRIVATE);
+        if (cb.getBoolean("enabled", false)) {
+            String vUrl = normalizeChatUrl(cb.getString("visionUrl", ""));
+            if (vUrl.isEmpty()) vUrl = normalizeChatUrl(cb.getString("textUrl", ""));
+            String vKey = cb.getString("visionKey", "").trim();
+            if (vKey.isEmpty()) vKey = cb.getString("textKey", "").trim();
+            String vModel = cb.getString("visionModel", "").trim();
+            if (vModel.isEmpty()) vModel = cb.getString("textModel", "").trim();
+            if (vUrl.isEmpty() || vKey.isEmpty() || vModel.isEmpty()) {
+                throw new Exception("已开启自定义控机大脑，请先在设置中补全接口地址、密钥和视觉模型");
             }
+            lastModel = "自定义:" + vModel;
+            int mode = vUrl.contains("deepseek.com") ? 0 : 1;
+            return postPlan(vUrl, vKey, vModel, sys, user, b64, mode);
         }
-        if (!BuildConfig.DEEPSEEK_KEY.isEmpty()) {
-            try {
-                lastModel = DS_MODEL;
-                return postPlan(DS_URL, BuildConfig.DEEPSEEK_KEY, DS_MODEL, sys, user, b64, 0);
-            } catch (Throwable t) {
-                err += " [deepseek] " + t.getMessage();
-                Log.w(TAG, "deepseek vision failed: " + t);
-            }
+        if (BuildConfig.ZHIPU_KEY == null || BuildConfig.ZHIPU_KEY.isEmpty()) {
+            throw new Exception("未内置智谱密钥，请在设置中开启自定义控机大脑");
         }
-        if (!ovUrl.isEmpty() && !ovKey.isEmpty() && !ovModel.isEmpty()) {
-            try {
-                lastModel = ovModel;
-                return postPlan(ovUrl, ovKey, ovModel, sys, user, b64, 1);
-            } catch (Throwable t) {
-                err += " [station] " + t.getMessage();
-                Log.w(TAG, "station vision failed: " + t);
-            }
-        }
-        throw new Exception("视觉模型调用失败" + err);
+        lastModel = "ZP-4V";
+        return postPlan(ZP_URL, BuildConfig.ZHIPU_KEY, ZP_VISION_MODEL, sys, user, b64, 1);
     }
 
     private JSONObject postPlan(String url, String key, String model, String sys, String user,

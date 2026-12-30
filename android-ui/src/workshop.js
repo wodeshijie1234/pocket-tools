@@ -173,6 +173,15 @@ export function initWorkshop(showToast) {
   window.__pocketNavigate = page => {
     try {
       if (page === 'chat') { openRoute('relay', null, 'chat'); return true; }
+      if (page === 'gif') {
+        document.querySelector('[data-pocket=tools]')?.click();
+        setTimeout(() => document.querySelector('#tool-content [data-q-tool=gif]')?.click(), 30);
+        return true;
+      }
+      if (['cinema','douyin','docstudio','schedtask','stickerai','aihot','monitor','days','score','qrflow','vault'].includes(page)) {
+        openRoute(page, null, page === 'monitor' ? prefs().scope : '');
+        return true;
+      }
       return false;
     } catch { return false; }
   };

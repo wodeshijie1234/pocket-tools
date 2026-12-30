@@ -1,5 +1,7 @@
 // Navigate through the same visible entry points as the five-tab app.
 async function clickEntry(page,selector) {
+  if(['#chat-new-btn','#chat-config-btn','#relay-clear-chat'].includes(selector) && await page.locator(selector).first().isHidden())
+    await page.locator('#chat-more-btn').click();
   if(selector.includes('[data-svc-')){
     const action=page.locator(selector).first();
     if(!await action.isVisible())await action.locator('xpath=ancestor::article').locator('.svc-more').click();
@@ -17,6 +19,7 @@ async function clickEntry(page,selector) {
     };
     if(sub==='chat')return openChat();
     await openChat();
+    await page.locator('#chat-more-btn').click();
     await page.locator('#chat-config-btn').click();
     if(sub==='probe')await page.locator('[data-rsub=probe]').click();
     return;
