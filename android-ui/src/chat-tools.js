@@ -10,6 +10,7 @@ import { OFFICE_EXT_RE, parseOfficeFile } from './office-parse.js';
 import { searchSkills, resolveSkillItem, installSkill, listInstalledSkills, removeSkill } from './skill-market.js';
 import { isMcpToolName, callMcpTool } from './mcp-client.js';
 import { authorizeToolCall, PLAN_MODE_TOOL_NAMES, DEV_TOOL_NAMES, PROJECT_FILE_TOOL_NAMES } from './tool-policy.js';
+import { formatJsErrors, getJsErrors } from './app-diag.js';
 
 export { PLAN_MODE_TOOL_NAMES, DEV_TOOL_NAMES, PROJECT_FILE_TOOL_NAMES };
 
@@ -83,6 +84,7 @@ export const CHAT_TOOL_META = {
   list_checkpoints: { label: '查看检查点', icon: '🕘' },
   restore_checkpoint: { label: '回退到检查点', icon: '⏪' },
   logcat: { label: '读取日志', icon: '📜' },
+  diagnose_app: { label: 'App 故障诊断', icon: '🩺' },
   screencap: { label: '截取屏幕', icon: '📸' },
   run_adb: { label: '执行诊断命令', icon: '🛠️' }
 };
@@ -485,6 +487,23 @@ export const CHAT_TOOL_SCHEMAS = [
   {
     type: 'function',
     function: {
+      name: 'diagnose_app',
+      description: '排查本 App（口袋妖怪）自身的问题/错误：一次读齐「App 任务诊断库（最近若干条任务/对话/手机操控的执行链路与失败原因，含工具入参出参、原生控机 trace）+ 前端脚本报错 + 本进程 logcat（已过滤掉帧率噪音）」，可选按关键词/时间范围筛选。当用户说「定位这个错误」「看看刚才是怎么失败的」「为什么没发出去」「诊断一下 App」「查一下报错日志」时调用，先读这个再下结论；只是问某段系统/其他 App 日志才用 logcat。重要：不要只调 logcat 就回答「没看到错误」，App 自己的失败记录在任务诊断库（包括手机直连任务的 trace），diagnose_app 会一起读。参数 q 可填用户描述里的关键词（如 微信、发送、打开），按 goal/summary/steps 匹配；minutes 只看最近几分钟（默认 60）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          q: { type: 'string', description: '可选：关键词（空格分隔多个，任一命中；会匹配任务目标/结果/steps）' },
+          minutes: { type: 'integer', description: '可选：只看最近多少分钟的诊断记录，默认 60；0 表示全部' },
+          limit: { type: 'integer', description: '可选：最多返回几条任务记录，默认 5' },
+          include_logcat: { type: 'boolean', description: '可选：是否附带本进程 logcat（已去噪音），默认 true' },
+          include_js: { type: 'boolean', description: '可选：是否附带前端脚本报错，默认 true' }
+        }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'logcat',
       description: '读取本机日志（只读）。source=app（默认）读取本应用进程近期日志；source=system 需 Shizuku 授权读取系统全量日志。仅在用户明确要求排查问题时调用；日志内容属于用户隐私，不外传。',
       parameters: {
@@ -662,7 +681,7 @@ export const CHAT_TOOL_SCHEMAS = [
 export const FALLBACK_TOOL_PROMPT = [
   '【可用工具协议】当需要实时信息、网页读取、去水印解析、影院搜片、AI生图、查监控、管理倒计时、生成二维码、牌局计分、打开内置工具、保存文件到手机或操控手机时，可输出工具调用块（可输出多个）：',
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
-  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、save_memory(action,note,id,match,text)、todo_write(todos)。',
+  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。',
   '若已开启开发工具，遵守 DEV_TOOL_GUARD_PROMPT：只改工作副本；HTML/JS 轻应用用 build_app 打包并由用户确认安装；原生工程不自行编译安装。'
 ].join('\n');
@@ -1721,6 +1740,77 @@ async function runManageSkill(args, abortHook, root = '') {
   return { ok: false, summary: '不支持的操作：' + action, result: { ok: false, error: 'unknown action' } };
 }
 
+// App 自诊断：一次读齐任务诊断库 + 前端脚本报错 + 本进程 logcat（已去噪音）
+async function runDiagnoseApp(args, abortHook) {
+  const q = String(args?.q || args?.query || args?.keyword || '').trim();
+  const minutes = Math.max(0, Number(args?.minutes ?? 60) || 0);
+  const limit = Math.min(20, Math.max(1, Number(args?.limit) || 5));
+  const sinceMs = minutes > 0 ? Date.now() - minutes * 60000 : 0;
+  const includeLogcat = args?.include_logcat !== false;
+  const includeJs = args?.include_js !== false;
+  const out = { ok: true, query: q, minutes, sinceMs, tasks: [], totalTasks: 0, matched: 0, jsErrors: [], logcatLines: 0 };
+  const lines = [];
+  // 1) 任务诊断库（本 App 自己记录的完整执行链路：对话 / 直连手机任务 / 语音 / 定时任务 / 前端报错）
+  try {
+    if (typeof PhoneAgent.getTaskDiagnosticLogs === 'function') {
+      const r = await PhoneAgent.getTaskDiagnosticLogs().catch(() => null);
+      let logs = Array.isArray(r?.logs) ? r.logs.slice() : [];
+      out.totalTasks = logs.length;
+      if (sinceMs) logs = logs.filter(l => Number(l?.startedAt || 0) >= sinceMs || Number(l?.endedAt || 0) >= sinceMs);
+      const kws = q.split(/[\s,，、]+/).map(x => x.trim()).filter(Boolean);
+      const hit = (l) => {
+        if (!kws.length) return true;
+        const hay = [l.goal, l.summary, l.pkg, ...(Array.isArray(l.steps) ? l.steps : [])].join('\n').toLowerCase();
+        return kws.some(k => hay.includes(k.toLowerCase()));
+      };
+      logs = logs.filter(hit).sort((a, b) => Number(b?.startedAt || 0) - Number(a?.startedAt || 0));
+      out.matched = logs.length;
+      out.tasks = logs.slice(0, limit).map(l => {
+        const at = Number(l.startedAt || 0);
+        return {
+          id: l.id || '', at, time: at ? new Date(at).toLocaleString('zh-CN', { hour12: false }) : '',
+          source: l.source || '', ok: l.ok !== false, goal: String(l.goal || '').slice(0, 120),
+          summary: String(l.summary || '').slice(0, 200), steps: Array.isArray(l.steps) ? l.steps.slice(-30).map(x => String(x).slice(0, 300)) : []
+        };
+      });
+      if (out.tasks.length) {
+        lines.push(`【任务诊断库】最近 ${minutes ? minutes + ' 分钟' : '全部'}内共 ${out.matched} 条${q ? '匹配「' + q + '」' : ''}的记录（显示最新 ${out.tasks.length} 条，本地共 ${out.totalTasks} 条）：`);
+        for (const t of out.tasks) {
+          lines.push(`▶ ${t.time} [${t.source}] ${t.ok ? '成功' : '失败'} · ${t.goal}`);
+          if (t.summary) lines.push(`   结果/原因：${t.summary}`);
+          for (const s of t.steps) lines.push(`   · ${s}`);
+        }
+      } else {
+        lines.push(`【任务诊断库】最近 ${minutes ? minutes + ' 分钟' : '全部'}内没有${q ? '匹配「' + q + '」的' : ''}任务记录（本地共 ${out.totalTasks} 条）。`);
+      }
+    } else {
+      lines.push('【任务诊断库】当前环境没有原生任务诊断插件。');
+    }
+  } catch (e) { lines.push('【任务诊断库】读取失败：' + String(e?.message || e)); }
+  // 2) 前端脚本报错（本次启动以来捕获的 JS 异常）
+  if (includeJs) {
+    const js = formatJsErrors(sinceMs, 10);
+    out.jsErrors = getJsErrorsSafe(sinceMs, 10);
+    lines.push(js ? `【前端脚本报错】\n${js}` : '【前端脚本报错】最近没有捕获到 JS 异常。');
+  }
+  // 3) logcat（已过滤帧率噪音）
+  if (includeLogcat) {
+    try {
+      const r = await DevTools.logcat({ lines: 120, source: 'app' });
+      const text = String(r?.text || '');
+      out.logcatLines = text ? text.split('\n').length : 0;
+      lines.push(out.logcatLines ? `【本进程 logcat（已去噪音，共 ${out.logcatLines} 行）】\n${text.slice(0, 4000)}` : '【本进程 logcat】过滤噪音后没有有效行。');
+    } catch (e) { lines.push('【logcat】读取失败：' + String(e?.message || e)); }
+  }
+  out.text = lines.join('\n');
+  const top = out.tasks[0];
+  const summary = top
+    ? `诊断到 ${out.matched} 条任务记录，最近一条：${top.time}「${top.goal}」→ ${top.ok ? '成功' : '失败：' + top.summary.slice(0, 60)}`
+    : `最近 ${minutes ? minutes + ' 分钟' : '全部'}内没有匹配的任务记录；前端报错 ${out.jsErrors.length} 条；logcat 有效 ${out.logcatLines} 行`;
+  return { ok: true, summary, result: out };
+}
+function getJsErrorsSafe(sinceMs, limit) { try { return getJsErrors(sinceMs, limit); } catch { return []; } }
+
 async function runReadOffice(args, root = '') {
   const path = String(args?.path || '').replace(/\\/g, '/').trim();
   if (!path) return { ok: false, summary: '请提供要解析的文档路径', result: { ok: false, error: 'path required' } };
@@ -2338,6 +2428,7 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
         if (!r?.ok) return { ok: false, summary: `回退失败：${r?.error || '未知错误'}`, result: r || { ok: false, error: 'restore_checkpoint failed' } };
         return { ok: true, summary: `工作副本已回退到检查点 ${r.id}${r.label ? '（' + r.label + '）' : ''}：恢复 ${r.restoredFiles} 个文件（${r.restoredBytes} 字节），原文件保留在 ${r.backup}`, result: r };
       }
+      case 'diagnose_app': return await runDiagnoseApp(args, abortHook);
       case 'logcat': {
         const r = await DevTools.logcat({ lines: args.lines, level: args.level, source: args.source || 'app' });
         if (!r?.ok) return { ok: false, summary: `读取日志失败：${r?.error || '未知错误'}`, result: r || { ok: false, error: 'logcat failed' } };

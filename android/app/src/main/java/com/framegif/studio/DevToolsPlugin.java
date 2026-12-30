@@ -1286,14 +1286,48 @@ public class DevToolsPlugin extends Plugin {
         }
     }
 
+    private static final String[] LOGCAT_NOISE_TAGS = {
+            "View", "VRI[", "BLASTBufferQueue", "OpenGLRenderer", "EGL_emulation", "libEGL",
+            "VideoCapabilities", "SurfaceUtils", "BufferQueueConsumer", "GraphicBufferSource",
+            "BpBinder", "IPCThreadState", "Choreographer", "InputDispatcher", "WindowManager",
+            "Resources", "PackageManager", "DecorView", "InsetsController", "InputMethodManager",
+            "HardwareRenderer", "RenderThread", "hwui", "FrameEvents", "Chatty",
+            "InsetsSourceConsumer", "SensorManager", "NotificationManager", "ProfileInstaller",
+            "CapacitorCookies", "ProfileInstallerInitializer", "ActivityThread", "ActivityManager",
+            "LoadedApk", "AppCompatDelegate", "EdgeToEdge", "WindowInsets", "DisplayManager",
+            "SystemUiVisibility", "BLASTBufferQueue_Java", "RenderInspector", "InputTransport",
+            "AccessibilityManager", "ViewRootImpl", "WebViewFactory", "WebView", "chromium",
+            "LazyClosure"
+    };
+
+    /** 从 logcat 行里取 TAG（形如 "12-31 01:02:03.456  1234  1234 I Tag: msg" 的 Tag）；取不到返回空串。 */
+    private static String logTagOf(String line) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("^\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\.\\d+\\s+\\d+\\s+\\d+\\s+[VDIWEFA]\\s+([^:]+):").matcher(line);
+        return m.find() ? m.group(1).trim() : "";
+    }
+
+    private static boolean isNoiseLine(String line) {
+        if (line.contains("Capacitor/Console")) return true;
+        // WebView 每帧刷的 setRequestedFrameRate / mWNT / onFrameDraw 等
+        if (line.contains("setRequestedFrameRate")) return true;
+        if (line.contains("Capacitor/Plugin") || line.contains("Capacitor: callback")) return true;
+        String tag = logTagOf(line);
+        if (!tag.isEmpty()) {
+            for (String noise : LOGCAT_NOISE_TAGS) {
+                if (tag.equals(noise) || tag.startsWith(noise)) return true;
+            }
+        }
+        return false;
+    }
+
     private static String filterLogLines(String raw, int minPrio, int maxLines) {
         if (raw == null) return "";
         String[] lines = raw.replace("\r\n", "\n").split("\n");
         List<String> kept = new ArrayList<>();
         for (String line : lines) {
             if (line.trim().isEmpty()) continue;
-            // 去掉 WebView Capacitor/Console 整段刷屏
-            if (line.contains("Capacitor/Console")) continue;
+            if (isNoiseLine(line)) continue;
             if (minPrio >= 0) {
                 int p = linePriority(line);
                 if (p >= 0 && p < minPrio) continue;
@@ -1334,7 +1368,8 @@ public class DevToolsPlugin extends Plugin {
                 raw = stripStderrBlock(stripExitPrefix(out));
             } else {
                 // 多读一些再过滤（过滤会去掉 Console 刷屏），最后只保留 want 行
-                int fetch = Math.min(cap * 2, Math.max(want * 2, want + 50));
+                // 原始行放大抓取（帧率类噪音很多，过滤后要保证仍有足够有效行）
+                int fetch = Math.min(4000, Math.max(want * 8, want + 300));
                 String[] cmd = {"logcat", "-d", "-t", String.valueOf(fetch), "--pid=" + android.os.Process.myPid()};
                 String out = runProcess(cmd, 5000);
                 if (out == null) return err("读取日志超时（5s）");

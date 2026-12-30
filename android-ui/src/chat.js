@@ -163,6 +163,21 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           reply.procMs=reply.totalMs;
           reply.ok=false;
           reply.content='已停止执行';
+          // 直连手机任务被用户停止也要留诊断（否则诊断库里什么都查不到）
+          try {
+            if (hasPhoneAgent() && typeof PhoneAgent.appendTaskDiagnosticLog === 'function') {
+              PhoneAgent.appendTaskDiagnosticLog({
+                groupId: 'chat_' + reply.id,
+                replaceSteps: true,
+                source: 'chat',
+                goal: String(reply.userGoal || reply.goal || '').slice(0, 140),
+                ok: false,
+                summary: '用户手动停止（已停止执行）',
+                durationMs: Math.round(performance.now()-run.started),
+                steps: ['手机直连任务被用户停止', '说明：可能原因——用户在任务执行期间点了停止按钮 / 用户发新消息打断；可查看「设置 → 日志诊断」中该任务停止前的已记录步骤']
+              }).catch(() => {});
+            }
+          } catch { /* ignore */ }
         }
         if(run.delivering) {
           reply.content='已停止执行。如已进入分享页，请先核对原会话，避免重复发送。';
@@ -183,7 +198,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   }
 
   // 原生手机任务核心：一次性执行，等待真实结果返回 {ok, summary}。
-  async function phoneGoalCore(st, goal, onProgress, abortHook, request=goal, documentDraft, agentMode='') {
+  async function phoneGoalCore(st, goal, onProgress, abortHook, request=goal, documentDraft, agentMode='', traceGroupId='') {
     if(abortHook?.stopped) return {ok:false,summary:'已停止执行',process:[]};
     const requestId=uid('goal');
     const execMode = resolveExecMode(agentMode);
@@ -283,7 +298,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const useStation = st && st.baseUrl && st.apiKey && st.activeModel;
       const goalPayload = {
         mode:'oneshot', requestId, request, document:documentDraft,
-        traceGroupId: window.__activeChatTraceId || ('chat_' + requestId),
+        traceGroupId: traceGroupId || window.__activeChatTraceId || ('chat_' + requestId),
         execMode,
         goal: withExecMode(goal, agentMode),
         plannerUrl: useStation ? buildRelayEndpoint(st.baseUrl,'/chat/completions') : '',
@@ -316,6 +331,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   // 通过原生桥执行一次手机任务。
   async function executePhoneGoal(st, goal, replyMsg, run) {
     const startedAt = performance.now();
+    const traceGroupId = 'chat_' + replyMsg.id;
     const r = await run.wait(phoneGoalCore(st, goal, caption => {
       if (!run.active()) return;
       replyMsg.content = `📱 ${caption}`;
@@ -323,7 +339,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         const root = getRoot();
         if (root && root.querySelector('[data-msg-id="'+CSS.escape(replyMsg.id)+'"]')) updateReply(root, replyMsg);
       }
-    }, run.task));
+    }, run.task, goal, undefined, '', traceGroupId));
     if (!run.active()) return;
     replyMsg.streaming = false;
     if (r.summary === '已停止执行') replyMsg.stopped = true;
@@ -336,6 +352,28 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     replyMsg.procMs = Math.round(performance.now() - startedAt);
     replyMsg.doneAt = clockTime(Date.now());
     replyMsg.ok = r.ok;
+    // 直连手机任务也要写入「日志诊断」：之前只有对话大模型那条路会写，直连一路失败时诊断库里查不到任何记录
+    if (hasPhoneAgent() && typeof PhoneAgent.appendTaskDiagnosticLog === 'function') {
+      const diagSteps = [
+        `手机直连任务：${String(goal || '').slice(0, 300)}`,
+        `结果：${r.ok ? '成功' : '未完成'} · 耗时=${Math.round(performance.now() - startedAt)}ms · 执行模式=${chatExecMode()}`,
+        `摘要：${String(rawSum || '').slice(0, 300)}`
+      ];
+      if (Array.isArray(r.process) && r.process.length) {
+        diagSteps.push(`── 原生手机操控全链路追踪（共 ${r.process.length} 步）──`);
+        for (const pLine of r.process.slice(-200)) diagSteps.push(`  ${pLine}`);
+      }
+      PhoneAgent.appendTaskDiagnosticLog({
+        groupId: traceGroupId,
+        replaceSteps: true,
+        source: 'chat',
+        goal: String(goal || '').slice(0, 140),
+        ok: !!r.ok && !replyMsg.stopped,
+        summary: String(rawSum || '').slice(0, 160),
+        durationMs: Math.round(performance.now() - startedAt),
+        steps: diagSteps
+      }).catch(() => {});
+    }
     save();
     if (visible(st, current(st))) {
       const root = getRoot();
@@ -352,7 +390,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   async function sendPhoneGoal(st,t,d,goal) {
     if (pending.has(t.id)) return;
     const user = {id:uid('m'),role:'user',content:goal,ts:Date.now()};
-    const replyMsg = {id:uid('m'),role:'assistant',model:'手机助手',content:'📱 手机助手执行中…',streaming:true,ts:Date.now()};
+    const replyMsg = {id:uid('m'),role:'assistant',model:'手机助手',content:'📱 手机助手执行中…',streaming:true,ts:Date.now(),userGoal:goal};
     const run=beginTurn(st,t,replyMsg,true);
     run.task={};
     run.delivering=isFileDeliveryRequest(goal);
@@ -2368,8 +2406,6 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
               } catch { return []; }
             },
           };
-          run.delivering=delivery;
-          run.phone=delivery || fnName==='control_phone';
           if (visible(st,t)) controls(getRoot(),st,t);
           const recentImages = (t?.messages || []).slice().reverse().find(m => m.role === 'user' && Array.isArray(m.files) && m.files.some(f => f?.kind === 'image'))?.files?.filter(f => f?.kind === 'image') || [];
           hook.imageFiles = recentImages;

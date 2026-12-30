@@ -16,6 +16,8 @@ import './settings.css';
 import {initPreferences,applyTheme} from './system-preferences.js';
 import {showChangelogModal} from './release-notes.js';
 import {scheduleStartupOtaCheck} from './ota-updater.js';
+import {installDiagHooks} from './app-diag.js';
+installDiagHooks();
 initPreferences();
 
 const $ = selector => document.querySelector(selector);

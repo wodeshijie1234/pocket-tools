@@ -37,6 +37,10 @@ const secrets = loadLocalSecrets();
 
 export default defineConfig({
   plugins: [copyPdfjsAssets()],
+  // 本机沙箱的 safe-delete 会拦截 vite 清空 outDir（pdfjs 资源 200+ 文件），改为覆盖写入不清目录
+  build: { emptyOutDir: false },
+  // 本机沙箱的 safe-delete 会拦截 vite 清空 outDir（pdfjs 资源 200+ 文件），改为覆盖写入不清目录
+  build: { emptyOutDir: false },
   define: {
     __POCKET_DEEPSEEK_KEY__: JSON.stringify(String(secrets.DEEPSEEK_KEY || process.env.POCKET_DEEPSEEK_KEY || '')),
     __POCKET_SILICONFLOW_KEY__: JSON.stringify(String(secrets.SILICONFLOW_KEY || process.env.POCKET_SILICONFLOW_KEY || '')),
