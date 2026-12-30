@@ -203,12 +203,15 @@ async function deleteObject(creds, bucket, region, objectKey) {
   }
 }
 
-async function pruneOldApks(creds, keepApkName, keepCount = 2) {
+async function pruneOldApks(creds, keepApkNames, keepCount = 2) {
   const all = await listObjects(creds, creds.bucket, creds.region, 'pocket-tools-v');
   const apks = all.filter(it => /\.apk$/i.test(it.key));
   apks.sort((a, b) => b.lastModified.localeCompare(a.lastModified));
+  const exists = new Set(apks.map(it => it.key));
   const keepSet = new Set();
-  if (keepApkName) keepSet.add(keepApkName);
+  for (const name of [].concat(keepApkNames || [])) {
+    if (name && exists.has(name)) keepSet.add(name);
+  }
   for (const it of apks) {
     if (keepSet.size >= keepCount) break;
     keepSet.add(it.key);
@@ -240,17 +243,41 @@ async function emptyLegacyStageBucket(creds) {
   console.log(`[CLEAN-STAGE] ${creds.legacyStageBucket} (${creds.legacyStageRegion}): deleted ${deleted} object(s) (${(freedBytes / 1048576).toFixed(2)} MB freed)`);
 }
 
+// In --clean-only mode (run in the cloud, without local ota-dist), fetch the live manifest
+// so the APK currently served to users is never pruned.
+function fetchLiveApkName() {
+  return new Promise(resolve => {
+    const req = https.get({ hostname: 'ota.poolcode.top', path: '/version.json', timeout: 10000 }, res => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => {
+        try {
+          const manifest = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          resolve(path.basename(manifest.apkUrl || ''));
+        } catch {
+          resolve('');
+        }
+      });
+    });
+    req.on('timeout', () => { req.destroy(); resolve(''); });
+    req.on('error', () => resolve(''));
+  });
+}
+
 async function main() {
   const args = new Set(process.argv.slice(2));
   const creds = readCreds();
 
   if (args.has('--clean-only')) {
     const manifestPath = path.join(otaDir, 'version.json');
-    const keepApk = fs.existsSync(manifestPath)
+    const localApk = fs.existsSync(manifestPath)
       ? path.basename(JSON.parse(fs.readFileSync(manifestPath, 'utf8')).apkUrl || '')
       : '';
+    const liveApk = await fetchLiveApkName();
+    const keepApkNames = [localApk, liveApk].filter(Boolean);
+    console.log(`[CLEAN] keep guard: local=${localApk || '-'} live=${liveApk || '-'}`);
     await emptyLegacyStageBucket(creds);
-    await pruneOldApks(creds, keepApk, 2);
+    await pruneOldApks(creds, keepApkNames, 2);
     return;
   }
 

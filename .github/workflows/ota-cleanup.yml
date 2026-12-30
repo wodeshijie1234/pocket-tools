@@ -1,0 +1,33 @@
+name: OTA cleanup
+
+on:
+  schedule:
+    # 04:30 Asia/Shanghai (20:30 UTC previous day)
+    - cron: '30 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ota-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Prune old OTA APKs and empty staging bucket
+        env:
+          COS_SECRET_ID: ${{ secrets.COS_SECRET_ID }}
+          COS_SECRET_KEY: ${{ secrets.COS_SECRET_KEY }}
+          COS_BUCKET: pocket-ota-hk-1327013026
+          COS_REGION: ap-hongkong
+          COS_STAGE_BUCKET: pocket-ota-cn-1327013026
+          COS_STAGE_REGION: ap-shanghai
+        run: node scripts/upload-cos.cjs --clean-only
