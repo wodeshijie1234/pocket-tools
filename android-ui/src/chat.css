@@ -419,6 +419,17 @@ details.chat-reasoning[open]{padding-bottom:2px}
 .chat-deliv-acts {display:flex;align-items:center;gap:6px;flex:none}
 .chat-deliv-acts button {min-height:28px;padding:0 11px;border-radius:8px;border:1px solid var(--stroke,rgba(15,23,42,.1));background:var(--raise,#f0f2f6);color:var(--text,#0f172a);font-size:0.75rem;font-weight:600;cursor:pointer}
 .chat-deliv-acts .chat-deliv-open {background:var(--accent,#2563eb);border-color:var(--accent,#2563eb);color:#fff}
+.chat-deliv-meta small {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* 当前会话产出物弹窗（右上角 … → 产出物） */
+#chat-outputs {position:fixed;width:calc(100vw - 24px);max-width:none;margin:auto;border-radius:20px;max-height:calc(100dvh - var(--top) - var(--bottom) - 24px);border:1px solid var(--stroke);background:var(--bg);color:var(--text);padding:13px}
+#chat-outputs::backdrop {background:rgba(15,23,42,.38);backdrop-filter:blur(3px)}
+#chat-outputs[open] {display:flex;flex-direction:column}
+#chat-outputs header {display:flex;align-items:center;justify-content:space-between;margin-bottom:9px}
+#chat-outputs header strong {font-size:1rem;font-weight:700}
+#chat-outputs header button {height:36px;padding:0 8px;color:var(--text-2);background:none;border:none}
+.chat-outputs-list {display:flex;flex-direction:column;gap:6px;overflow-y:auto;min-height:0}
+.chat-outputs-empty {color:var(--text-2);font-size:0.85rem;text-align:center;padding:24px 8px;margin:0}
 
 /* 项目组（侧边栏按项目文件夹分组：项目组 → 话题） */
 .proj-bar{display:flex;align-items:center;gap:8px;padding:2px 6px 6px;flex-wrap:wrap}

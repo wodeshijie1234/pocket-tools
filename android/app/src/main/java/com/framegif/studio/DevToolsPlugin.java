@@ -1194,6 +1194,42 @@ public class DevToolsPlugin extends Plugin {
         });
     }
 
+    /**
+     * 打开/分享当前工作区（工作副本或项目文件夹）里的产出文件，例如 write_file 生成的 index.html。
+     * 只允许工作区内的相对路径；打开前不复制文件，直接通过 FileProvider 授权给目标应用。
+     */
+    @PluginMethod
+    public void openWorkspaceFile(final PluginCall call) {
+        final boolean share = Boolean.TRUE.equals(call.getBoolean("share", false));
+        bg(call, () -> {
+            File target = resolvePath(call.getString("path", ""), false);
+            if (!target.isFile()) return err("文件不存在：" + relPath(target));
+            if (target.length() > 64L * 1024 * 1024) return err("文件过大，无法打开");
+            final String mime = SimpleDocWriter.mimeFor(target.getName());
+            boolean started = false;
+            Activity activity = getActivity();
+            if (activity != null) {
+                CountDownLatch done = new CountDownLatch(1);
+                AtomicReference<Boolean> began = new AtomicReference<>(false);
+                final File saved = target;
+                activity.runOnUiThread(() -> {
+                    try {
+                        began.set(SimpleDocWriter.showChooser(getContext().getApplicationContext(), null, saved, mime, share));
+                    } catch (Throwable ignored) {
+                    } finally {
+                        done.countDown();
+                    }
+                });
+                try { done.await(5, TimeUnit.SECONDS); } catch (Throwable ignored) {}
+                started = Boolean.TRUE.equals(began.get());
+            }
+            if (!started) return err(share ? "没有可用的应用来分享这个文件" : "没有可用的应用来打开这个文件");
+            JSObject ret = ok();
+            ret.put("chooserStarted", true);
+            return ret;
+        });
+    }
+
     // ------------------------------------------------------------------
     // 进程 / Shizuku 执行辅助
     // ------------------------------------------------------------------

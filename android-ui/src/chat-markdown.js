@@ -273,21 +273,31 @@ function isRenderableHtmlBlock(langRaw, code) {
  */
 /**
  * 把历史消息里残留的文本工具调用标记（DSML / <tool_calls> / <invoke> / 竖线包标签名的
- * <｜tool_calls｜> 变体）清成一行占位，避免气泡里露原始标签。
+ * <｜tool_calls｜> 变体）以及模型从上下文学来的「[已调用工具]」占位文字一并删除，
+ * 避免气泡里露原始标签、也避免把占位符再喂给模型形成模仿循环。
  */
+// 模型自写的「工具名当标签名」XML 调用：<write_file><path>…</path><content>…</content></write_file>
+const NAMED_TOOL_TAGS = 'get_current_time|web_search|fetch_webpage|search_github_ai|parse_watermark_free|search_cinema|generate_image|check_service_monitor|manage_countdown|control_phone|read_device_data|schedule_task|save_file|generate_qrcode|manage_scoreboard|open_app_tool|read_file|read_office|grep|apply_patch|write_file|list_files|build_app|load_skill|manage_skill|save_memory|todo_write|manage_thread|list_checkpoints|restore_checkpoint|logcat|diagnose_app|screencap|run_adb';
+const NAMED_TOOL_OPEN_RE = new RegExp(`<\\s*\\/?(?:${NAMED_TOOL_TAGS})\\b`, 'i');
+const NAMED_TOOL_BLOCK_RE = new RegExp(`<\\s*(${NAMED_TOOL_TAGS})\\s*(?:\\s[^>]*)?>[\\s\\S]*?<\\/\\s*\\1\\s*>`, 'gi');
+
 export function stripToolMarkup(rawText) {
   let src = String(rawText ?? '').replace(/\r\n?/g, '\n');
-  if (!/DSML|<\s*\/?\s*[|｜]?\s*(?:tool_calls|invoke|parameter)\b/i.test(src)) return src;
+  if (!/DSML|<\s*\/?\s*[|｜]?\s*(?:tool_calls|invoke|parameter)\b|\[已调用工具\]/i.test(src) && !NAMED_TOOL_OPEN_RE.test(src)) return src;
   src = src
     .replace(/&lt;(?=\s*\/?\s*[|｜]?\s*(?:DSML|tool_calls|invoke|parameter)\b)/gi, '<')
     .replace(/<\s*(\/?)\s*[|｜]\s*(?=(?:DSML|tool_calls|invoke|parameter)\b)/gi, '<$1')
     .replace(/(<\/?\s*(?:DSML|tool_calls|invoke|parameter)\b[^>]*?)\s*[|｜]\s*>/gi, '$1>');
   src = src
-    .replace(/<\s*\/?\s*DSML\s*[|｜][\s\S]*?<\s*\/\s*DSML\s*[|｜]\s*tool_calls\s*>/gi, '[已调用工具]')
-    .replace(/<\s*\/?\s*DSML\s*[|｜][\s\S]*$/i, '[已调用工具]')
-    .replace(/<tool_calls\s*>[\s\S]*?(?:<\/tool_calls\s*>|$)/gi, '[已调用工具]')
-    .replace(/<invoke\s+name\s*=\s*(?:"[^"]+"|'[^']+')\s*>[\s\S]*?(?:<\/invoke>|$)/gi, '[已调用工具]')
+    .replace(NAMED_TOOL_BLOCK_RE, '')
+    .replace(new RegExp(`<\\s*\\/?(?:${NAMED_TOOL_TAGS})\\s*(?:\\s[^>]*)?>`, 'gi'), '')
+    .replace(/<\s*\/?\s*DSML\s*[|｜][\s\S]*?<\s*\/\s*DSML\s*[|｜]\s*tool_calls\s*>/gi, '')
+    .replace(/<\s*\/?\s*DSML\s*[|｜][\s\S]*$/i, '')
+    .replace(/<tool_calls\s*>[\s\S]*?(?:<\/tool_calls\s*>|$)/gi, '')
+    .replace(/<invoke\s+name\s*=\s*(?:"[^"]+"|'[^']+')\s*>[\s\S]*?(?:<\/invoke>|$)/gi, '')
     .replace(/<\s*\/?\s*(?:tool_calls|invoke|parameter)\b[^>]*>/gi, '')
+    .replace(/^[ \t]*\[已调用工具\][ \t]*$/gm, '')
+    .replace(/\[已调用工具\]/g, '')
     .replace(/\n{3,}/g, '\n\n').trim();
   return src;
 }

@@ -1646,22 +1646,91 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     }
     return names;
   }
-  function renderSavedFileCards(m) {
-    if (m.streaming) return '';
-    const files = extractSavedFilenames(m);
-    if (!files.length) return '';
-    return `<div class="chat-deliv-cards">${files.map(fname => `
-      <div class="chat-deliv-card">
+  function collectWorkOutputs(m) {
+    const out = [];
+    for (const c of m?.toolCards || []) {
+      if (!c) continue;
+      if (c.kind === 'file' && c.filename) out.push({ kind: 'file', filename: c.filename, path: c.path || '', bytes: c.bytes || 0 });
+      else if (c.kind === 'workfile' && c.path) out.push({ kind: 'workfile', filename: c.filename || String(c.path).split('/').pop(), path: c.path, root: c.root || '', bytes: c.bytes || 0 });
+    }
+    for (const fname of extractSavedFilenames(m)) {
+      if (!out.some(x => x.kind === 'file' && x.filename === fname)) out.push({ kind: 'file', filename: fname, path: '', bytes: 0 });
+    }
+    return out;
+  }
+  function collectThreadOutputs(t) {
+    const out = [], seen = new Set();
+    for (const m of t?.messages || []) {
+      for (const it of collectWorkOutputs(m)) {
+        const key = it.kind === 'workfile' ? 'work:' + it.root + '|' + it.path : 'file:' + it.filename;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(it);
+      }
+    }
+    return out;
+  }
+  function outputCardHtml(item) {
+    const isWork = item.kind === 'workfile';
+    const sub = isWork ? `项目文件 · ${item.path || item.filename}` : '下载/口袋妖怪 · 点击直接打开或分享';
+    const acts = isWork
+      ? `<button type="button" class="chat-deliv-open" data-open-work="${esc(item.path)}" data-work-root="${esc(item.root)}">打开</button>
+         <button type="button" class="chat-deliv-share" data-share-work="${esc(item.path)}" data-work-root="${esc(item.root)}">分享</button>`
+      : `<button type="button" class="chat-deliv-open" data-open-deliv="${esc(item.filename)}">打开</button>
+         <button type="button" class="chat-deliv-share" data-share-deliv="${esc(item.filename)}">分享</button>`;
+    return `<div class="chat-deliv-card">
         <span class="chat-deliv-ico">${icon(FileText)}</span>
         <div class="chat-deliv-meta">
-          <strong>${esc(fname)}</strong>
-          <small>下载/口袋妖怪 · 点击直接打开或分享</small>
+          <strong>${esc(item.filename)}</strong>
+          <small>${esc(sub)}</small>
         </div>
-        <div class="chat-deliv-acts">
-          <button type="button" class="chat-deliv-open" data-open-deliv="${esc(fname)}">打开</button>
-          <button type="button" class="chat-deliv-share" data-share-deliv="${esc(fname)}">分享</button>
-        </div>
-      </div>`).join('')}</div>`;
+        <div class="chat-deliv-acts">${acts}</div>
+      </div>`;
+  }
+  function renderSavedFileCards(m) {
+    if (m.streaming) return '';
+    const items = collectWorkOutputs(m);
+    if (!items.length) return '';
+    return `<div class="chat-deliv-cards">${items.map(outputCardHtml).join('')}</div>`;
+  }
+  async function handleOutputAction(btn) {
+    if (!hasPhoneAgent()) { showToast('请在手机 App 内打开或分享该文件', true); return; }
+    const work = btn.dataset.openWork || btn.dataset.shareWork;
+    if (work) {
+      const share = Boolean(btn.dataset.shareWork);
+      try {
+        const r = await DevTools.openWorkspaceFile({ path: work, root: btn.dataset.workRoot || '', share });
+        if (!r?.ok) throw new Error(r?.error || (share ? '分享失败' : '打开失败'));
+      } catch (err) { showToast(err?.message || (share ? '分享失败' : '打开失败'), true); }
+      return;
+    }
+    const fname = btn.dataset.shareDeliv || btn.dataset.openDeliv || '';
+    if (!fname) return;
+    const isShare = Boolean(btn.dataset.shareDeliv);
+    try {
+      const r = await PhoneAgent.openDeliverable({ filename: fname, share: isShare });
+      if (!r?.ok) throw new Error(r?.error || (isShare ? '分享失败' : '打开失败'));
+    } catch (err) { showToast(err?.message || (isShare ? '分享失败' : '打开失败'), true); }
+  }
+  function openOutputsDialog() {
+    const st = station();
+    const t = st ? current(st) : null;
+    const dlg = getRoot()?.querySelector('#chat-outputs');
+    const listEl = dlg?.querySelector('#chat-outputs-list');
+    if (!dlg || !listEl) return;
+    const items = collectThreadOutputs(t);
+    listEl.innerHTML = items.length
+      ? items.map(outputCardHtml).join('')
+      : '<p class="chat-outputs-empty">当前会话还没有产出物。助手在项目里生成文件后会出现在这里。</p>';
+    const closeBtn = dlg.querySelector('.chat-outputs-close');
+    if (closeBtn) closeBtn.onclick = () => dlg.close();
+    dlg.onclick = async e => {
+      if (e.target === dlg) { dlg.close(); return; }
+      const btn = e.target.closest('[data-open-work],[data-share-work],[data-open-deliv],[data-share-deliv]');
+      if (btn) await handleOutputAction(btn);
+    };
+    if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
+    else dlg.setAttribute('open', '');
   }
   function bubble(m,canRetry=false) {
     const ai=m.role==='assistant';
@@ -1736,6 +1805,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
               <div class="chat-header-menu-panel" role="menu" aria-label="会话操作">
                 <button type="button" id="chat-new-btn" role="menuitem">${icon(Plus)}<span>新建会话</span></button>
                 <button type="button" id="chat-config-btn" role="menuitem">${icon(Settings)}<span>对话设置</span></button>
+                <button type="button" id="chat-outputs-btn" role="menuitem">${icon(FileText)}<span>产出物</span></button>
                 <button type="button" id="relay-clear-chat" role="menuitem" ${t.messages.length?'':'hidden'}>${icon(Trash2)}<span>清空当前会话</span></button>
               </div>
             </div>
@@ -1894,7 +1964,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         <button type="button" class="accent-sm" data-snap>${icon(Camera)}拍照</button></div>
       </dialog>
       <dialog id="chat-sheet" aria-label="会话列表"></dialog>
-      <dialog id="chat-preview" aria-label="附件预览"></dialog>`;
+      <dialog id="chat-preview" aria-label="附件预览"></dialog>
+      <dialog id="chat-outputs" aria-label="当前会话产出物">
+        <header><strong>产出物</strong><button type="button" class="chat-outputs-close" aria-label="关闭">${icon(X)}</button></header>
+        <div class="chat-outputs-list" id="chat-outputs-list"></div>
+      </dialog>`;
   }
   function scrollToEnd(list) {
     if (list) list.scrollTop=list.scrollHeight;
@@ -2183,6 +2257,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         ? enabledToolSchemas.filter(t=>PLAN_MODE_TOOL_NAMES.includes(t.function?.name))
         : enabledToolSchemas.concat(effMode === 'ask' ? [] : mcpTools);
       const MAX_TOOL_ROUNDS = 6;
+      let placeholderNudged = false;
 
       for (let round = 0; round <= MAX_TOOL_ROUNDS + 1; round++) {
         if (!active() || run.cancelled) break;
@@ -2273,17 +2348,28 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
 
         let toolCalls = Array.isArray(result.toolCalls) ? result.toolCalls : [];
         let cleanedText = result.text || '';
-        // 模型偶尔会输出 XML 风格 <tool_calls>/<invoke> 或用错文本协议，即便原生 tools 开着的也要兜下来
-        if (!toolCalls.length && allowToolsThisRound && effMode === 'craft') {
+        const hadPlaceholder = /\[已调用工具\]/.test(cleanedText);
+        // 模型偶尔会输出 XML 风格 <tool_calls>/<invoke> / <｜tool_calls｜> / <write_file>… 或用错文本协议，即便原生 tools 开着的也要兜下来；
+        // 模型从上下文学来的「[已调用工具]」占位文字也一并清掉（它不是真调用）。
+        if (!toolCalls.length) {
           const parsed = extractTextToolCalls(cleanedText);
           if (parsed.calls.length) {
             toolCalls = parsed.calls;
-            cleanedText = parsed.cleanedText;
-            reply.content = cleanedText;
+            cleanedText = stripToolMarkup(parsed.cleanedText);
           } else if (parsed.cleanedText !== cleanedText) {
-            cleanedText = parsed.cleanedText;
-            reply.content = cleanedText;
+            cleanedText = stripToolMarkup(parsed.cleanedText);
+          } else if (allowToolsThisRound && effMode === 'craft') {
+            const stripped = stripToolMarkup(cleanedText);
+            if (stripped !== cleanedText) cleanedText = stripped;
           }
+          if (cleanedText !== (result.text || '')) { reply.content = cleanedText; result.text = cleanedText; }
+        }
+        // 占位符催办：模型写了「[已调用工具]」占位却没有真正调用工具 → 追问一次让它直接调用
+        if (!toolCalls.length && allowToolsThisRound && effMode === 'craft' && !placeholderNudged && hadPlaceholder) {
+          placeholderNudged = true;
+          loopMessages.push({ role: 'user', content: '你刚才没有真正调用任何工具，只是输出了占位文字。请不要输出「[已调用工具]」或任何 XML/占位标记；需要执行操作请直接调用工具，不需要则直接给出最终答复。' });
+          reply.content = '';
+          continue;
         }
         if (!toolCalls.length || !allowToolsThisRound || round > MAX_TOOL_ROUNDS) break;
         // Treat native and text responses alike. Reject the batch before any side effects.
@@ -2529,7 +2615,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       reply.totalMs=Math.max(result.totalMs || 0, Math.round(performance.now() - startedAt));
       reply.status=result.status;
       reply.model=result.model || reply.model;
-      reply.content=result.text || reply.content || (reply.toolLogs.length && result.ok && !run.cancelled && !result.aborted && !reply.toolCards.length ? reply.toolLogs.map(l => `${toolLabel(l.name)}：${l.summary}`).join('\n') : '');
+      reply.content=stripToolMarkup(result.text || reply.content || '') || (reply.toolLogs.length && result.ok && !run.cancelled && !result.aborted && !reply.toolCards.length ? reply.toolLogs.map(l => `${toolLabel(l.name)}：${l.summary}`).join('\n') : '');
       reply.reasoning=result.reasoning || reply.reasoning;
       // 控机回执失败时，最终汇报文本由模型总结，但整轮状态必须沿用原生回执，不能标成「已完成」。
       if (phoneToolOk === false) reply.ok=false;
@@ -2767,6 +2853,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     $('#chat-config-btn').onclick=()=>openSubTab ? openSubTab('config') : root.querySelector('[data-rsub="config"]')?.click();
     $('#chat-list-btn').onclick=()=>showThreads(root,st);
     const headerMenu=$('#chat-header-menu');
+    const outputsBtn=$('#chat-outputs-btn');
+    if(outputsBtn)outputsBtn.onclick=()=>{headerMenu.hidden=true;$('#chat-more-btn')?.setAttribute('aria-expanded','false');openOutputsDialog();};
     const headerMenuShade=headerMenu.querySelector('.chat-header-menu-shade');
     const moreBtn=$('#chat-more-btn');
     const closeHeaderMenu=()=>{
@@ -3032,20 +3120,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         }
         return;
       }
-      const delivBtn=e.target.closest('[data-open-deliv],[data-share-deliv]');
-      if (delivBtn) {
-        const isShare=Boolean(delivBtn.dataset.shareDeliv);
-        const fname=delivBtn.dataset.shareDeliv || delivBtn.dataset.openDeliv || '';
-        if (!fname) return;
-        if (!hasPhoneAgent()) { showToast('请在手机 App 内打开或分享该文件', true); return; }
-        try {
-          const r=await PhoneAgent.openDeliverable({ filename: fname, share: isShare });
-          if (!r?.ok) throw new Error(r?.error || (isShare ? '分享失败' : '打开失败'));
-        } catch (err) {
-          showToast(err?.message || (isShare ? '分享失败' : '打开失败'), true);
-        }
-        return;
-      }
+      const delivBtn=e.target.closest('[data-open-deliv],[data-share-deliv],[data-open-work],[data-share-work]');
+      if (delivBtn) { await handleOutputAction(delivBtn); return; }
       const schedChip=e.target.closest('[data-open-sched]');
       if (schedChip) {
         const tid = schedChip.dataset.openSched && schedChip.dataset.openSched !== '1' ? schedChip.dataset.openSched : '';

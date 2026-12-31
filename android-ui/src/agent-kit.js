@@ -460,7 +460,8 @@ export function composeAgentBlock({ rules, rulesFile, memory, skills, todos, mod
   const parts = [];
   if (project && project.dir) {
     parts.push(`【当前项目｜${project.name || '未命名项目'}】项目文件夹：${project.dir}
-本会话涉及文件的操作（读取、搜索、修改、打包等）默认都在这个项目文件夹里进行，直接使用相对路径即可，产出物也保存到这里；用户说"当前目录"或"项目文件夹"指的就是它。`);
+本会话涉及文件的操作（读取、搜索、修改、打包等）默认都在这个项目文件夹里进行，直接使用相对路径即可，产出物也保存到这里；用户说"当前目录"或"项目文件夹"指的就是它。
+写文件必须真正调用 write_file/apply_patch 工具落盘（不要只在正文里贴代码或用 XML 标签代替工具调用）；路径直接相对项目根写（例如 index.html、物流PPT/index.html），不要加 projects/ 前缀——projects/ 只是未绑定项目时工作副本里的习惯目录。`);
   }
   const perBlock = personalizePrompt(personalize || loadPersonalize());
   if (perBlock) parts.push(perBlock);

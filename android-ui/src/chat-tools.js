@@ -475,11 +475,11 @@ export const CHAT_TOOL_SCHEMAS = [
     type: 'function',
     function: {
       name: 'write_file',
-      description: '在工作副本（或当前项目文件夹）内新建文本文件（自动创建父目录），用于编写新项目/新文件。若目标文件已存在，默认拒绝；只有显式传 overwrite:true 才覆盖，覆盖前自动备份到 files/dev_backups/。修改已有文件请优先用 apply_patch。只接受相对路径，单文件 ≤200KB，不支持二进制内容（图片请用 generate_image 的 save_to）。',
+      description: '在当前工作区（绑定了项目时=项目文件夹；未绑定项目时=工作副本）内新建文本文件（自动创建父目录），用于编写新项目/新文件。若目标文件已存在，默认拒绝；只有显式传 overwrite:true 才覆盖，覆盖前自动备份到 files/dev_backups/。修改已有文件请优先用 apply_patch。只接受相对路径，单文件 ≤200KB，不支持二进制内容（图片请用 generate_image 的 save_to）。写文件必须真正调用本工具，不能只在回复正文里贴代码或 XML 标签。',
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: '工作副本内的相对路径，例如 projects/snake/app/src/main/AndroidManifest.xml' },
+          path: { type: 'string', description: '工作区内的相对路径；绑定项目时直接相对项目文件夹写（例如 index.html、物流PPT/index.html），不要加 projects/ 前缀；未绑定项目的工作副本才写 projects/xxx' },
           content: { type: 'string', description: '要写入的完整文本内容（UTF-8）' },
           overwrite: { type: 'boolean', description: '文件已存在时是否允许覆盖（默认 false，会先备份原文件）' }
         },
@@ -686,6 +686,7 @@ export const FALLBACK_TOOL_PROMPT = [
   '【可用工具协议】当需要实时信息、网页读取、去水印解析、影院搜片、AI生图、查监控、管理倒计时、生成二维码、牌局计分、打开内置工具、保存文件到手机或操控手机时，可输出工具调用块（可输出多个）：',
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
   '禁止输出 <tool_calls>、<invoke>、<parameter> 等 XML/HTML 标签来调用工具；只能使用上面的 <<<TOOL_CALL>>> 格式，或系统提供的原生工具调用。',
+  '禁止输出「[已调用工具]」之类的占位文字冒充工具调用；要执行操作必须真的发出工具调用，否则直接给出最终答复。',
   '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。',
   '若已开启开发工具，遵守 DEV_TOOL_GUARD_PROMPT：只改工作副本；HTML/JS 轻应用用 build_app 打包并由用户确认安装；原生工程不自行编译安装。'
@@ -698,9 +699,40 @@ const DSML_OPEN = /<\s*[|｜]\s*DSML\s*[|｜]\s*/i;
 const DSML_BLOCK_RE = /<\s*[|｜]?\s*DSML\s*[|｜]?\s*tool_calls\s*>([\s\S]*?)<\s*\/\s*[|｜]?\s*DSML\s*[|｜]?\s*tool_calls\s*>/gi;
 // 也识别「竖线包标签名」的变体：<｜tool_calls｜>…</｜invoke｜>（DeepSeek 内部格式泄漏）
 const PIPE_TAG_OPEN = /<\s*[|｜]\s*(?:tool_calls|invoke|parameter)\b/i;
+// 也识别「工具名当标签名」的 XML 变体（模型自写）：
+//   <write_file><path>projects/x/index.html</path><content>…</content></write_file>
+const NAMED_TAG_SRC = Object.keys(CHAT_TOOL_META).join('|');
+const NAMED_TAG_OPEN = new RegExp(`<\\s*(?:${NAMED_TAG_SRC})\\s*(?:\\s[^>]*)?>`, 'i');
+function namedTagRe() {
+  return new RegExp(`<\\s*(${NAMED_TAG_SRC})\\s*(?:\\s[^>]*)?>([\\s\\S]*?)<\\/\\s*\\1\\s*>`, 'gi');
+}
+function parseNamedTagCalls(norm) {
+  const calls = [];
+  const re = namedTagRe();
+  let m; let i = 0;
+  while ((m = re.exec(norm)) !== null) {
+    const name = m[1];
+    if (!CHAT_TOOL_META[name]) continue;
+    const body = m[2] || '';
+    const args = {};
+    const openTag = (String(m[0]).match(/^<[^>]*>/) || [''])[0];
+    const attrRe = /([a-zA-Z_][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+    let am;
+    while ((am = attrRe.exec(openTag)) !== null) args[am[1]] = am[2] ?? am[3] ?? '';
+    const pRe = /<([a-zA-Z_][\w-]*)\s*>([\s\S]*?)<\/\1\s*>/g;
+    let pm;
+    while ((pm = pRe.exec(body)) !== null) {
+      const key = pm[1];
+      if (!/^[a-zA-Z_][\w-]*$/.test(key) || key === name) continue;
+      args[key] = String(pm[2] || '').replace(/^\r?\n/, '').replace(/\s+$/, '');
+    }
+    calls.push({ id: `tag_call_${i++}_${Date.now().toString(36)}`, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+  }
+  return calls;
+}
 function hasTextToolMarkup(txt) {
   const s = String(txt || '');
-  return /DSML/i.test(s) || PIPE_TAG_OPEN.test(s)
+  return /DSML/i.test(s) || PIPE_TAG_OPEN.test(s) || NAMED_TAG_OPEN.test(s)
     || /&lt;\s*\/?\s*[|｜]?\s*(?:tool_calls|invoke|parameter)\b/i.test(s)
     || /<\s*\/?\s*(?:tool_calls|invoke|parameter)\b[^>]*>/i.test(s);
 }
@@ -768,8 +800,13 @@ function parseDsmlTextCalls(raw) {
       calls.push({ id: `dsml_call_${idx2++}_${Date.now().toString(36)}`, type: 'function', function: { name, arguments: JSON.stringify(args) } });
     }
   }
+  if (!calls.length) {
+    const named = parseNamedTagCalls(norm);
+    if (named.length) calls.push(...named);
+  }
   // 展示文本：把整段工具调用块清掉（基于归一化后的 norm，兼容 <｜tool_calls｜> 竖线变体）
   let cleaned = norm
+    .replace(namedTagRe(), '')
     .replace(/<tool_calls\s*>[\s\S]*?(?:<\/tool_calls\s*>|$)/gi, '')
     .replace(/<invoke\s+name[\s\S]*?(?:<\/invoke>|$)/gi, '')
     .replace(/<\s*\/?\s*(?:tool_calls|invoke|parameter)\b[^>]*>[\s\S]*?<\s*\/\s*(?:tool_calls|invoke|parameter)\s*>/gi, '')
@@ -2366,7 +2403,7 @@ async function runSaveFile(args, request = '', previousReplyContent = '') {
         summary: `已保存至 ${savedPath}${preserveTag}` + (shareAfter || openAfter
           ? (res.chooserStarted ? (shareAfter ? '，请在分享页选择收件人并确认' : '，已请求打开') : '，文件已保存，分享或打开面板未能启动') : ''),
         result: { ok: true, filename: res.filename || filename, path: savedPath, bytes: res.bytes || content.length, chars: content.length, savedToProject: true, preservedFromPrevious: resolved.preservedFromPrevious, openRequested: openAfter && !shareAfter, shareRequested: shareAfter, chooserStarted: res.chooserStarted === true, shared: false },
-        card: { kind: 'file', filename: res.filename || filename, path: savedPath, bytes: res.bytes || content.length }
+        card: { kind: 'workfile', filename: res.filename || filename, path: res.path || filename, root: projectRoot, bytes: res.bytes || content.length }
       };
     }
     const res = await PhoneAgent.saveDeliverable({ filename, content, docType, openAfter, shareAfter });
@@ -2556,6 +2593,14 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
   // 项目组话题：文件类工具以项目文件夹为根（插件侧校验已登记的根目录）
   const root = abortHook?.projectDir || '';
   const R = root ? { root } : {};
+  // 项目模式下模型偶尔沿用工作副本习惯写 projects/ 前缀，实际应落在项目根下，这里自动剥掉
+  if (root && args && typeof args === 'object' && typeof args.path === 'string') {
+    const p0 = args.path.trim();
+    if (/^(?:\.?[\\/])?projects(?:[\\/][\s\S]*)?$/i.test(p0)) {
+      const rest = p0.replace(/^(?:\.?[\\/])?projects(?:[\\/])?/i, '');
+      args.path = rest || '.';
+    }
+  }
   // 唯一授权入口：只看执行模式、能力边界和参数结构，不依据用户措辞放行或拦截。
   const verdict = authorizeToolCall(name, args, { mode, devToolsEnabled: abortHook?.devToolsEnabled === true, projectRoot: root });
   if (!verdict.allow) return { ok: false, summary: verdict.summary, result: verdict.result };
@@ -2613,9 +2658,11 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
       case 'write_file': {
         const r = await DevTools.writeFile({ path: args.path, content: args.content, overwrite: !!args.overwrite, ...R });
         if (!r?.ok) return { ok: false, summary: `写入失败：${r?.error || '未知错误'}`, result: r || { ok: false, error: 'write_file failed' } };
+        const wp = String(r.path || args.path || '').replace(/\\/g, '/');
         return { ok: true, summary: r.overwritten
           ? `已覆盖 ${r.path}（${r.lines} 行，${r.bytes} 字节，已备份到 ${r.backup || 'dev_backups'}）`
-          : `已新建 ${r.path}（${r.lines} 行，${r.bytes} 字节）`, result: r };
+          : `已新建 ${r.path}（${r.lines} 行，${r.bytes} 字节）`, result: r,
+          card: { kind: 'workfile', filename: wp.split('/').pop() || wp, path: wp, root: root || '', bytes: r.bytes || 0 } };
       }
       case 'list_files': {
         const r = await DevTools.listFiles({ path: args.path, depth: args.depth, ...R });
