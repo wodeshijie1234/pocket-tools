@@ -246,6 +246,10 @@ async function buildMessages(thread, user, files, systemPrompt, end=thread.messa
     if (msg===current && Array.isArray(msg.images) && msg.images.length) {
       for (const du of msg.images) if (typeof du === 'string' && du.startsWith('data:image')) parts.push({type:'image_url',image_url:{url:du}});
     }
+    // 当前消息 @ 引用了其他话题：把整理好的话题上下文附在文本后面给模型参考（不拼进气泡展示）
+    if (msg===current && msg.mentionCtx) {
+      text += '\n\n【用户 @ 引用了以下其他话题，供你参考上下文（结合其中信息回答，不必复述本段）】\n' + msg.mentionCtx;
+    }
     if (text || parts.length) messages.push({role:msg.role,content:parts.length?[{type:'text',text},...parts]:text});
   }
   return messages;

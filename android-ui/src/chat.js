@@ -666,6 +666,80 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const first=t.messages.find(m=>m.role==='user');
     return t.title || (first?.defaultPrompt ? first.files?.[0]?.name : first?.content)?.replace(/\s+/g,' ').slice(0,48) || '新会话';
   }
+
+  // 把被 @ 的话题整理成可注入的上下文（最近若干轮，限长）
+  function buildMentionContext(st, mentions, selfId) {
+    if (!Array.isArray(mentions) || !mentions.length) return '';
+    const parts = [];
+    let budget = 3600;
+    for (const mn of mentions.slice(0, 4)) {
+      const th = (st.threads || []).find(x => x.id === mn.id);
+      if (!th || th.id === selfId) continue;
+      const lines = [];
+      const msgs = (th.messages || []).filter(m => m.role === 'user' || m.role === 'assistant');
+      for (const m of msgs.slice(-10)) {
+        let txt = String(m.content || '').replace(/\s+/g, ' ').trim();
+        if (!txt) continue;
+        if (txt.length > 360) txt = txt.slice(0, 360) + '…';
+        lines.push(`${m.role === 'user' ? '用户' : '助手'}：${txt}`);
+      }
+      let block = `【话题「${title(th)}」】\n${lines.join('\n') || '（该话题暂无文字内容）'}`;
+      if (block.length > budget) block = block.slice(0, Math.max(200, budget));
+      if (block) { parts.push(block); budget -= block.length; }
+      if (budget <= 200) break;
+    }
+    return parts.join('\n\n');
+  }
+
+  // 首轮对话完成后，用模型给话题起一个简短主题标题（不直接照抄第一条指令）
+  function autoTitleThread(st, t, ctx) {
+    (async () => {
+      try {
+        if (!t || t.titleManual) return;
+        const users = (t.messages || []).filter(m => m.role === 'user');
+        if (users.length !== 1) return;
+        if (!ctx || !ctx.url || !ctx.apiKey || !ctx.model) return;
+        const first = users[0];
+        const replyMsg = (t.messages || []).find(m => m.role === 'assistant' && String(m.content || '').trim());
+        if (!replyMsg) return;
+        const body = `用户请求：\n${String(first.content || '').slice(0, 700)}\n\n助手回复摘要：\n${String(replyMsg.content || '').slice(0, 700)}`;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 15000);
+        const res = await fetch(ctx.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ctx.apiKey}` },
+          body: JSON.stringify({ model: ctx.model, stream: false, temperature: 0.3, max_tokens: 512,
+            messages: [ { role: 'system', content: '你是会话标题生成器。根据用户请求与助手回复，提炼一个 4~10 个字的简体中文主题短语作为会话标题（体现中心主题，不要照抄整句请求）。只输出标题文字，不要引号、标点、序号或解释。' }, { role: 'user', content: body } ] }),
+          signal: ctrl.signal
+        });
+        clearTimeout(timer);
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        let rawTitle = String(data?.choices?.[0]?.message?.content || '').trim();
+        if (!rawTitle) {
+          // 推理型模型偶发把标题写在 reasoning 末尾时，从最后一行捞一次
+          const rc = String(data?.choices?.[0]?.message?.reasoning_content || '').trim();
+          const lines = rc.split(/\n/).map(x => x.trim()).filter(Boolean);
+          rawTitle = lines.length ? lines[lines.length - 1] : '';
+        }
+        let txt = rawTitle.split(/\n/)[0] || '';
+        txt = txt.replace(/^["'“”‘’《》【】#\s]+|["'“”‘’《》【。.!！?\s]+$/g, '').trim();
+        if (!txt || txt.length < 2) return;
+        if (txt.length > 14) txt = txt.slice(0, 14);
+        if (t.titleManual) return;
+        if (t.title === txt) return;
+        t.title = txt;
+        t.titleAuto = 1;
+        try { save(); } catch { /* ignore */ }
+        try {
+          if (visible(st, t)) {
+            const el = getRoot()?.querySelector('.chat-title');
+            if (el && !el.closest('.chat-title-edit') && getComputedStyle(el).display !== 'none') el.textContent = txt;
+          }
+        } catch { /* ignore */ }
+      } catch { /* 生成失败保持自动截断标题 */ }
+    })();
+  }
   const schedCtl = createScheduledTaskController({ showToast });
   // 定时任务独立大页面（左侧栏入口 → 全屏页；卡片 → 详情弹窗）
   function openSchedPanel(taskId = '', goal = '') {
@@ -1067,6 +1141,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
               if (!input.value.trim()) return input.focus();
               const previousTitle=t.title;
               t.title=input.value.trim();
+              t.titleManual=1;
+              delete t.titleAuto;
               if (!save()) {t.title=previousTitle;return;}
               root.querySelector('.chat-title').textContent=title(current(st));
               redraw();
@@ -3457,6 +3533,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       ${ai?`<div class="chat-tool-slot">${renderProcessDrawer(m)}${renderToolCards(m.toolCards)}</div>`:''}
       ${m.files?.length?`<div class="chat-attachments">${chips(m.files)}</div>`:''}
       ${!ai && Array.isArray(m.images) && m.images.length ? `<div class="chat-user-imgs" data-modify-msg="${esc(m.id)}">${m.images.map((u, i) => `<img src="${esc(u)}" alt="标记截图 ${i + 1}" data-img-idx="${i}">`).join('')}${m.modify ? '<span class="chat-user-imgs-hint">点图看大图与每处修改指令</span>' : ''}</div>` : ''}
+      ${!ai && Array.isArray(m.mentions) && m.mentions.length ? `<div class="chat-user-mentions">${m.mentions.map(mt => `<span>@${esc(mt.title || '')}</span>`).join('')}</div>` : ''}
       <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content, { streaming: !!m.streaming }) : esc(m.streaming?streamingPlaceholder:'')) : renderUserText(m.content || '')}</div>
       ${ai ? renderSavedFileCards(m) : ''}
       ${failure?`<div class="chat-failure">${esc(failure)}</div>`:''}
@@ -3558,6 +3635,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           <span class="chat-quote-text" id="chat-quote-text"></span>
           <button type="button" class="chat-quote-clear" id="chat-quote-clear" aria-label="清除引用">${icon(X)}</button>
         </div>
+        <div class="chat-mention-chips" id="chat-mention-chips" hidden></div>
+        <div class="chat-mention-panel" id="chat-mention-panel" hidden></div>
         <div class="chat-attachments" id="chat-tray" hidden></div>
         <div class="chat-note" aria-live="polite" hidden></div>
         <textarea id="relay-chat-input" rows="1" aria-label="对话消息输入" placeholder="发消息，或者添加一份文件…"></textarea>
@@ -3837,8 +3916,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const options=effort ? {reasoning_effort:effort} : {temperature:Number(st.temperature??0.7)};
     const url=buildRelayEndpoint(st.baseUrl,'/chat/completions');
     const files=retryId ? [] : d.files.slice();
+    const mentionList=!retryId && Array.isArray(d.mentions) ? d.mentions.slice() : [];
+    const mentionCtx=mentionList.length ? buildMentionContext(st, mentionList, t.id) : '';
     const user=retryId ? t.messages[position-1] : {id:uid('m'),role:'user',content:composedText || '请分析这些附件。',defaultPrompt:!composedText,
       files:files.map(metadata),images:pendingModifyImages.splice(0,pendingModifyImages.length),
+      mentions:mentionList.map(m=>({id:m.id,title:m.title})),mentionCtx,
       modify:(() => { const mm = pendingModifyMeta; pendingModifyMeta = null; return mm || undefined; })(),ts:Date.now()};
     const reply={id:retryId || uid('m'),role:'assistant',model,effort,content:'',reasoning:'',toolLogs:[],toolCards:[],streaming:true,ts:Date.now()};
     reply.workMode = effMode;
@@ -3899,9 +3981,13 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         return;
       }
       if (!retryId) {
-        d.files=[];d.text='';d.quote='';
+        d.files=[];d.text='';d.quote='';d.mentions=[];
         const qb=getRoot()?.querySelector('#chat-quote-bar');
         if (qb) qb.hidden=true;
+        const mc=getRoot()?.querySelector('#chat-mention-chips');
+        if (mc) { mc.hidden=true; mc.innerHTML=''; }
+        const mp=getRoot()?.querySelector('#chat-mention-panel');
+        if (mp) { mp.hidden=true; mp.innerHTML=''; }
         const inp=getRoot()?.querySelector('#relay-chat-input');
         if (inp) inp.placeholder='发消息，或者添加一份文件…';
       }
@@ -4368,6 +4454,13 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const count=reply.content.length+reply.reasoning.length;
       const seconds=Math.max(0.15,((reply.totalMs-(reply.ttftMs||0)) || reply.totalMs || 0)/1000);
       if (count) reply.tpsLabel=`${(count/seconds).toFixed(1)} 字/s`;
+      // 首轮完成后：用模型生成简短主题标题（代替直接截断第一条指令）
+      if (!retryId && result.ok && reply.content && !t.titleManual) {
+        try {
+          const uCount = (t.messages || []).filter(m => m.role === 'user').length;
+          if (uCount === 1) autoTitleThread(st, t, { url, apiKey, model });
+        } catch { /* ignore */ }
+      }
     } catch(err) {
       if (!active()) return;
       if (t.messages.includes(reply)) reply.error=err.message || '请求失败';
@@ -4683,6 +4776,72 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     $('#chat-search-prev').onclick=()=>selectSearchHit(activeSearchHit-1);
     $('#chat-search-next').onclick=()=>selectSearchHit(activeSearchHit+1);
     $('#chat-search-close').onclick=closeSearch;
+
+    // ===== 长按会话标题（或双击）直接重命名话题 =====
+    const beginTitleRename = () => {
+      const el = root.querySelector('.chat-title');
+      if (!el || root.querySelector('.chat-title-edit')) return;
+      const wrap = el.parentElement || el;
+      const inp = document.createElement('input');
+      inp.className = 'chat-title-edit';
+      inp.maxLength = 48;
+      inp.value = t.title || title(t);
+      inp.setAttribute('aria-label', '编辑话题标题');
+      el.style.display = 'none';
+      wrap.insertBefore(inp, el);
+      setTimeout(() => { try { inp.focus(); inp.select(); } catch { /* ignore */ } }, 30);
+      let done = false;
+      const finish = (commit) => {
+        if (done) return;
+        done = true;
+        const val = inp.value.trim();
+        if (commit && val) {
+          if (val !== (t.title || '')) {
+            t.title = val.slice(0, 48);
+            t.titleManual = 1;
+            delete t.titleAuto;
+            try { save(); } catch { /* ignore */ }
+            showToast('已重命名话题');
+          }
+        }
+        inp.remove();
+        el.style.display = '';
+        el.textContent = (t.messages && t.messages.length) || t.title ? title(t) : '流式对话';
+      };
+      inp.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
+        else if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
+      });
+      inp.addEventListener('blur', () => finish(true));
+    };
+    const titleHead = root.querySelector('.chat-top .thread-head');
+    if (titleHead) {
+      let tLpTimer = null, tLpStart = null;
+      titleHead.addEventListener('touchstart', (ev) => {
+        const hit = ev.target.closest && ev.target.closest('.chat-title');
+        if (!hit || root.querySelector('.chat-title-edit')) return;
+        const tp = ev.touches[0];
+        tLpStart = { x: tp.clientX, y: tp.clientY };
+        clearTimeout(tLpTimer);
+        tLpTimer = setTimeout(() => {
+          if (!tLpStart) return;
+          tLpStart = null;
+          try { navigator.vibrate?.(20); } catch { /* ignore */ }
+          beginTitleRename();
+        }, 500);
+      }, { passive: true });
+      titleHead.addEventListener('touchmove', (ev) => {
+        if (!tLpStart) return;
+        const tp = ev.touches[0];
+        if (Math.hypot(tp.clientX - tLpStart.x, tp.clientY - tLpStart.y) > 12) { clearTimeout(tLpTimer); tLpStart = null; }
+      }, { passive: true });
+      const tLpEnd = () => { clearTimeout(tLpTimer); tLpStart = null; };
+      titleHead.addEventListener('touchend', tLpEnd, { passive: true });
+      titleHead.addEventListener('touchcancel', tLpEnd, { passive: true });
+      titleHead.addEventListener('dblclick', (ev) => {
+        if (ev.target.closest && ev.target.closest('.chat-title')) beginTitleRename();
+      });
+    }
     searchInput.onkeydown=e=>{
       if(e.key==='Enter'){e.preventDefault();selectSearchHit(activeSearchHit+(e.shiftKey?-1:1));}
       if(e.key==='Escape'){e.preventDefault();closeSearch();}
@@ -5171,12 +5330,108 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     form.ondragover=e=>e.preventDefault();
     form.ondrop=e=>{e.preventDefault();add(Array.from(e.dataTransfer.files));};
     input.value=d.text;
-    input.oninput=()=>{
-      d.text=input.value;
-      input.style.height='auto';
-      input.style.height=Math.min(108,input.scrollHeight+2)+'px';
-      controls(root,st,t);
+    // ===== @ 提及话题：@ 弹出选择（当前项目分组优先且蓝字，其余分组在后），支持搜索，选中后蓝色 chip 进输入框 =====
+    if (!Array.isArray(d.mentions)) d.mentions = [];
+    const mentionChips = $('#chat-mention-chips');
+    const mentionPanel = $('#chat-mention-panel');
+    let mentionRange = null;
+    let mentionQuery = '';
+    const projNameOfThread = (th) => {
+      if (!th.projectId) return '未分组';
+      try { const p = getProject(th.projectId); return p ? p.name : '项目'; } catch { return '项目'; }
     };
+    const renderMentionChips = () => {
+      if (!mentionChips) return;
+      const list = Array.isArray(d.mentions) ? d.mentions : [];
+      mentionChips.hidden = !list.length;
+      mentionChips.innerHTML = list.map(mn => `<span class="mention-chip"><span class="mention-chip-t">@${esc(mn.title)}</span><button type="button" class="mention-chip-x" data-unmention="${esc(mn.id)}" aria-label="移除引用话题">×</button></span>`).join('');
+    };
+    const closeMention = () => {
+      if (mentionPanel) { mentionPanel.hidden = true; mentionPanel.innerHTML = ''; }
+      mentionQuery = '';
+    };
+    const mentionItemHtml = (x, cls) => `<button type="button" class="mention-item ${cls}" data-mention-id="${esc(x.id)}"><span class="mention-item-t">${esc(title(x))}</span><span class="mention-item-m">${esc(projNameOfThread(x))}</span></button>`;
+    const renderMentionPanel = (query) => {
+      if (!mentionPanel) return;
+      const q = String(query || '').trim().toLowerCase();
+      const curProj = t.projectId || '';
+      const all = (st.threads || []).filter(x => x.id !== t.id);
+      const match = x => !q || title(x).toLowerCase().includes(q) || (x.messages || []).some(m => (m.content || '').toLowerCase().includes(q));
+      const inCur = all.filter(x => (x.projectId || '') === curProj && match(x));
+      const others = all.filter(x => (x.projectId || '') !== curProj && match(x));
+      const sec = (label, items, cls) => items.length ? `<div class="mention-sec">${label}</div>${items.slice(0, 40).map(x => mentionItemHtml(x, cls)).join('')}` : '';
+      mentionPanel.hidden = false;
+      mentionPanel.innerHTML = `<div class="mention-head"><input class="mention-search" type="search" placeholder="搜索话题添加…" autocomplete="off"><button type="button" class="mention-close" aria-label="关闭">×</button></div>
+        <div class="mention-list">${sec(curProj ? '当前项目分组' : '当前分组', inCur, 'is-cur') + sec('其他分组 / 话题', others, '') || '<p class="mention-empty">没有匹配的话题</p>'}</div>`;
+      const searchEl = mentionPanel.querySelector('.mention-search');
+      searchEl.value = query || '';
+      searchEl.oninput = () => {
+        const qv = searchEl.value;
+        const caret = searchEl.selectionStart;
+        renderMentionPanel(qv);
+        const s2 = mentionPanel.querySelector('.mention-search');
+        s2.focus({ preventScroll: true });
+        try { s2.setSelectionRange(caret, caret); } catch { /* ignore */ }
+      };
+      mentionPanel.querySelector('.mention-close').onclick = () => { closeMention(); try { input.focus({ preventScroll: true }); } catch { /* ignore */ } };
+      for (const btn of mentionPanel.querySelectorAll('[data-mention-id]')) btn.onclick = () => addMention(btn.dataset.mentionId);
+    };
+    const addMention = (id) => {
+      const th = (st.threads || []).find(x => x.id === id);
+      if (!th) return;
+      if (!d.mentions.some(m => m.id === id)) {
+        if (d.mentions.length >= 4) { showToast('最多引用 4 个话题', true); return; }
+        d.mentions.push({ id: th.id, title: title(th) });
+      }
+      if (mentionRange && input.value.slice(mentionRange.start, mentionRange.end).startsWith('@')) {
+        const v = input.value;
+        input.value = v.slice(0, mentionRange.start) + v.slice(mentionRange.end);
+        d.text = input.value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      mentionRange = null;
+      closeMention();
+      renderMentionChips();
+      try { input.focus({ preventScroll: true }); } catch { /* ignore */ }
+      controls(root, st, t);
+    };
+    const detectMention = () => {
+      if (!mentionPanel) return;
+      const pos = input.selectionStart == null ? input.value.length : input.selectionStart;
+      const before = input.value.slice(0, pos);
+      const m = /(^|\s)@([^\s@]{0,30})$/.exec(before);
+      const searchFocused = document.activeElement === mentionPanel.querySelector('.mention-search');
+      if (m) {
+        mentionRange = { start: pos - m[2].length - 1, end: pos };
+        if (!searchFocused) renderMentionPanel(m[2]);
+      } else if (!mentionPanel.hidden && !searchFocused) {
+        closeMention();
+      }
+    };
+    if (mentionChips) {
+      mentionChips.onclick = (ev) => {
+        const x = ev.target.closest('[data-unmention]');
+        if (!x) return;
+        d.mentions = (d.mentions || []).filter(m => m.id !== x.dataset.unmention);
+        renderMentionChips();
+        controls(root, st, t);
+      };
+    }
+    const globalMentionClose = (ev) => {
+      if (!mentionPanel || mentionPanel.hidden) return;
+      if (ev.target.closest && (ev.target.closest('#chat-mention-panel') || ev.target.closest('#relay-chat-input') || ev.target.closest('#chat-mention-chips'))) return;
+      closeMention();
+    };
+    document.addEventListener('pointerdown', globalMentionClose);
+    renderMentionChips();
+    input.oninput = () => {
+      d.text = input.value;
+      input.style.height = 'auto';
+      input.style.height = Math.min(108, input.scrollHeight + 2) + 'px';
+      controls(root, st, t);
+      detectMention();
+    };
+    input.addEventListener('blur', () => { setTimeout(() => { if (mentionPanel && !mentionPanel.hidden && document.activeElement !== mentionPanel.querySelector('.mention-search')) closeMention(); }, 160); });
     input.onkeydown=e=>{
       if (e.key==='Enter' && !e.shiftKey && !e.isComposing && e.keyCode!==229 && !matchMedia('(pointer: coarse)').matches) {
         e.preventDefault();
