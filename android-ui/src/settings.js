@@ -3,8 +3,9 @@ import {createElement,ChevronRight,Palette,Bell,BatteryCharging,ShieldCheck,Data
   Check,ArrowUpFromLine,ArrowDownToLine,Trash2,MessagesSquare,Clapperboard,Activity,CalendarDays,Trophy,LockKeyhole,
   RefreshCw,Sparkles,FileText,Cpu,FolderOpen,UserRound} from 'lucide';
 import {choices,prefs,setPref,onDevice,Device} from './system-preferences.js';
-import {WORK_MODES,workMode,setWorkMode,loadWorkspaceContext,loadPersonalize,savePersonalize,writeMemory,REPLY_STYLES} from './agent-kit.js';
-import {listProjects,removeProject,storageStatus,openAllFilesSettings,importWorkspace,exportWorkspace} from './projects.js';
+import {WORK_MODES,workMode,setWorkMode,loadWorkspaceContext,loadPersonalize,savePersonalize,writeMemory,REPLY_STYLES,readSkill,readWorkspaceFile,DevTools} from './agent-kit.js';
+import {listInstalledSkills,removeSkill} from './skill-market.js';
+import {listProjects,removeProject,storageStatus,openAllFilesSettings} from './projects.js';
 import {clearRecentTools} from './tool-usage.js';
 import {librarySummary} from './library.js';
 import {attachmentSummary} from './chat-files.js';
@@ -108,7 +109,7 @@ function displayVoiceLevel(pane,level) {
   for(const b of pane.querySelectorAll('[data-voice-level]')) b.setAttribute('aria-pressed',String(Number(b.dataset.voiceLevel)===level));
 }
 
-export const settingsTitles={settings:'设置',agent:'Agent 中心',personalize:'个性化',auth:'系统与授权管理',appearance:'外观与偏好',notices:'通知管理',background:'后台与巡检',
+export const settingsTitles={settings:'设置',agent:'Agent 中心',workspace:'技能、规则与记忆',personalize:'个性化',auth:'系统与授权管理',appearance:'外观与偏好',notices:'通知管理',background:'后台与巡检',
   privacy:'隐私与安全',storage:'存储与备份',capabilities:'Agent 能力与反馈',diagnostics:'日志诊断',general:'通用设置',about:'关于与更新'};
 const version=APP_VERSION;
 const icon=shape=>createElement(shape,{'aria-hidden':'true','stroke-width':1.7}).outerHTML;
@@ -126,6 +127,17 @@ const toggle=(key,title,checked,note='',disabled=false)=>`<button type="button" 
 const choice=(p,key,title)=>`<div class="sys-option"><strong>${title}</strong><div class="sys-pick" role="group" aria-label="${title}">${Object.entries(choices[key]).map(([id,name])=>`<button type="button" aria-pressed="${p[key]===id}" data-pref-choice="${key}" data-value="${id}">${name}</button>`).join('')}</div></div>`;
 const categories=(name,symbol,color,note)=>row(settingsTitles[name],'','navigate',note,symbol,color,'data-q-tool="'+name+'"');
 const voiceHelpBtn=(id,title)=>`<button type="button" class="sys-help-title" data-sys-help="${id}"><span>${title}</span><i class="sys-help-dot" aria-hidden="true">?</i></button>`;
+// Agent 中心各设置项的「?」说明（收起长说明，点问号再展开看）
+const AGENT_HELP = {
+  personalize: { title: '个性化', body: '设置助手怎么称呼你、怎么称呼它、回复风格，以及给助手的长期指令、人设和长期记忆。点进去逐项修改。' },
+  workMode: { title: '工作模式', body: '默认：直接执行并调用工具。\n计划：先只读调研、出方案，等你回复「批准执行」后再动手。\n问答：只回答，不调用任何工具。\n对话输入框旁也能随时切换。' },
+  devTools: { title: '开发工具', body: '开启后，助手可读写 App 私有目录里的「工作副本」（代码/配置/工作区文件），可抓本机日志、截屏，并在工作副本里打包 HTML/JS 轻应用。\n工作副本根目录的 AGENTS.md（项目规则）、skills/<名称>/SKILL.md（技能包）、MEMORY.md（长期记忆）会自动带入对话；改写前自动创建检查点，可在对话里要求回退。\n开关按站点分别保存。' },
+  projects: { title: '本地项目文件夹', body: '在侧边栏「对话」里新建项目并指定手机上的任意文件夹作为项目根。\n项目组下的话题，其文件读写、生图保存、检查点与轻应用打包都以该文件夹为根。\n需先在系统设置里打开「所有文件访问权限」。' },
+  mcp: { title: 'MCP 服务器（远程工具）', body: '每行填一个「名称=https://example.com/mcp」，保存后对话时会自动读取对方工具列表并由助手按需调用（支持 JSON 与 SSE 响应）。\n未填写或连不上时静默跳过，不影响正常对话。需 https 或允许跨域的地址，只填写你信任的服务器。' },
+  workspace: { title: '技能、规则与记忆', body: '这三项都放在工作副本根目录里，助手可读写：\n· AGENTS.md / CLAUDE.md：项目规则（自动带入对话）\n· skills/<名称>/SKILL.md：技能包（按需加载）\n· MEMORY.md：长期记忆（跨会话保留）' },
+  capabilities: { title: '能力与反馈', body: '查看已实现与规划中的 Agent 能力清单，提交功能建议或 Bug 反馈。' }
+};
+const helpDot = (key) => `<button type="button" class="sys-help-dot is-btn" data-sys-help="${escAttr(key)}" aria-label="说明">?</button>`;
 function showVoiceHelpDialog(topic) {
   const wake = getWakeWordCfg();
   const map = {
@@ -142,13 +154,13 @@ function showVoiceHelpDialog(topic) {
       body: '安静时选「灵敏」，日常选「均衡」，嘈杂环境选「强抗干扰」。所有档位都会隔离外放声音；播放时点波形或悬浮条的「语音」，等显示「正在聆听」后再说。'
     }
   };
-  const info = map[topic];
+  const info = AGENT_HELP[topic] || map[topic];
   if (!info) return;
   const dlg = document.createElement('dialog');
   dlg.className = 'sys-help-dialog';
   dlg.innerHTML = `<div class="sys-help-card">
     <header><h3>${escAttr(info.title)}</h3><button type="button" data-help-close aria-label="关闭">×</button></header>
-    <p>${escAttr(info.body)}</p>
+    <p style="white-space:pre-line">${escAttr(info.body)}</p>
     <div class="sys-help-foot"><button type="button" class="sys-hero-btn is-primary" data-help-close>知道了</button></div>
   </div>`;
   dlg.addEventListener('click', e => {
@@ -160,14 +172,6 @@ function showVoiceHelpDialog(topic) {
 }
 const appOnly='请在手机 App 内设置';
 const deviceOnly=(title,note='')=>row(title,'手机端', '',note);
-const countMcpServers=raw=>String(raw||'').split('\n').map(l=>l.trim()).filter(l=>l && !l.startsWith('#')).length;
-function agentSummary(net) {
-  const cfg = net?.getAgentConfig?.() || {};
-  const modeName = (WORK_MODES.find(([k]) => k === workMode()) || WORK_MODES[0])[1];
-  const projCount = listProjects().length;
-  const mcpCount = countMcpServers(cfg.mcpServers);
-  return `${modeName}模式 · 开发工具${cfg.devToolsEnabled ? '已开启' : '已关闭'} · MCP ${mcpCount} 个 · 项目 ${projCount} 个`;
-}
 function home(p,alerts,net){
   const wake=getWakeWordCfg();
   const cbCfg=readCustomBrain();
@@ -182,7 +186,7 @@ function home(p,alerts,net){
       </div>
     </section>`,
     section('Agent',
-      categories('agent',Sparkles,'blue',agentSummary(net))),
+      categories('agent',Sparkles,'blue','')),
     section('语音与唤醒',
       `<div class="sys-item sys-item-split">${voiceHelpBtn('wakeWord','语音唤醒词模式')}<button type="button" role="switch" aria-checked="${wake.enabled}" data-switch="wakeWord" class="sys-toggle-hit" aria-label="语音唤醒词模式"><i class="sys-toggle"></i></button></div>`+
       `<div class="sys-item sys-item-split">${voiceHelpBtn('wakePhrase','自定义唤醒词')}<button type="button" class="sys-row-hit" data-sys="wake-phrase"><span class="sys-value">${escAttr(wake.phrase)}</span>${icon(ChevronRight)}</button></div>`+
@@ -233,17 +237,6 @@ function writeCustomBrain(cfg) {
   try { localStorage.setItem(CUSTOM_BRAIN_KEY, JSON.stringify(cfg)); } catch {}
 }
 
-function personalizeSummary() {
-  const per = loadPersonalize();
-  const bits = [];
-  if (per.userName) bits.push(`称呼「${per.userName}」`);
-  if (per.assistantName) bits.push(`助手名「${per.assistantName}」`);
-  const style = REPLY_STYLES.find(([k]) => k === per.replyStyle);
-  if (style && per.replyStyle !== 'default') bits.push(`${style[1]}风格`);
-  if (per.instructions.trim()) bits.push('已写指令');
-  if (per.persona.trim()) bits.push('已设人设');
-  return bits.join(' · ');
-}
 function personalizePage() {
   const per = loadPersonalize();
   const starters = prefs().starters !== false;
@@ -297,46 +290,143 @@ function personalizePage() {
 function agentPage(net) {
   const cfg = net?.getAgentConfig?.() || {};
   const mode = workMode();
-  const curMode = WORK_MODES.find(([k]) => k === mode) || WORK_MODES[0];
   const projects = listProjects();
   const stats = capabilityStats();
-  const persNote = personalizeSummary();
   const projRows = projects.length
-    ? projects.map(p => `<div class="sys-item">${glyph(FolderOpen,'teal')}${label(escAttr(p.name), escAttr(p.dir))}<button type="button" class="agent-link-btn" data-sys="agent-project-remove" data-agent-project="${escAttr(p.id)}">移除</button></div>`).join('')
+    ? projects.map(p => `<div class="sys-item agent-proj">${glyph(FolderOpen,'teal')}<span class="sys-label agent-ellip"><strong>${escAttr(p.name)}</strong><small>${escAttr(p.dir)}</small></span><button type="button" class="agent-link-btn" data-sys="agent-project-remove" data-agent-project="${escAttr(p.id)}">移除</button></div>`).join('')
     : `<div class="sys-item"><span class="sys-label"><small>还没有项目：到侧边栏「对话」点「＋ 新建项目」创建。</small></span></div>`;
+  const help = key => helpDot(key);
   return [
+    // 个性化
     section('个性化',
-      row('个性化', persNote || '未设置', 'navigate', '称呼、回复风格、首页任务推荐、给助手的指令、人设设定与长期记忆', UserRound, 'violet', 'data-q-tool="personalize"')),
+      row('个性化', '', 'navigate', '', UserRound, 'violet', 'data-q-tool="personalize"')),
+    // 工作模式
     section('工作模式',
-      `<div class="sys-option"><strong>助手处理每轮对话的方式</strong>
+      `<div class="sys-option"><div class="agent-field-head"><strong>助手处理每轮对话的方式</strong>${help('workMode')}</div>
         <div class="sys-pick" role="group" aria-label="工作模式">${WORK_MODES.map(([id,name]) =>
           `<button type="button" data-agent-mode="${id}" aria-pressed="${mode===id}">${name}</button>`).join('')}</div>
-        <p class="sys-note" id="agent-mode-note">${escAttr(curMode[2])}</p>
-      </div>`,
-      '默认：直接执行并调用工具；计划：先只读调研出方案，等你批准后再执行；问答：只回答不动手，不调用任何工具。对话输入框旁也能随时切换。'),
-    section('开发工具',
-      `<button type="button" role="switch" aria-checked="${Boolean(cfg.devToolsEnabled)}" data-agent-toggle="devTools" class="sys-item">${label('启用开发工具', '允许助手读写 App 私有目录里的代码工作副本、抓本机日志与截屏，并把 HTML/JS 轻应用打包成可安装的 APK')}<i class="sys-toggle"></i></button>` +
-      `<div class="agent-field"><div class="agent-actions"><button type="button" class="sys-hero-btn" data-sys="agent-dev-import">导入工作副本</button><button type="button" class="sys-hero-btn" data-sys="agent-dev-export">导出改动</button></div><p class="sys-note">导入：把 dev_workspace.zip 放到 /sdcard/Download/ 后点导入（覆盖旧工作副本）；导出：打包到 /sdcard/Download/dev_workspace_out.zip。开关按站点分别保存，当前站点「${escAttr(cfg.stationName || '默认站点')}」。</p></div>`,
-      '工作副本根目录的 AGENTS.md（项目规则）、skills/<名称>/SKILL.md（技能包）、MEMORY.md（长期记忆）会自动带入对话；改写前自动创建检查点，可在对话里要求回退。'),
-    section('本地项目文件夹',
-      `<div class="agent-field"><p class="sys-note" id="agent-allfiles-status">正在检查「所有文件访问权限」…</p><div class="agent-actions is-single"><button type="button" class="sys-hero-btn" id="agent-open-allfiles" data-sys="agent-open-allfiles">开启所有文件访问权限</button></div></div>` +
-      projRows,
-      '在侧边栏「对话」里新建项目并指定手机上的任意文件夹作为项目根；项目组下的话题，其文件读写、生图保存、检查点与轻应用打包都以该文件夹为根。需先在系统设置里打开「所有文件访问权限」。'),
-    section('MCP 服务器',
-      `<div class="agent-field"><strong class="agent-field-title">远程工具（Streamable HTTP）</strong>
-        <textarea id="agent-mcp" rows="3" placeholder="每行一个：名称=https://example.com/mcp" autocapitalize="off" spellcheck="false">${escAttr(cfg.mcpServers || '')}</textarea>
-        <div class="agent-actions is-single"><button type="button" class="sys-hero-btn is-primary" data-sys="agent-save-mcp">保存 MCP 配置</button></div>
-        <p class="sys-note">对话时会自动读取对方工具列表并由助手按需调用；未填写或连不上时静默跳过，不影响正常对话。需 https 或允许跨域的地址，只填写你信任的服务器。</p>
       </div>`),
+    // 开发工具
+    section('开发工具',
+      `<button type="button" role="switch" aria-checked="${Boolean(cfg.devToolsEnabled)}" data-agent-toggle="devTools" class="sys-item">${label('启用开发工具', '读写工作副本、抓日志截屏、打包轻应用')}<i class="sys-toggle"></i></button>`),
+    // 本地项目文件夹
+    section('本地项目文件夹',
+      `<div class="agent-field"><div class="agent-field-head"><span class="agent-field-title">所有文件访问权限</span>${help('projects')}</div><p class="sys-note" id="agent-allfiles-status">正在检查…</p><div class="agent-actions is-single"><button type="button" class="sys-hero-btn" id="agent-open-allfiles" data-sys="agent-open-allfiles">开启所有文件访问权限</button></div></div>` +
+      projRows),
+    // MCP 服务器
+    section('MCP 服务器',
+      `<div class="agent-field"><div class="agent-field-head"><span class="agent-field-title">远程工具（Streamable HTTP）</span>${help('mcp')}</div>
+        <textarea id="agent-mcp" rows="2" placeholder="每行一个：名称=https://example.com/mcp" autocapitalize="off" spellcheck="false">${escAttr(cfg.mcpServers || '')}</textarea>
+        <div class="agent-actions is-single"><button type="button" class="sys-hero-btn is-primary" data-sys="agent-save-mcp">保存 MCP 配置</button></div>
+      </div>`),
+    // 技能、规则与记忆
     section('技能、规则与记忆',
-      row('项目规则（AGENTS.md / CLAUDE.md）', '读取中…', '', '', FileText, 'blue', 'id="agent-ws-rules"') +
-      row('技能包（skills/）', '读取中…', '', '', Sparkles, 'violet', 'id="agent-ws-skills"') +
-      row('长期记忆（MEMORY.md）', '读取中…', '', '', Database, 'teal', 'id="agent-ws-memory"'),
-      '都存放在开发工具的工作副本根目录里，可让助手用工具读写，或在「开发工具」里导入 / 导出工作副本。'),
+      `<button type="button" class="sys-item agent-ws-row" data-sys="open-workspace" data-ws-go="rules">${glyph(FileText,'blue')}<span class="sys-label"><strong>项目规则</strong><small>AGENTS.md / CLAUDE.md</small></span><span class="sys-value" id="agent-ws-rules">读取中…</span>${icon(ChevronRight)}</button>` +
+      `<button type="button" class="sys-item agent-ws-row" data-sys="open-workspace" data-ws-go="skills">${glyph(Sparkles,'violet')}<span class="sys-label"><strong>技能包</strong><small>skills/</small></span><span class="sys-value" id="agent-ws-skills">读取中…</span>${icon(ChevronRight)}</button>` +
+      `<button type="button" class="sys-item agent-ws-row" data-sys="goto-memory">${glyph(Database,'teal')}<span class="sys-label"><strong>长期记忆</strong><small>MEMORY.md</small></span><span class="sys-value" id="agent-ws-memory">读取中…</span>${icon(ChevronRight)}</button>` +
+      `<p class="sys-note agent-ws-note">点开可查看、编辑或删除<span class="agent-ws-help">${help('workspace')}</span></p>`),
+    // 能力与反馈
     section('能力与反馈',
-      row('Agent 能力清单与反馈', `已实现 ${stats.ready} 项`, 'navigate', '查看已实现与规划中的 Agent 能力，提交功能建议或 Bug 反馈', ShieldCheck, 'blue', 'data-q-tool="capabilities"'))
+      row('Agent 能力清单与反馈', `已实现 ${stats.ready} 项`, 'navigate', '', ShieldCheck, 'blue', 'data-q-tool="capabilities"'))
   ].join('');
 }
+// ============================================================
+// Agent 中心 → 「技能、规则与记忆」子页面
+// ============================================================
+function _miniEsc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+function wsRulesCard(ctx) {
+  return `<section class="sys-section"><h3 class="chengkong-section">项目规则</h3><div class="chengkong-group ws-card">
+    <div class="ws-meta"><span>${ctx.rulesFile ? _miniEsc(ctx.rulesFile) : '未设置'}</span><span>${ctx.rules ? ctx.rules.split('\n').length + ' 行' : ''}</span></div>
+    <textarea id="ws-rules-text" class="ws-textarea" rows="8" placeholder="这里可以写项目规则（会写进工作副本的 AGENTS.md）">${_miniEsc(ctx.rules || '')}</textarea>
+    <div class="ws-actions"><button type="button" class="sys-hero-btn is-primary" data-ws="save-rules">保存规则</button></div>
+  </div></section>`;
+}
+
+function wsSkillItem(it) {
+  const desc = it.description || '（无说明）';
+  const short = desc.length > 46 ? desc.slice(0, 46) + '…' : desc;
+  return `<details class="ck detail-item skill-item" data-skill-dir="${_miniEsc(it.dir)}">
+    <summary><span class="ck-main"><strong>${_miniEsc(it.name)}</strong><small>${_miniEsc(short)}</small></span>${icon(ChevronRight)}</summary>
+    <div class="ck-body">
+      <div class="skill-sec"><span class="skill-sec-t">中文说明</span><p class="skill-zh" data-skill-zh>${_miniEsc(it.zh || '')}</p></div>
+      <div class="skill-sec"><span class="skill-sec-t">原 skill 提示词</span><pre class="skill-raw">${_miniEsc(it.raw && it.raw.length > 4000 ? it.raw.slice(0, 4000) + '\n…（已截断）' : (it.raw || ''))}</pre></div>
+      <div class="skill-ops"><button type="button" class="ws-btn" data-ws="skill-zh" data-dir="${_miniEsc(it.dir)}">生成中文说明</button><button type="button" class="ws-btn is-danger" data-ws="skill-del" data-dir="${_miniEsc(it.dir)}">删除技能</button></div>
+    </div>
+  </details>`;
+}
+
+function wsSkillsCard(items) {
+  if (!items.length) return `<section class="sys-section"><h3 class="chengkong-section">技能包</h3><div class="chengkong-group ws-card"><p class="sys-note">还没有技能包。到对话里说「找个技能装上」即可。</p></div></section>`;
+  return `<section class="sys-section"><h3 class="chengkong-section">技能包（${items.length}）</h3>${items.map(wsSkillItem).join('')}</section>`;
+}
+
+function wsMemoryCard(ctx) {
+  const n = (ctx.memory || '').split('\n').filter(l => /^- \[/.test(l.trim())).length;
+  return `<section class="sys-section"><h3 class="chengkong-section">长期记忆</h3><div class="chengkong-group ws-card">
+    <p class="ws-meta"><span>共 ${n} 条记忆</span></p>
+    <p class="sys-note">长期记忆在「个性化 → 长期记忆」里查看或编辑。</p>
+    <div class="ws-actions"><button type="button" class="sys-hero-btn is-primary" data-ws="goto-memory">打开长期记忆</button></div>
+  </div></section>`;
+}
+
+function workspacePage(mode = 'rules') {
+  const m = (mode === 'skills' || mode === 'memory') ? mode : 'rules';
+  return `<div class="ws-page" data-ws-mode="${m}">
+    ${m === 'rules' ? `<div id="ws-rules-host">${wsRulesCard({ rules: '', rulesFile: '' })}</div>` : ''}
+    ${m === 'skills' ? `<div id="ws-skills-host">${wsSkillsCard([])}</div>` : ''}
+  </div>`;
+}
+
+const SKILL_ZH_KEY = 'pocket.skill.zh.v1';
+function readSkillZh() { try { return JSON.parse(localStorage.getItem(SKILL_ZH_KEY) || '{}') || {}; } catch { return {}; } }
+function saveSkillZh(map) { try { localStorage.setItem(SKILL_ZH_KEY, JSON.stringify(map)); } catch {} }
+
+async function genSkillZh(name, raw) {
+  const cache = readSkillZh();
+  const key = `${name}@${raw.length}`;
+  if (cache[key]?.zh) return cache[key].zh;
+  try {
+    const relay = JSON.parse(localStorage.getItem('frame_relay_v1') || 'null');
+    const stations = Array.isArray(relay?.stations) ? relay.stations : [];
+    const st = stations.find(s => s.id === relay?.activeStationId) || stations[0];
+    const base = String(st?.baseUrl || '').replace(/\/+$/, '');
+    if (!base || !st?.apiKey) return '';
+    const endpoint = /\/v\d+(?:beta)?(?:\/openai)?$/i.test(base) ? base + '/chat/completions' : base + '/v1/chat/completions';
+    const res = await probeHttp({
+      url: endpoint, method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + st.apiKey },
+      body: JSON.stringify({
+        model: st.activeModel, temperature: 0.2, max_tokens: 600, stream: false,
+        messages: [
+          { role: 'system', content: '你是中文技术编辑。用 2-4 句简洁中文说明这个技能是干什么的、什么时候用、需要什么环境或前提；不要逐句翻译，不要 markdown 标题，不要英文长句。' },
+          { role: 'user', content: `技能名称：${name}\n原文：\n${String(raw || '').slice(0, 3000)}` }
+        ]
+      }),
+      timeoutMs: 45000, maxBodyBytes: 512 * 1024
+    });
+    if (!res?.ok) return '';
+    const j = JSON.parse(res.body || '{}');
+    const zh = String(j?.choices?.[0]?.message?.content || '').trim();
+    if (zh) { cache[key] = { zh, at: Date.now() }; saveSkillZh(cache); }
+    return zh;
+  } catch { return ''; }
+}
+
+async function loadSkillItems() {
+  const installed = await listInstalledSkills();
+  const out = [];
+  for (const it of installed) {
+    if (it.scope === 'project') continue;
+    const raw = await readWorkspaceFile(it.path);
+    const sk = raw ? await readSkill(it.path) : null;
+    const desc = sk?.description || '';
+    const zh = (readSkillZh()[`${it.name}@${raw.length}`] || {}).zh || '';
+    out.push({ dir: it.name, name: sk?.name || it.name, description: desc, raw, zh });
+  }
+  return out;
+}
+
 function authPage(st, p) {
   const s = st || {};
   const pref = p || prefs();
@@ -569,7 +659,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
     const lastScroll=keep?root.scrollTop:0;
     const p=prefs(),data=net.getHomeData(),mobile=onDevice();
     const draw=(d,status)=>({
-      settings:()=>home(p,data.alerts,net),agent:()=>agentPage(net),personalize:()=>personalizePage(),auth:()=>authPage(d,p),appearance:()=>appearance(p),general:()=>general(p),
+      settings:()=>home(p,data.alerts,net),agent:()=>agentPage(net),workspace:()=>workspacePage(window.__wsGo || 'rules'),personalize:()=>personalizePage(),auth:()=>authPage(d,p),appearance:()=>appearance(p),general:()=>general(p),
       privacy:()=>privacy(p,d),notices:()=>notices(p,data.alerts,status,net.notices.native()),
       background:()=>background(net.getBentoSummaries().groups,d),capabilities:()=>capabilitiesPage(),diagnostics:()=>diagnosticsPage(d),about,storage
     })[name]();
@@ -593,9 +683,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
         try {
           const r = await storageStatus();
           if (!active()) return;
-          if (stEl) stEl.textContent = r.allFiles
-            ? '已开启「所有文件访问权限」：可以在侧边栏新建本地文件夹项目。'
-            : '未开启「所有文件访问权限」：点下方按钮到系统设置里打开（找不到本应用时，可在系统设置搜索「所有文件访问权限」）。';
+          if (stEl) stEl.textContent = r.allFiles ? '已开启' : '未开启 · 点下方按钮去系统设置打开';
           if (permBtn) permBtn.hidden = !!r.allFiles;
         } catch {
           if (stEl) stEl.textContent = '无法读取权限状态（仅手机 App 内可用）';
@@ -604,12 +692,12 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
         try {
           const ctx = await loadWorkspaceContext();
           if (!active()) return;
-          const setVal = (sel, text) => { const el = pane.querySelector(sel + ' .sys-value'); if (el) el.textContent = text; };
-          setVal('#agent-ws-rules', ctx.rulesFile ? `已加载 ${ctx.rulesFile}（${ctx.rules.split('\n').length} 行）` : '未设置');
+          const setVal = (id, text, meta='') => { const el = pane.querySelector('#' + id.replace(/^#/, '')) || pane.querySelector(id + ' .sys-value'); if (el) el.textContent = text; if (meta) { const row = el?.closest('[data-ws-go]') || el?.closest('button'); if (row) row.title = meta; } };
+          setVal('#agent-ws-rules', ctx.rulesFile ? `已加载 ${ctx.rules.split('\n').length} 行` : '未设置', ctx.rulesFile || '');
           const skillNames = ctx.skills.map(s => s.name).filter(Boolean);
-          setVal('#agent-ws-skills', skillNames.length ? `${skillNames.length} 个：${skillNames.slice(0, 3).join('、')}${skillNames.length > 3 ? '…' : ''}` : '暂无');
+          setVal('#agent-ws-skills', skillNames.length ? `${skillNames.length} 个` : '暂无', skillNames.join('、'));
           const memCount = (ctx.memory || '').split('\n').filter(l => /^- \[/.test(l.trim())).length;
-          setVal('#agent-ws-memory', ctx.memory ? `${memCount} 条记忆` : '暂无');
+          setVal('#agent-ws-memory', ctx.memory ? `${memCount} 条` : '暂无', '');
         } catch {
           if (!active()) return;
           for (const sel of ['#agent-ws-rules', '#agent-ws-skills', '#agent-ws-memory']) {
@@ -618,9 +706,56 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
         }
       })();
     }
+    if (name === 'workspace') {
+      const wsMode = pane.querySelector('.ws-page')?.dataset.wsMode || 'rules';
+      window.__wsGo = '';
+      try {
+        const tt = document.querySelector('#tool-title');
+        if (tt) tt.textContent = wsMode === 'skills' ? '技能包' : '项目规则';
+      } catch { /* ignore */ }
+      void (async () => {
+        try {
+          if (wsMode === 'rules') {
+            const ctx = await loadWorkspaceContext();
+            if (!active()) return;
+            const rulesHost = pane.querySelector('#ws-rules-host');
+            if (rulesHost) rulesHost.innerHTML = wsRulesCard({ rules: ctx.rules || '', rulesFile: ctx.rulesFile || '' });
+          } else if (wsMode === 'skills') {
+            const skillsHost = pane.querySelector('#ws-skills-host');
+            if (!skillsHost) return;
+            const items = await loadSkillItems();
+            if (!active()) return;
+            skillsHost.innerHTML = wsSkillsCard(items);
+            const todo = items.filter(it => !it.zh && it.raw);
+            (async () => {
+              for (const it of todo) {
+                if (!active()) break;
+                const zh = await genSkillZh(it.name, it.raw);
+                if (!active()) break;
+                if (zh) {
+                  const el = pane.querySelector(`.skill-item[data-skill-dir="${CSS.escape(it.dir)}"] [data-skill-zh]`);
+                  if (el) el.textContent = zh;
+                }
+              }
+            })();
+          }
+        } catch (e) { showToast('读取技能/规则失败：' + (e?.message || '未知错误'), true); }
+      })();
+    }
     if (name === 'personalize') {
       // 回复风格下拉改用应用内统一的选择弹窗（与大模型/对话服务里的下拉同款），不用系统原生单选框
       bindChoices(pane);
+      // 从「技能、规则与记忆 → 长期记忆」跳过来时，定位到长期记忆并高亮
+      if (window.__pendingPersFocus === 'memory') {
+        window.__pendingPersFocus = '';
+        setTimeout(() => {
+          const card = pane.querySelector('[data-pers-card="memory"]');
+          if (!card) return;
+          try { card.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch { /* ignore */ }
+          card.classList.add('ws-flash');
+          setTimeout(() => card.classList.remove('ws-flash'), 1800);
+        }, 200);
+      }
       void (async () => {
         const memEl = pane.querySelector('#pers-memory');
         try {
@@ -1009,6 +1144,44 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
         showVoiceHelpDialog(button.dataset.sysHelp);
         return;
       }
+      // 「技能、规则与记忆」子页面的操作按钮（data-ws=…）
+      if (button.dataset.ws) {
+        const wsAct = button.dataset.ws;
+        const dir = button.dataset.dir || '';
+        if (wsAct === 'save-rules') {
+          const ta = pane.querySelector('#ws-rules-text');
+          if (!ta) return;
+          const val = String(ta.value || '').replace(/\r\n/g, '\n');
+          try {
+            const r = await DevTools.writeFile({ path: 'AGENTS.md', content: val, overwrite: true });
+            if (!r?.ok) { showToast('保存失败：' + (r?.error || '未知错误'), true); return; }
+            showToast('项目规则已保存到工作副本 AGENTS.md');
+          } catch (e) { showToast('保存失败：' + (e?.message || '未知错误'), true); }
+          return;
+        }
+        if (wsAct === 'skill-del') {
+          if (!dir) return;
+          if (!await confirmAction('删除这个技能？', dir, '会删除工作副本 skills/' + dir + '/SKILL.md（删除前自动备份），删掉后「可用技能」里不再出现。', '删除')) return;
+          const r = await removeSkill(dir);
+          if (!r?.ok) { showToast(r?.error || '删除失败', true); return; }
+          showToast('已删除技能：' + dir);
+          redraw();
+          return;
+        }
+        if (wsAct === 'skill-zh') {
+          if (!dir) return;
+          const raw = await readWorkspaceFile('skills/' + dir + '/SKILL.md');
+          if (!raw) { showToast('读取技能原文失败', true); return; }
+          const zh = await genSkillZh(dir, raw);
+          if (!zh) { showToast('生成中文说明失败（请检查站点模型是否可用）', true); return; }
+          const el = pane.querySelector('.skill-item[data-skill-dir="' + CSS.escape(dir) + '"] [data-skill-zh]');
+          if (el) el.textContent = zh;
+          showToast('已生成中文说明');
+          return;
+        }
+        if (wsAct === 'goto-memory') { window.__pendingPersFocus = 'memory'; navigate('personalize', button); return; }
+        return;
+      }
       const {sys:action,switch:key,prefChoice,value,qTool}=button.dataset;
       button.disabled=true;
       try{
@@ -1061,9 +1234,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
           if (!WORK_MODES.some(([k]) => k === nextMode)) return;
           setWorkMode(nextMode);
           for (const b of pane.querySelectorAll('[data-agent-mode]')) b.setAttribute('aria-pressed', String(b.dataset.agentMode === nextMode));
-          const note = pane.querySelector('#agent-mode-note');
           const def = WORK_MODES.find(([k]) => k === nextMode);
-          if (note && def) note.textContent = def[2];
           showToast(`已切换为「${def ? def[1] : '默认'}」工作模式`);
           return;
         }
@@ -1119,17 +1290,23 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
         }
         switch(action) {
           case 'navigate': navigate(qTool,button);break;
+          case 'open-workspace': {
+            window.__wsGo = button.dataset.wsGo || 'rules';
+            navigate('workspace', button);
+            break;
+          }
+          case 'goto-memory': {
+            // 跳到「个性化」，定位到长期记忆
+            window.__pendingPersFocus = 'memory';
+            navigate('personalize', button);
+            break;
+          }
+          case 'agent-goto-memory': {
+            window.__pendingPersFocus = 'memory';
+            navigate('personalize', button);
+            break;
+          }
           case 'agent-open-allfiles': await openAllFilesSettings();break;
-          case 'agent-dev-import': {
-            const r = await importWorkspace();
-            showToast(r?.ok ? `已导入工作副本：${r.files || 0} 个文件` : `导入失败：${r?.error || '原生插件不可用'}`, !r?.ok);
-            break;
-          }
-          case 'agent-dev-export': {
-            const r = await exportWorkspace();
-            showToast(r?.ok ? `已导出改动：${r.path || '/sdcard/Download/dev_workspace_out.zip'}（${r.files || 0} 个文件）` : `导出失败：${r?.error || '原生插件不可用'}`, !r?.ok);
-            break;
-          }
           case 'agent-save-mcp': {
             const raw = pane.querySelector('#agent-mcp')?.value || '';
             if (!net.setAgentConfig?.({ mcpServers: raw })) { showToast('保存失败，请检查存储空间后重试', true); break; }

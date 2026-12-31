@@ -245,6 +245,21 @@ html[data-font=larger] .home-latest b{font-size:17px}
 .agent-field{display:grid;gap:8px;padding:12px 0;border-bottom:1px solid var(--stroke)}
 .agent-field:last-child{border-bottom:0}
 .agent-field-title{font-size:0.88rem;font-weight:600;color:var(--text)}
+.agent-field-head{display:flex;align-items:center;gap:6px;min-height:24px}
+.agent-field-head .sys-help-dot{flex:none}
+.agent-field-tail{margin-left:auto;font-size:0.74rem;color:var(--text-3)}
+.sys-help-dot.is-btn{border:1px solid var(--stroke-2);background:transparent;color:var(--text-3);cursor:pointer;padding:0}
+.sys-help-dot.is-btn:active{opacity:.6}
+.agent-ellip{min-width:0}
+.agent-ellip strong,.agent-ellip small{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agent-proj .sys-label{flex:1}
+.agent-ws{display:flex;flex-direction:column}
+.agent-ws-row{min-height:52px;gap:10px}
+.agent-ws-row .sys-label small{color:var(--text-3)}
+.agent-ws-row .sys-value{max-width:none;flex:none}
+.agent-ws-note{display:flex;align-items:center;gap:6px;margin:4px 0 0;padding:2px 0 14px;color:var(--text-3)}
+.agent-ws-help{display:inline-flex}
+.sys-section>.sys-note{margin-top:-1px}
 .agent-field textarea{width:100%;box-sizing:border-box;border:1px solid var(--stroke-2);border-radius:12px;background:var(--bg);color:var(--text);padding:10px 12px;font-size:0.82rem;line-height:1.5;resize:vertical;font-family:var(--mono,monospace)}
 .agent-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .agent-actions.is-single{grid-template-columns:1fr}
@@ -277,3 +292,61 @@ html[data-font=larger] .home-latest b{font-size:17px}
 #tool-content .sys-personalize .pers-row .choice-trigger{flex:none;display:flex;align-items:center;justify-content:space-between;width:44%;max-width:180px;min-width:0;min-height:38px;height:38px;box-sizing:border-box;padding:0 9px 0 11px;border-radius:10px;border:1px solid var(--stroke-2);background:var(--bg);color:var(--text);font-size:0.84rem;font-weight:400;box-shadow:none;text-align:left}
 #tool-content .sys-personalize .pers-row .choice-trigger span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #tool-content .sys-personalize .pers-row .choice-trigger svg{width:14px;height:14px;flex:none;color:var(--text-3)}
+
+/* 「技能、规则与记忆」子页面 */
+.ws-page{display:flex;flex-direction:column;gap:14px}
+.ws-head{font-size:0.78rem;color:var(--text-2);line-height:1.55;padding:0 2px}
+.ws-card{padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.ws-meta{display:flex;justify-content:space-between;gap:8px;margin:0;font-size:0.74rem;color:var(--text-3);overflow-wrap:anywhere}
+.ws-textarea{width:100%;box-sizing:border-box;border:1px solid var(--stroke-2);border-radius:12px;background:var(--bg);color:var(--text);padding:10px 12px;font-size:0.82rem;line-height:1.6;resize:vertical;font-family:var(--mono,monospace);min-height:130px}
+.ws-actions{display:flex;justify-content:flex-end}
+.ws-actions .sys-hero-btn{min-height:36px;padding:0 16px}
+.ws-btn{min-height:32px;padding:0 12px;border-radius:10px;border:1px solid var(--stroke);background:var(--raise);color:var(--text);font-size:0.76rem;font-weight:600;cursor:pointer}
+.ws-btn:active{opacity:.7}
+.ws-btn.is-danger{border-color:rgba(239,68,68,.35);color:#dc2626}
+html[data-mode=dark] .ws-btn.is-danger{color:#f87171}
+/* 技能折叠卡（复用 ck 展开/收起，内部为新的中文说明 + 原提示词 + 操作） */
+.detail-item.skill-item{border:1px solid var(--stroke);border-radius:16px;background:var(--paper);margin-bottom:10px;overflow:hidden}
+.detail-item summary{display:flex;align-items:center;gap:10px;padding:12px 14px;cursor:pointer;list-style:none}
+.detail-item summary::-webkit-details-marker{display:none}
+.detail-item summary>svg{width:16px;height:16px;color:var(--text-3);flex:none;transition:transform .15s}
+.detail-item[open] summary>svg{transform:rotate(90deg)}
+.ck-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.ck-main strong{font-size:0.9rem;font-weight:650;color:var(--text)}
+.ck-main small{font-size:0.74rem;color:var(--text-2);line-height:1.45;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical}
+.ck-body{padding:0 14px 12px;border-top:1px solid var(--stroke);display:flex;flex-direction:column;gap:10px}
+.skill-sec{display:flex;flex-direction:column;gap:4px;padding-top:8px}
+.skill-sec-t{font-size:0.72rem;font-weight:650;color:var(--text-3);letter-spacing:.3px}
+.skill-zh{margin:0;font-size:0.82rem;line-height:1.6;color:var(--text);white-space:pre-line}
+.skill-raw{margin:0;padding:10px;border-radius:10px;background:var(--raise);border:1px solid var(--stroke);font-family:var(--mono,monospace);font-size:0.72rem;line-height:1.55;color:var(--text-2);white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto}
+.skill-ops{display:flex;justify-content:flex-end;gap:8px}
+.ws-flash{box-shadow:0 0 0 2px var(--accent) !important;transition:box-shadow .2s}
+
+/* 「技能、规则与记忆」子页面 */
+.ws-page{display:flex;flex-direction:column;gap:14px}
+.ws-head{font-size:0.78rem;color:var(--text-2);line-height:1.55;padding:0 2px}
+.ws-card{padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.ws-meta{display:flex;justify-content:space-between;gap:8px;margin:0;font-size:0.74rem;color:var(--text-3);overflow-wrap:anywhere}
+.ws-textarea{width:100%;box-sizing:border-box;border:1px solid var(--stroke-2);border-radius:12px;background:var(--bg);color:var(--text);padding:10px 12px;font-size:0.82rem;line-height:1.6;resize:vertical;font-family:var(--mono,monospace);min-height:130px}
+.ws-actions{display:flex;justify-content:flex-end}
+.ws-actions .sys-hero-btn{min-height:36px;padding:0 16px}
+.ws-btn{min-height:32px;padding:0 12px;border-radius:10px;border:1px solid var(--stroke);background:var(--raise);color:var(--text);font-size:0.76rem;font-weight:600;cursor:pointer}
+.ws-btn:active{opacity:.7}
+.ws-btn.is-danger{border-color:rgba(239,68,68,.35);color:#dc2626}
+html[data-mode=dark] .ws-btn.is-danger{color:#f87171}
+/* 技能折叠卡（复用 ck 展开/收起，内部为新的中文说明 + 原提示词 + 操作） */
+.detail-item.skill-item{border:1px solid var(--stroke);border-radius:16px;background:var(--paper);margin-bottom:10px;overflow:hidden}
+.detail-item summary{display:flex;align-items:center;gap:10px;padding:12px 14px;cursor:pointer;list-style:none}
+.detail-item summary::-webkit-details-marker{display:none}
+.detail-item summary>svg{width:16px;height:16px;color:var(--text-3);flex:none;transition:transform .15s}
+.detail-item[open] summary>svg{transform:rotate(90deg)}
+.ck-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.ck-main strong{font-size:0.9rem;font-weight:650;color:var(--text)}
+.ck-main small{font-size:0.74rem;color:var(--text-2);line-height:1.45;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical}
+.ck-body{padding:0 14px 12px;border-top:1px solid var(--stroke);display:flex;flex-direction:column;gap:10px}
+.skill-sec{display:flex;flex-direction:column;gap:4px;padding-top:8px}
+.skill-sec-t{font-size:0.72rem;font-weight:650;color:var(--text-3);letter-spacing:.3px}
+.skill-zh{margin:0;font-size:0.82rem;line-height:1.6;color:var(--text);white-space:pre-line}
+.skill-raw{margin:0;padding:10px;border-radius:10px;background:var(--raise);border:1px solid var(--stroke);font-family:var(--mono,monospace);font-size:0.72rem;line-height:1.55;color:var(--text-2);white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto}
+.skill-ops{display:flex;justify-content:flex-end;gap:8px}
+.ws-flash{box-shadow:0 0 0 2px var(--accent) !important;transition:box-shadow .2s}

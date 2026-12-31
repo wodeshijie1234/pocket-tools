@@ -84,6 +84,7 @@ public class DevToolsPlugin extends Plugin {
     private static final String WORKSPACE_DIR = "dev_workspace";
     private static final String PROJECTS_PREFS = "dev_projects";
     private static final int BINARY_MAX_BYTES = 8 * 1024 * 1024;
+    private static final int READ_BINARY_MAX_BYTES = 24 * 1024 * 1024;
     // 当前调用作用的根目录：空 = 工作副本；有值 = 已登记的外部项目文件夹（由每次调用的 root 参数决定）
     private static final ThreadLocal<File> ACTIVE_ROOT = new ThreadLocal<>();
     private static final String BACKUP_DIR = "dev_backups";
@@ -308,6 +309,49 @@ public class DevToolsPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("ok", true);
             ret.put("removed", canon);
+            return ret;
+        });
+    }
+
+    /** 删除工作副本/项目根里的单个文件或空目录（只允许 skills/ 下的技能文件），用于卸载技能包。 */
+    @PluginMethod
+    public void removePath(final PluginCall call) {
+        final JSONObject data = call.getData();
+        bg(call, () -> {
+            String path = data.optString("path", "").trim();
+            if (path.isEmpty()) return err("缺少 path");
+            if (!(path.startsWith("skills/") || path.equals("skills"))) {
+                return err("只允许删除 skills/ 目录内的文件：" + path);
+            }
+            File f = resolvePath(path, false);
+            if (!f.exists()) return err("文件不存在：" + path);
+            if (f.isDirectory()) {
+                return err("目标不是文件，不能按文件删除：" + path);
+            }
+            // 删除前把原内容备份到 dev_backups
+            try {
+                String ts = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(new Date());
+                File bk = new File(new File(backupRootDir(), ts), relPath(f));
+                byte[] old = Files.readAllBytes(f.toPath());
+                writeBytes(bk, old);
+            } catch (Exception e) {
+                return err("备份原文件失败，未删除：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+            }
+            boolean deleted = f.delete();
+            if (!deleted) return err("删除失败：" + path);
+            // 顺手清理空的技能目录 skills/<name>
+            File skillDir = f.getParentFile();
+            File skillsRoot = skillDir == null ? null : skillDir.getParentFile();
+            if (skillDir != null && skillsRoot != null && "skills".equals(skillsRoot.getName())) {
+                String[] kids = skillDir.list();
+                if (kids != null && kids.length == 0) {
+                    //noinspection ResultOfMethodCallIgnored
+                    skillDir.delete();
+                }
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("removed", relPath(f));
             return ret;
         });
     }
@@ -567,6 +611,36 @@ public class DevToolsPlugin extends Plugin {
             ret.put("backupRoot", backupRootDir().getAbsolutePath());
             ret.put("shizukuReady", VdAgent.isShizukuReady());
             ret.put("accessibilityReady", PhoneAgentAccessibilityService.getInstance() != null);
+            return ret;
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // read_binary：把工作副本/项目根里的二进制文件（Office 文档等）以 base64 读回前端解析
+    // ------------------------------------------------------------------
+
+    @PluginMethod
+    public void readBinary(PluginCall call) {
+        final JSONObject data = call.getData();
+        bg(call, () -> {
+            String path = data.optString("path", "");
+            File f = resolvePath(path, false);
+            if (!f.exists()) return err("文件不存在：" + path);
+            if (!f.isFile()) return err("不是文件：" + path);
+            if (f.length() > READ_BINARY_MAX_BYTES) {
+                return err("文件过大（" + (f.length() / 1048576) + "MB，上限 24MB）：" + path);
+            }
+            byte[] bytes;
+            try {
+                bytes = Files.readAllBytes(f.toPath());
+            } catch (Exception e) {
+                return err("读取失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("path", relPath(f));
+            ret.put("bytes", bytes.length);
+            ret.put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP));
             return ret;
         });
     }
@@ -1212,14 +1286,48 @@ public class DevToolsPlugin extends Plugin {
         }
     }
 
+    private static final String[] LOGCAT_NOISE_TAGS = {
+            "View", "VRI[", "BLASTBufferQueue", "OpenGLRenderer", "EGL_emulation", "libEGL",
+            "VideoCapabilities", "SurfaceUtils", "BufferQueueConsumer", "GraphicBufferSource",
+            "BpBinder", "IPCThreadState", "Choreographer", "InputDispatcher", "WindowManager",
+            "Resources", "PackageManager", "DecorView", "InsetsController", "InputMethodManager",
+            "HardwareRenderer", "RenderThread", "hwui", "FrameEvents", "Chatty",
+            "InsetsSourceConsumer", "SensorManager", "NotificationManager", "ProfileInstaller",
+            "CapacitorCookies", "ProfileInstallerInitializer", "ActivityThread", "ActivityManager",
+            "LoadedApk", "AppCompatDelegate", "EdgeToEdge", "WindowInsets", "DisplayManager",
+            "SystemUiVisibility", "BLASTBufferQueue_Java", "RenderInspector", "InputTransport",
+            "AccessibilityManager", "ViewRootImpl", "WebViewFactory", "WebView", "chromium",
+            "LazyClosure"
+    };
+
+    /** 从 logcat 行里取 TAG（形如 "12-31 01:02:03.456  1234  1234 I Tag: msg" 的 Tag）；取不到返回空串。 */
+    private static String logTagOf(String line) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("^\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\.\\d+\\s+\\d+\\s+\\d+\\s+[VDIWEFA]\\s+([^:]+):").matcher(line);
+        return m.find() ? m.group(1).trim() : "";
+    }
+
+    private static boolean isNoiseLine(String line) {
+        if (line.contains("Capacitor/Console")) return true;
+        // WebView 每帧刷的 setRequestedFrameRate / mWNT / onFrameDraw 等
+        if (line.contains("setRequestedFrameRate")) return true;
+        if (line.contains("Capacitor/Plugin") || line.contains("Capacitor: callback")) return true;
+        String tag = logTagOf(line);
+        if (!tag.isEmpty()) {
+            for (String noise : LOGCAT_NOISE_TAGS) {
+                if (tag.equals(noise) || tag.startsWith(noise)) return true;
+            }
+        }
+        return false;
+    }
+
     private static String filterLogLines(String raw, int minPrio, int maxLines) {
         if (raw == null) return "";
         String[] lines = raw.replace("\r\n", "\n").split("\n");
         List<String> kept = new ArrayList<>();
         for (String line : lines) {
             if (line.trim().isEmpty()) continue;
-            // 去掉 WebView Capacitor/Console 整段刷屏
-            if (line.contains("Capacitor/Console")) continue;
+            if (isNoiseLine(line)) continue;
             if (minPrio >= 0) {
                 int p = linePriority(line);
                 if (p >= 0 && p < minPrio) continue;
@@ -1260,7 +1368,8 @@ public class DevToolsPlugin extends Plugin {
                 raw = stripStderrBlock(stripExitPrefix(out));
             } else {
                 // 多读一些再过滤（过滤会去掉 Console 刷屏），最后只保留 want 行
-                int fetch = Math.min(cap * 2, Math.max(want * 2, want + 50));
+                // 原始行放大抓取（帧率类噪音很多，过滤后要保证仍有足够有效行）
+                int fetch = Math.min(4000, Math.max(want * 8, want + 300));
                 String[] cmd = {"logcat", "-d", "-t", String.valueOf(fetch), "--pid=" + android.os.Process.myPid()};
                 String out = runProcess(cmd, 5000);
                 if (out == null) return err("读取日志超时（5s）");

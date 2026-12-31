@@ -9,15 +9,17 @@
 // 本模块的入参里没有用户原话，也不允许出现任何措辞匹配：
 // 用户怎么说不会让一次合法调用被拦下，也不会让一次非法调用被放行。
 
-const READ_ONLY_TOOL_NAMES = ['get_current_time', 'web_search', 'fetch_webpage', 'search_github_ai', 'search_cinema', 'check_service_monitor', 'read_file', 'grep', 'list_files', 'load_skill'];
+const READ_ONLY_TOOL_NAMES = ['get_current_time', 'web_search', 'fetch_webpage', 'search_github_ai', 'search_cinema', 'check_service_monitor', 'read_file', 'read_office', 'grep', 'list_files', 'load_skill', 'diagnose_app'];
 
 // 计划模式（先方案后执行）只放行只读工具，防止模型没批准就改文件/控机
 export const PLAN_MODE_TOOL_NAMES = READ_ONLY_TOOL_NAMES;
 
 // 开发类工具（仅工作副本内活动；默认关闭，由 st.devToolsEnabled 总闸控制）
+// 提醒：read_office / manage_skill 是普通用户随时可用的常驻工具，不放进本名单，否则默认关着开发工具时它们不会进入模型工具表。
 export const DEV_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'write_file', 'list_files', 'build_app', 'list_checkpoints', 'restore_checkpoint', 'logcat', 'screencap', 'run_adb'];
 
 // 在已登记项目目录内可直接使用的文件类开发工具（只读 + 项目内写）
+// 注意：logcat 不放进这里，项目文件夹下不应暴露日志读取（App 自带 diagnose_app 已覆盖本进程日志诊断）。
 export const PROJECT_FILE_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'write_file', 'list_files'];
 
 export const SAVE_FILE_MAX_CHARS = 8 * 1024 * 1024;

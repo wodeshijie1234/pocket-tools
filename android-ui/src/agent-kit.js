@@ -10,6 +10,20 @@ import { registerPlugin } from '@capacitor/core';
 
 export const DevTools = registerPlugin('DevTools');
 
+// 把工作副本/项目根里的任意二进制文件（Office 文档等）读成 ArrayBuffer（原生 readBinary 返回 base64）
+export async function readBinaryFile(path, root = '') {
+  try {
+    const r = await DevTools.readBinary({ path, ...(root ? { root } : {}) });
+    if (!r?.ok) return { ok: false, error: r?.error || '读取失败' };
+    const bin = atob(String(r.base64 || ''));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return { ok: true, path: r.path, bytes: r.bytes, buffer: bytes.buffer };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
+}
+
 const TODO_KEY = 'pocket.agent.todos.v1';
 const MODE_KEY = 'pocket.workmode.v1';
 const PERSONALIZE_KEY = 'pocket.personalize.v1';
@@ -156,7 +170,16 @@ async function listSkillFiles(root = '') {
   } catch { return []; }
 }
 
-async function readSkill(rel, root = '') {
+
+// 读取工作副本/项目根里的文件原文（不剥行号、不解析），供设置页编辑规则、查看 SKILL.md 用
+export async function readWorkspaceFile(path, root = '') {
+  try {
+    const r = await DevTools.readFile({ path, start: 1, limit: 240, ...(root ? { root } : {}) });
+    if (!r?.ok) return '';
+    return stripLineNumbers(r.text || '');
+  } catch { return ''; }
+}
+export async function readSkill(rel, root = '') {
   const text = await readWorkspaceText(rel, 240, root);
   if (!text.trim()) return null;
   const { meta, body } = parseFrontmatter(text);
@@ -202,9 +225,11 @@ export async function loadWorkspaceContext(projectRoot = '') {
   ]);
   const useProjectRules = Boolean(projectRoot && projectRules.some(text => text.trim()));
   const selectedRules = useProjectRules ? projectRules : ruleTexts;
-  const selectedFiles = projectSkills.length
-    ? projectSkills.map(path => ({ path, root: projectRoot }))
-    : skillFiles.map(path => ({ path, root: '' }));
+  // 项目技能与工作副本技能合并（项目在前、同名项目优先）；这样在工作副本装的「通用技能」在任何项目话题里也看得到
+  const selectedFiles = [
+    ...projectSkills.map(path => ({ path, root: projectRoot })),
+    ...skillFiles.map(path => ({ path, root: '' }))
+  ];
   for (let i = 0; i < RULE_FILES.length; i++) {
     if (selectedRules[i] && selectedRules[i].trim()) {
       ctx.rules = selectedRules[i].trim();
@@ -216,33 +241,135 @@ export async function loadWorkspaceContext(projectRoot = '') {
     ? `项目 MEMORY.md：\n${projectMemory.trim()}${memory.trim() ? `\n\n工作副本 MEMORY.md：\n${memory.trim()}` : ''}`
     : memory;
   if (selectedMemory && selectedMemory.trim()) ctx.memory = selectedMemory.trim();
-  for (const entry of selectedFiles.slice(0, 30)) {
+  const seenSkillNames = new Set();
+  for (const entry of selectedFiles.slice(0, 40)) {
     const s = await readSkill(entry.path, entry.root);
-    if (s) ctx.skills.push({ name: s.name, description: s.description, path: s.path, root: entry.root });
+    if (s && !seenSkillNames.has(s.name.toLowerCase())) {
+      seenSkillNames.add(s.name.toLowerCase());
+      ctx.skills.push({ name: s.name, description: s.description, path: s.path, root: entry.root });
+    }
   }
   return ctx;
 }
 
-// 追加一条长期记忆到 MEMORY.md（纯 Markdown 清单，重复内容不重复写）
-export async function appendMemory(note, root = '') {
+// 长期记忆条目解析与增删改（对话工具 save_memory 与手动编辑共用同一份 MEMORY.md）
+// root 为空 = 工作副本里的 MEMORY.md；root=项目文件夹 = 该项目的 MEMORY.md（上游 v5.14.25 起支持项目级）
+const MEMORY_BULLET_RE = /^- \[(\d{4}-\d{2}-\d{2})\]\s*(.*)$/;
+const MEMORY_HEADER = '# 长期记忆（跨会话保留）';
+
+function readMemoryDoc(text) {
+  const raw = String(text || '').replace(/\r\n/g, '\n');
+  const lines = raw ? raw.split('\n') : [];
+  const items = [];
+  lines.forEach((line, idx) => {
+    const m = MEMORY_BULLET_RE.exec(line.trim());
+    if (m) items.push({ idx, date: m[1], text: m[2].trim() });
+  });
+  return { lines, items };
+}
+
+async function writeMemoryLines(lines, root = '') {
+  const content = lines.join('\n').replace(/^\n+|\n+$/g, '');
+  const body = content ? content + '\n' : '';
+  try {
+    const r = await DevTools.writeFile({ path: MEMORY_FILE, content: body, overwrite: true, ...(root ? { root } : {}) });
+    return r?.ok ? { ok: true } : { ok: false, error: r?.error || '写入失败' };
+  } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+}
+
+/** 记忆操作的目标文件：项目话题优先项目文件夹里的 MEMORY.md（有内容时），否则回落到工作副本 */
+async function memoryScope(root = '') {
+  if (root) {
+    const pm = await readWorkspaceText(MEMORY_FILE, 200, root);
+    if (pm.trim()) return { root, scope: 'project', label: '项目 MEMORY.md' };
+  }
+  return { root: '', scope: 'workspace', label: '工作副本 MEMORY.md' };
+}
+
+/** 列出长期记忆条目（id 为在条目数组中的序号，从 1 开始，供改名/删除引用） */
+export async function listMemories(rawRoot = '') {
+  const { root, scope, label } = await memoryScope(rawRoot);
+  const cur = await readWorkspaceText(MEMORY_FILE, 400, root);
+  const doc = readMemoryDoc(cur);
+  return { ok: true, scope, label, items: doc.items.map((it, i) => ({ id: i + 1, date: it.date, text: it.text })) };
+}
+
+/** 按关键词/序号找记忆条目：序号优先；否则按关键词包含匹配（多条返回候选让调用方处理） */
+function matchMemory(items, { id, match } = {}) {
+  const n = Number(id);
+  if (Number.isFinite(n) && n > 0 && Number.isInteger(n)) {
+    const hit = items.find(it => it.id === n);
+    return hit ? { hit } : { error: '没有这一条记忆（序号超出范围）' };
+  }
+  const kw = String(match || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!kw) return { error: '需要提供序号或关键词' };
+  const hits = items.filter(it => it.text.toLowerCase().includes(kw));
+  if (hits.length === 1) return { hit: hits[0] };
+  if (hits.length > 1) return { ambiguous: hits };
+  return { error: '没有找到匹配的记忆条目' };
+}
+
+/** 新增一条记忆（重复不写） */
+export async function appendMemory(note, rawRoot = '') {
+  const { root, label } = await memoryScope(rawRoot);
   const clean = String(note || '').replace(/\s+/g, ' ').trim().slice(0, 400);
   if (!clean) return { ok: false, error: '记忆内容为空' };
   const day = new Date().toISOString().slice(0, 10);
-  const line = `- [${day}] ${clean}`;
   const cur = await readWorkspaceText(MEMORY_FILE, 400, root);
-  if (cur.split('\n').some(l => l.replace(/^- \[[0-9-]+\]\s*/, '').trim() === clean)) {
-    return { ok: true, duplicate: true, line, path: MEMORY_FILE };
+  const doc = readMemoryDoc(cur);
+  if (doc.items.some(it => it.text === clean)) {
+    return { ok: true, duplicate: true, line: `- [${day}] ${clean}`, path: MEMORY_FILE };
   }
-  const lines = cur.trim() ? cur.split('\n') : ['# 长期记忆（跨会话保留）', ''];
-  lines.push(line);
-  // 只保留最近 100 条记忆条目，其余非条目内容原样保留
+  const lines = doc.lines.slice();
+  if (!cur.trim()) lines.push(MEMORY_HEADER, '');
+  if (!lines.some(l => l.trim())) lines.unshift(MEMORY_HEADER, '');
+  lines.push(`- [${day}] ${clean}`);
   const bulletIdx = [];
-  for (let i = 0; i < lines.length; i++) if (/^- \[[0-9-]+\]/.test(lines[i])) bulletIdx.push(i);
+  for (let i = 0; i < lines.length; i++) if (MEMORY_BULLET_RE.test(lines[i].trim())) bulletIdx.push(i);
   const drop = new Set(bulletIdx.slice(0, Math.max(0, bulletIdx.length - 100)));
-  const content = lines.filter((_, i) => !drop.has(i)).join('\n').trim() + '\n';
-  const r = await DevTools.writeFile({ path: MEMORY_FILE, content, overwrite: true, ...(root ? { root } : {}) });
-  if (!r?.ok) return { ok: false, error: r?.error || '写入失败' };
-  return { ok: true, line, path: MEMORY_FILE, total: Math.min(bulletIdx.length, 100) };
+  const kept = lines.filter((_, i) => !drop.has(i));
+  const w = await writeMemoryLines(kept, root);
+  if (!w.ok) return { ok: false, error: w.error };
+  const total = kept.filter(l => MEMORY_BULLET_RE.test(l.trim())).length;
+  return { ok: true, line: `- [${day}] ${clean}`, path: MEMORY_FILE, total };
+}
+
+/** 修改一条记忆（保留原日期，改文字）；需要用户确认由调用方负责 */
+export async function updateMemory({ id, match, text, date, root: rawRoot = '' } = {}) {
+  const { root, label } = await memoryScope(rawRoot);
+  const clean = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 400);
+  if (!clean) return { ok: false, error: '新内容为空' };
+  const cur = await readWorkspaceText(MEMORY_FILE, 400, root);
+  const doc = readMemoryDoc(cur);
+  const items = doc.items.map((it, i) => ({ id: i + 1, ...it }));
+  const found = matchMemory(items, { id, match });
+  if (found.error) return { ok: false, error: found.error };
+  if (found.ambiguous) return { ok: false, error: 'ambiguous', candidates: found.ambiguous.map(it => ({ id: it.id, text: it.text })) };
+  const target = found.hit;
+  if (items.some(it => it.id !== target.id && it.text === clean)) return { ok: false, error: '已有内容相同的记忆' };
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) ? date : target.date;
+  const lines = doc.lines.slice();
+  lines[target.idx] = `- [${day}] ${clean}`;
+  const w = await writeMemoryLines(lines, root);
+  if (!w.ok) return { ok: false, error: w.error };
+  return { ok: true, id: target.id, before: target.text, after: clean, date: day, total: items.length };
+}
+
+/** 删除一条记忆；需要用户确认由调用方负责 */
+export async function removeMemory({ id, match, root: rawRoot = '' } = {}) {
+  const { root, label } = await memoryScope(rawRoot);
+  const cur = await readWorkspaceText(MEMORY_FILE, 400, root);
+  const doc = readMemoryDoc(cur);
+  const items = doc.items.map((it, i) => ({ id: i + 1, ...it }));
+  const found = matchMemory(items, { id, match });
+  if (found.error) return { ok: false, error: found.error };
+  if (found.ambiguous) return { ok: false, error: 'ambiguous', candidates: found.ambiguous.map(it => ({ id: it.id, text: it.text })) };
+  const target = found.hit;
+  const lines = doc.lines.slice();
+  lines.splice(target.idx, 1);
+  const w = await writeMemoryLines(lines, root);
+  if (!w.ok) return { ok: false, error: w.error };
+  return { ok: true, removed: { id: target.id, text: target.text, date: target.date }, remaining: items.length - 1 };
 }
 
 // 整体重写 MEMORY.md（设置 → Agent 中心 → 个性化 → 长期记忆 里手动编辑用）
@@ -329,7 +456,7 @@ export function workModePrompt(mode) {
 }
 
 // 组装注入到系统消息里的工作区上下文块
-export function composeAgentBlock({ rules, rulesFile, memory, skills, todos, mode, planApproved, project, personalize }) {
+export function composeAgentBlock({ rules, rulesFile, memory, skills, todos, mode, planApproved, project, personalize, skillMarket }) {
   const parts = [];
   if (project && project.dir) {
     parts.push(`【当前项目｜${project.name || '未命名项目'}】项目文件夹：${project.dir}
@@ -349,6 +476,9 @@ ${memory}`);
   if (Array.isArray(skills) && skills.length) {
     parts.push(`【可用技能】任务正好匹配某项技能时，先读取该技能的完整说明，再按说明执行：
 ${skills.map(s => `- ${s.name}：${s.description || '（无说明）'}`).join('\n')}`);
+  }
+  if (skillMarket) {
+    parts.push('【技能市场】如果上面的可用技能里没有合适的、而任务像是某种标准流程（如处理 PDF/Excel/PPT、写作规范、前端设计规范等），可以先用 manage_skill 搜一下公开技能（search），把候选列给用户，用户同意后再 install 装进工作副本的 skills/，装好用 load_skill 读全文照做。技能只是做法说明，不会在本机执行里面的脚本/命令。');
   }
   const todoBlock = formatTodos(todos);
   if (todoBlock) parts.push(todoBlock);
