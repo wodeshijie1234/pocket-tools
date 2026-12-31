@@ -2117,12 +2117,17 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       rectEl.setAttribute('x', x); rectEl.setAttribute('y', y); rectEl.setAttribute('width', Math.max(2, w)); rectEl.setAttribute('height', Math.max(2, h));
       return { x, y, w, h };
     };
-    const cleanup = () => { clearTimeout(timer); start = null; active = false; if (svgEl) { svgEl.remove(); svgEl = null; rectEl = null; } };
+    const cleanup = () => { clearTimeout(timer); start = null; active = false; try { delete host.dataset.mqHold; } catch { /* ignore */ } if (svgEl) { svgEl.remove(); svgEl = null; rectEl = null; } };
     const down = (e) => {
       if (e.touches && e.touches.length > 1) { cleanup(); return; }
       start = clientOf(e); active = false;
       clearTimeout(timer);
-      timer = setTimeout(() => { if (!start) return; active = true; ensure(); draw(local(start), local(start)); try { navigator.vibrate?.(25); } catch { /* ignore */ } }, 320);
+      timer = setTimeout(() => {
+        if (!start) return;
+        active = true; host.dataset.mqHold = '1';
+        ensure(); draw(local(start), local(start));
+        try { navigator.vibrate?.(25); } catch { /* ignore */ }
+      }, 320);
     };
     const move = (e) => {
       if (!start) return;
@@ -2162,10 +2167,12 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     host.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
-  // iframe 内的同一套手势（html/svg 预览）：监听 iframe 文档，蚂蚁线画在父层 overlay
+  // iframe 内的手势（html/svg 预览）：监听 iframe 文档；蚂蚁线画在父层 overlay
+  // 坐标换算：iframe 内 touch.clientX 是 iframe 逻辑像素（不受外层 CSS transform 缩放影响）→
+  // 先用 frame.clientWidth/Height 归一化，再按屏幕上 frame 的实际矩形映射到 overlay 绘制（缩放后仍准确）。
   function bindIframeMarquee(frame, overlay, onRect) {
-    let timer = null, start = null, active = false, svgEl = null, rectEl = null;
-    const cleanup = () => { clearTimeout(timer); start = null; active = false; if (svgEl) { svgEl.remove(); svgEl = null; rectEl = null; } };
+    let timer = null, startN = null, active = false, svgEl = null, rectEl = null;
+    const cleanup = () => { clearTimeout(timer); startN = null; active = false; try { delete frame.dataset.mqHold; } catch { /* ignore */ } if (svgEl) { svgEl.remove(); svgEl = null; rectEl = null; } };
     const ensure = () => {
       if (svgEl) return;
       svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -2175,43 +2182,58 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       svgEl.appendChild(rectEl);
       overlay.appendChild(svgEl);
     };
-    const local = (p) => { const fr = frame.getBoundingClientRect(); return { x: p.clientX - fr.left, y: p.clientY - fr.top }; };
+    const normOf = (t) => ({
+      x: Math.max(0, Math.min(1, t.clientX / Math.max(1, frame.clientWidth))),
+      y: Math.max(0, Math.min(1, t.clientY / Math.max(1, frame.clientHeight)))
+    });
+    const toLocal = (n) => {
+      const fr = frame.getBoundingClientRect(), ar = overlay.getBoundingClientRect();
+      return { x: fr.left + n.x * fr.width - ar.left, y: fr.top + n.y * fr.height - ar.top };
+    };
     const draw = (a, b) => {
-      const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y), w = Math.abs(b.x - a.x), h = Math.abs(b.y - a.y);
-      rectEl.setAttribute('x', x); rectEl.setAttribute('y', y); rectEl.setAttribute('width', Math.max(2, w)); rectEl.setAttribute('height', Math.max(2, h));
-      return { x, y, w, h };
+      const p0 = toLocal(a), p1 = toLocal(b);
+      rectEl.setAttribute('x', Math.min(p0.x, p1.x)); rectEl.setAttribute('y', Math.min(p0.y, p1.y));
+      rectEl.setAttribute('width', Math.max(2, Math.abs(p1.x - p0.x))); rectEl.setAttribute('height', Math.max(2, Math.abs(p1.y - p0.y)));
+      return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) };
     };
     const bind = (idoc) => {
       idoc.addEventListener('touchstart', (e) => {
         if (e.touches && e.touches.length > 1) { cleanup(); return; }
-        const t = e.touches[0]; start = { clientX: t.clientX, clientY: t.clientY }; active = false;
+        startN = normOf(e.touches[0]); active = false;
         clearTimeout(timer);
-        timer = setTimeout(() => { if (!start) return; active = true; ensure(); draw(local(start), local(start)); try { navigator.vibrate?.(25); } catch { /* ignore */ } }, 320);
+        timer = setTimeout(() => {
+          if (!startN) return;
+          active = true; try { frame.dataset.mqHold = '1'; } catch { /* ignore */ }
+          ensure(); draw(startN, startN);
+          try { navigator.vibrate?.(25); } catch { /* ignore */ }
+        }, 320);
       }, { passive: true });
       idoc.addEventListener('touchmove', (e) => {
-        if (!start) return;
-        const t = e.touches[0]; const p = { clientX: t.clientX, clientY: t.clientY };
+        if (!startN) return;
+        const n = normOf(e.touches[0]);
         if (!active) {
-          if (Math.hypot(p.clientX - start.clientX, p.clientY - start.clientY) > 12) { clearTimeout(timer); start = null; }
+          const fr = frame.getBoundingClientRect();
+          if (Math.hypot((n.x - startN.x) * fr.width, (n.y - startN.y) * fr.height) > 12) { clearTimeout(timer); startN = null; }
           return;
         }
-        draw(local(start), local(p));
+        draw(startN, n);
         if (e.cancelable) e.preventDefault();
       }, { passive: false });
       idoc.addEventListener('touchend', (e) => {
         clearTimeout(timer);
-        if (!active || !start || !rectEl) { start = null; active = false; return; }
-        const t = (e.changedTouches && e.changedTouches[0]) || start;
-        const p = { clientX: t.clientX, clientY: t.clientY };
-        const fr = frame.getBoundingClientRect();
-        const box = draw(local(start), local(p));
+        if (!active || !startN || !rectEl) { startN = null; active = false; return; }
+        const t = (e.changedTouches && e.changedTouches[0]) || null;
+        const n = t ? normOf(t) : startN;
+        const rect = draw(startN, n);
         cleanup();
-        const norm = {
-          x: Math.max(0, Math.min(1, box.x / fr.width)), y: Math.max(0, Math.min(1, box.y / fr.height)),
-          w: Math.max(0.02, Math.min(1, box.w / fr.width)), h: Math.max(0.02, Math.min(1, box.h / fr.height))
-        };
+        const norm = { x: Math.max(0, Math.min(1, rect.x)), y: Math.max(0, Math.min(1, rect.y)), w: Math.max(0.02, Math.min(1, rect.w)), h: Math.max(0.02, Math.min(1, rect.h)) };
         if (norm.w < 0.03 || norm.h < 0.03) return;
-        const anchor = { left: fr.left + box.x, top: fr.top + box.y, width: box.w, height: box.h, right: fr.left + box.x + box.w, bottom: fr.top + box.y + box.h };
+        const fr = frame.getBoundingClientRect();
+        const anchor = {
+          left: fr.left + norm.x * fr.width, top: fr.top + norm.y * fr.height,
+          width: norm.w * fr.width, height: norm.h * fr.height,
+          right: fr.left + (norm.x + norm.w) * fr.width, bottom: fr.top + (norm.y + norm.h) * fr.height
+        };
         onRect(norm, anchor);
       });
       idoc.addEventListener('touchcancel', cleanup);
@@ -2397,8 +2419,107 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     else dlg.setAttribute('open', '');
   }
 
+  // 通用双指捏合缩放 + 单指平移（缩放 >1 时）；长按框选/选字不受影响（长按后 mqHold 让平移让路）
+  // attach 支持多事件源：view 自身与 iframe 内容文档（坐标经 mapFn 映射到父层坐标）
+  function makeZoomable(view, stage, opts = {}) {
+    const minS = opts.min || 1, maxS = opts.max || 5;
+    let sc = 1, tx = 0, ty = 0, pinch = null, pan = null;
+    stage.style.transformOrigin = '0 0';
+    const apply = () => { stage.style.transform = `translate(${tx}px, ${ty}px) scale(${sc})`; };
+    const clamp = () => {
+      const vw = view.clientWidth || 1, vh = view.clientHeight || 1;
+      const cw = (stage.offsetWidth || vw) * sc, ch = (stage.offsetHeight || vh) * sc;
+      tx = cw <= vw ? (vw - cw) / 2 : Math.max(vw - cw, Math.min(0, tx));
+      ty = ch <= vh ? Math.max(vh - ch, Math.min(0, ty)) : Math.max(vh - ch, Math.min(0, ty));
+    };
+    const reset = () => { sc = 1; tx = 0; ty = 0; clamp(); apply(); };
+    const holding = () => Boolean(view.querySelector('[data-mq-hold="1"]'));
+    const onStart = (pts) => {
+      if (pts.length === 2) {
+        const [a, b] = pts;
+        pinch = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1, cx: (a.clientX + b.clientX) / 2, cy: (a.clientY + b.clientY) / 2, sc, tx, ty };
+        pan = null;
+      } else if (pts.length === 1) {
+        if (sc > 1.02 && !holding()) pan = { x: pts[0].clientX, y: pts[0].clientY, tx, ty };
+        pinch = null;
+      } else { pinch = null; pan = null; }
+    };
+    const onMove = (pts, e) => {
+      if (pinch && pts.length === 2) {
+        const [a, b] = pts;
+        const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+        const ns = Math.max(minS, Math.min(maxS, pinch.sc * d / pinch.d));
+        const vr = view.getBoundingClientRect();
+        const cx = pinch.cx - vr.left, cy = pinch.cy - vr.top;
+        const k = ns / pinch.sc;
+        sc = ns;
+        tx = cx - (cx - pinch.tx) * k;
+        ty = cy - (cy - pinch.ty) * k;
+        clamp(); apply();
+        if (e.cancelable) e.preventDefault();
+      } else if (pan && pts.length === 1) {
+        if (holding()) return;
+        const t = pts[0];
+        tx = pan.tx + (t.clientX - pan.x);
+        ty = pan.ty + (t.clientY - pan.y);
+        clamp(); apply();
+        if (e.cancelable) e.preventDefault();
+      }
+    };
+    const onEnd = (nLeft) => {
+      if (nLeft < 2) pinch = null;
+      if (nLeft === 0) { pan = null; if (sc < 1.03) reset(); }
+    };
+    const attach = (target, mapFn) => {
+      const ptsOf = (e) => Array.from(e.touches || []).map(t => (mapFn ? mapFn(t) : { clientX: t.clientX, clientY: t.clientY }));
+      target.addEventListener('touchstart', (e) => onStart(ptsOf(e)), { passive: true });
+      target.addEventListener('touchmove', (e) => onMove(ptsOf(e), e), { passive: false });
+      target.addEventListener('touchend', (e) => onEnd((e.touches || []).length));
+      target.addEventListener('touchcancel', () => onEnd(0));
+    };
+    attach(view);
+    view.addEventListener('dblclick', () => { if (sc > 1.05) reset(); else { sc = Math.min(maxS, 2); clamp(); apply(); } });
+    reset();
+    return { reset, attach, get scale() { return sc; } };
+  }
+
+  // 已发出的修改请求图片查看器：上面大图（多张可左右翻），下面每处修改指令，再下面整体要求
+  function openUserImagesViewer(m) {
+    const imgs = Array.isArray(m.images) ? m.images : [];
+    if (!imgs.length) return;
+    const mod = m.modify || null;
+    const marks = mod && Array.isArray(mod.marks) ? mod.marks : [];
+    const dlg = document.createElement('dialog');
+    dlg.className = 'html-fullscreen-modal miv-modal';
+    const marksHtml = marks.length
+      ? marks.map((mk, i) => `<li><span class="miv-no">${i + 1}</span><div class="miv-txt"><div class="miv-desc">${esc(mk.desc || '')}</div><div class="miv-inst">${esc(mk.instruction || '')}</div></div></li>`).join('')
+      : '<li class="miv-none">（这条消息没有逐条修改指令）</li>';
+    dlg.innerHTML = `<header class="html-fs-head"><strong>修改标记截图（${imgs.length} 张）</strong>
+        <div class="html-fs-acts"><button type="button" class="html-fs-close">关闭</button></div></header>
+      <div class="miv-body">
+        <div class="miv-strip" data-miv-strip>${imgs.map((u, i) => `<div class="miv-slide"><img src="${esc(u)}" alt="标记截图 ${i + 1}"></div>`).join('')}</div>
+        <div class="miv-pager"><span data-miv-prev>‹</span><span class="miv-count" data-miv-count>1 / ${imgs.length}</span><span data-miv-next>›</span></div>
+        <div class="miv-marks"><div class="miv-sec-title">每处修改指令（与图上的编号一一对应）</div><ol class="miv-list">${marksHtml}</ol></div>
+        <div class="miv-overall"><div class="miv-sec-title">整体修改要求</div><p>${esc(mod && mod.overall ? mod.overall : '（无）')}</p></div>
+      </div>`;
+    const strip = dlg.querySelector('[data-miv-strip]');
+    const cnt = dlg.querySelector('[data-miv-count]');
+    const curIdx = () => Math.max(0, Math.min(imgs.length - 1, Math.round(strip.scrollLeft / Math.max(1, strip.clientWidth))));
+    const syncCnt = () => { cnt.textContent = `${curIdx() + 1} / ${imgs.length}`; };
+    strip.addEventListener('scroll', syncCnt, { passive: true });
+    dlg.querySelector('[data-miv-prev]').onclick = () => { strip.scrollTo({ left: Math.max(0, curIdx() - 1) * strip.clientWidth, behavior: 'smooth' }); };
+    dlg.querySelector('[data-miv-next]').onclick = () => { strip.scrollTo({ left: Math.min(imgs.length - 1, curIdx() + 1) * strip.clientWidth, behavior: 'smooth' }); };
+    dlg.querySelector('.html-fs-close').onclick = () => dlg.close();
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
+    dlg.onclose = () => { dlg.remove(); };
+    document.body.appendChild(dlg);
+    if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+    syncCnt();
+  }
+
   // ===== 交付物修改模式 v2：一处标记 = 一条修改指令（就地弹出小输入框），底部输入框为整体要求 =====
   let pendingModifyImages = [];
+  let pendingModifyMeta = null;
 
   function modifyKindOf(filename) {
     const ext = outputExt(filename);
@@ -2725,56 +2846,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       bindHostMarquee(host, ants, (norm, anchor) => {
         addMark({ type: 'rect', page: page.index, rect: norm }, anchor || anchorFromNorm(norm));
       });
-      // 缩放/平移
-      let sc = 1, tx = 0, ty = 0, pinch = null, pan = null;
-      const apply = () => { stageZ.style.transform = `translate(${tx}px, ${ty}px) scale(${sc})`; };
-      const clampPan = () => {
-        const vw = view.clientWidth, vh = view.clientHeight;
-        const cw = viewW * sc, ch = host.offsetHeight * sc || vh;
-        tx = cw <= vw ? (vw - cw) / 2 : Math.max(vw - cw, Math.min(0, tx));
-        ty = ch <= vh ? Math.max(Math.min(0, vh - ch), Math.min(0, ty)) : Math.max(vh - ch, Math.min(0, ty));
-      };
-      view.addEventListener('touchstart', (e) => {
-        if (e.touches.length === 2) {
-          const [a, b] = e.touches;
-          pinch = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1, cx: (a.clientX + b.clientX) / 2, cy: (a.clientY + b.clientY) / 2, sc, tx, ty };
-          pan = null;
-        } else if (e.touches.length === 1 && sc > 1.02) {
-          pan = { x: e.touches[0].clientX, y: e.touches[0].clientY, tx, ty };
-          pinch = null;
-        }
-      }, { passive: true });
-      view.addEventListener('touchmove', (e) => {
-        if (pinch && e.touches.length === 2) {
-          const [a, b] = e.touches;
-          const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-          const ns = Math.max(1, Math.min(5, pinch.sc * d / pinch.d));
-          const vr = view.getBoundingClientRect();
-          const cx = pinch.cx - vr.left, cy = pinch.cy - vr.top;
-          const k = ns / pinch.sc;
-          sc = ns;
-          tx = cx - (cx - pinch.tx) * k;
-          ty = cy - (cy - pinch.ty) * k;
-          clampPan(); apply();
-          if (e.cancelable) e.preventDefault();
-        } else if (pan && e.touches.length === 1) {
-          const t = e.touches[0];
-          tx = pan.tx + (t.clientX - pan.x);
-          ty = pan.ty + (t.clientY - pan.y);
-          clampPan(); apply();
-          if (e.cancelable) e.preventDefault();
-        }
-      }, { passive: false });
-      const endTouch = (e) => {
-        if (e.touches.length < 2) pinch = null;
-        if (e.touches.length === 0) {
-          pan = null;
-          if (sc < 1.03) { sc = 1; tx = 0; ty = 0; clampPan(); apply(); }
-        }
-      };
-      view.addEventListener('touchend', endTouch);
-      view.addEventListener('touchcancel', endTouch);
-      clampPan(); apply();
+      makeZoomable(view, stageZ, { min: 1, max: 6 });
       z.querySelector('.pptp-zoom-close').onclick = () => {
         if (editing) cancelPendingEditor();
         const i = targets.indexOf(zoomTarget);
@@ -2859,11 +2931,12 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         const op = await import('./office-parse.js');
         const parsed = await op.parseXlsx(u8, { maxRows: 120 });
         const entries = (parsed.sheets || []).map(sh => ({ key: sh.name, title: sh.name, text: (sh.text || '').slice(0, 4000) }));
-        stage.innerHTML = `<div class="modify-pages">${entries.map(en => `
+        stage.innerHTML = `<div class="pz-view"><div class="pz-stage pz-list-stage"><div class="modify-pages">${entries.map(en => `
           <div class="modify-page" data-page-key="${esc(String(en.key))}">
             <div class="modify-page-head"><span class="modify-page-no">表</span><span class="modify-page-title">${esc(en.title)}</span><button type="button" class="modify-page-chip" data-sheet-chip="${esc(String(en.key))}">整表修改</button></div>
             <details class="modify-pagetext" data-sheet="${esc(String(en.key))}"><summary>本表文字（长按可选中标记）</summary><pre>${esc(en.text || '（无可解析文本）')}</pre></details>
-          </div>`).join('')}</div>`;
+          </div>`).join('')}</div></div></div>`;
+        makeZoomable(stage.querySelector('.pz-view'), stage.querySelector('.pz-stage'), { min: 1, max: 3 });
         stage.querySelectorAll('[data-sheet-chip]').forEach(btn => {
           btn.onclick = (e) => {
             e.stopPropagation();
@@ -2881,6 +2954,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         if (!bin?.ok) throw new Error(bin?.error || '读取失败');
         const ext = outputExt(item.filename);
         const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : ext === 'bmp' ? 'image/bmp' : 'image/png';
+        const view = document.createElement('div');
+        view.className = 'pz-view';
+        const pz = document.createElement('div');
+        pz.className = 'pz-stage';
         const img = document.createElement('img');
         img.className = 'modify-img';
         img.draggable = false;
@@ -2888,7 +2965,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         img.alt = item.filename;
         const ants = document.createElement('div');
         ants.className = 'modify-ants-wrap';
-        stage.replaceChildren(img, ants);
+        pz.replaceChildren(img, ants);
+        view.appendChild(pz);
+        stage.replaceChildren(view);
+        makeZoomable(view, pz, { min: 1, max: 6 });
         ctxInfo.imgEl = img;
         const imgTarget = {
           overlay: ants,
@@ -2901,7 +2981,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           }
         };
         targets.push(imgTarget);
-        bindHostMarquee(stage, ants, (norm, anchor) => {
+        bindHostMarquee(pz, ants, (norm, anchor) => {
           let ar = anchor;
           if (!ar) {
             const f = containRect(img);
@@ -2920,6 +3000,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             if (png?.dataUrl) ctxInfo.svgDataUrl = png.dataUrl;
           } catch { /* ignore */ }
         }
+        const view = document.createElement('div');
+        view.className = 'pz-view';
+        const pz = document.createElement('div');
+        pz.className = 'pz-stage pz-frame-stage';
         const frame = document.createElement('iframe');
         frame.className = 'html-fs-frame modify-frame';
         frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups');
@@ -2927,11 +3011,36 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         frame.setAttribute('srcdoc', outputPreviewDoc(item, text));
         const overlay = document.createElement('div');
         overlay.className = 'modify-ants-wrap';
-        stage.replaceChildren(frame, overlay);
+        pz.replaceChildren(frame, overlay);
+        view.appendChild(pz);
+        stage.replaceChildren(view);
+        const zoomCtl = makeZoomable(view, pz, { min: 1, max: 6 });
+        frame.addEventListener('load', () => {
+          try {
+            const idoc = frame.contentDocument;
+            if (!idoc) return;
+            const mapPt = (t) => {
+              const fr = frame.getBoundingClientRect();
+              const kx = fr.width / Math.max(1, frame.clientWidth), ky = fr.height / Math.max(1, frame.clientHeight);
+              return { clientX: fr.left + t.clientX * kx, clientY: fr.top + t.clientY * ky };
+            };
+            zoomCtl.attach(idoc, mapPt);
+          } catch { /* ignore */ }
+        });
         targets.push({
           overlay,
           match: (mk) => !mk.page && mk.type === 'rect',
-          rectOf: (mk) => mk.rect || null
+          rectOf: (mk) => {
+            if (!mk.rect) return null;
+            const fr = frame.getBoundingClientRect(), o = overlay.getBoundingClientRect();
+            if (!o.width || !o.height) return null;
+            return {
+              x: (fr.left - o.left + mk.rect.x * fr.width) / o.width,
+              y: (fr.top - o.top + mk.rect.y * fr.height) / o.height,
+              w: (mk.rect.w * fr.width) / o.width,
+              h: (mk.rect.h * fr.height) / o.height
+            };
+          }
         });
         const anchorFromNorm = (norm) => {
           const fr = frame.getBoundingClientRect();
@@ -2965,7 +3074,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         });
       } else {
         const text = await readOutputText(item);
-        stage.innerHTML = `<pre class="modify-textpre">${esc(text || '（空文件）')}</pre>`;
+        stage.innerHTML = `<div class="pz-view"><div class="pz-stage pz-text-stage"><pre class="modify-textpre">${esc(text || '（空文件）')}</pre></div></div>`;
+        makeZoomable(stage.querySelector('.pz-view'), stage.querySelector('.pz-stage'), { min: 1, max: 4 });
       }
     } catch (err) {
       stage.innerHTML = `<p class="output-preview-msg">${esc(err?.message || '无法读取该文件')}</p>`;
@@ -2987,6 +3097,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       try { snaps = await buildModifySnapshots(ctxInfo, marks); } catch { snaps = []; }
       const text = buildModifyRequestText(item, marks, instruction, { pageInfo: dlg.dataset.pageInfo || '', snapCount: snaps.length });
       pendingModifyImages = snaps;
+      pendingModifyMeta = { marks: marks.map(mk => ({ desc: modifyMarkDesc(mk), instruction: mk.instruction || '' })), overall: instruction || '' };
       dlg.close();
       draft(t).text = text;
       await send(st, t);
@@ -3015,7 +3126,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       ${ai?`<details class="chat-reasoning" ${m.reasoning?'':'hidden'}><summary>推理内容</summary><pre>${esc(m.reasoning)}</pre></details>`:''}
       ${ai?`<div class="chat-tool-slot">${renderProcessDrawer(m)}${renderToolCards(m.toolCards)}</div>`:''}
       ${m.files?.length?`<div class="chat-attachments">${chips(m.files)}</div>`:''}
-      ${!ai && Array.isArray(m.images) && m.images.length ? `<div class="chat-user-imgs">${m.images.map((u, i) => `<img src="${esc(u)}" alt="标记截图 ${i + 1}">`).join('')}</div>` : ''}
+      ${!ai && Array.isArray(m.images) && m.images.length ? `<div class="chat-user-imgs" data-modify-msg="${esc(m.id)}">${m.images.map((u, i) => `<img src="${esc(u)}" alt="标记截图 ${i + 1}" data-img-idx="${i}">`).join('')}${m.modify ? '<span class="chat-user-imgs-hint">点图看大图与每处修改指令</span>' : ''}</div>` : ''}
       <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content, { streaming: !!m.streaming }) : esc(m.streaming?streamingPlaceholder:'')) : renderUserText(m.content || '')}</div>
       ${ai ? renderSavedFileCards(m) : ''}
       ${failure?`<div class="chat-failure">${esc(failure)}</div>`:''}
@@ -3397,7 +3508,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const url=buildRelayEndpoint(st.baseUrl,'/chat/completions');
     const files=retryId ? [] : d.files.slice();
     const user=retryId ? t.messages[position-1] : {id:uid('m'),role:'user',content:composedText || '请分析这些附件。',defaultPrompt:!composedText,
-      files:files.map(metadata),images:pendingModifyImages.splice(0,pendingModifyImages.length),ts:Date.now()};
+      files:files.map(metadata),images:pendingModifyImages.splice(0,pendingModifyImages.length),
+      modify:(() => { const mm = pendingModifyMeta; pendingModifyMeta = null; return mm || undefined; })(),ts:Date.now()};
     const reply={id:retryId || uid('m'),role:'assistant',model,effort,content:'',reasoning:'',toolLogs:[],toolCards:[],streaming:true,ts:Date.now()};
     reply.workMode = effMode;
     const turnTraceId = 'chat_' + reply.id;
@@ -4414,6 +4526,15 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     bindOutputLongPress(list, () => { delivLpFired = true; });
     list.onclick=async e=>{
       if (delivLpFired) { delivLpFired=false; return; }
+      const uimg = e.target.closest('.chat-user-imgs img');
+      if (uimg) {
+        const wrapEl = uimg.closest('.chat-user-imgs');
+        const mid = wrapEl?.dataset.modifyMsg || '';
+        const stNow = station();
+        const tNow = stNow ? current(stNow) : null;
+        const msg = tNow?.messages?.find(x => x.id === mid);
+        if (msg) { openUserImagesViewer(msg); return; }
+      }
       const starterBtn=e.target.closest('[data-starter-prompt]');
       if (starterBtn) {
         const promptTxt=starterBtn.dataset.starterPrompt || '';

@@ -715,4 +715,31 @@ body > .more-pop .more-pop-item:active{background:var(--raise)}
 .pptp-zoom-stage{transform-origin:0 0;will-change:transform}
 .modify-zoom-host{position:relative}
 .modify-zoom-host .pptp-frame{border-radius:0}
+/* ===== 修改模式 v3：通用缩放容器 / 用户标记截图查看器 ===== */
+.pz-view{position:absolute;inset:0;overflow:hidden;display:flex;align-items:center;justify-content:center}
+.pz-stage{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;will-change:transform}
+.pz-stage.pz-frame-stage{display:block}
+.pz-stage .modify-frame{width:100%;height:100%;border:none;display:block}
+.pz-text-stage{display:block;overflow:hidden}
+.pz-text-stage .modify-textpre{width:100%;height:100%;box-sizing:border-box;overflow:auto}
+.pz-list-stage{display:block;overflow:auto}
+.pz-view .modify-img{max-width:100%;max-height:100%}
+.chat-user-imgs img{cursor:zoom-in}
+.chat-user-imgs-hint{display:block;width:100%;font-size:11.5px;color:#64748b;margin-top:2px}
+.miv-modal .miv-body{flex:1;min-height:0;overflow:auto;background:#f6f8fc;padding:10px 12px 16px}
+.miv-strip{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;border-radius:12px;background:#0f172a;-webkit-overflow-scrolling:touch}
+.miv-slide{flex:0 0 100%;scroll-snap-align:center;display:flex;align-items:center;justify-content:center;min-height:180px}
+.miv-slide img{max-width:100%;max-height:52vh;display:block;border-radius:8px}
+.miv-pager{display:flex;align-items:center;justify-content:center;gap:18px;padding:6px 0 2px;color:#334155;font-size:13px;font-weight:600}
+.miv-pager span[data-miv-prev],.miv-pager span[data-miv-next]{padding:2px 12px;border-radius:8px;background:#e8eefb;color:#2b5fb8;font-size:16px;line-height:1.4}
+.miv-marks,.miv-overall{margin-top:10px;background:#fff;border:1px solid #e3eaf5;border-radius:12px;padding:10px 12px}
+.miv-sec-title{font-size:12px;font-weight:700;color:#2b5fb8;margin-bottom:6px}
+.miv-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.miv-list li{display:flex;gap:8px;align-items:flex-start}
+.miv-no{flex:none;width:18px;height:18px;border-radius:50%;background:#2b6ef0;color:#fff;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;margin-top:1px}
+.miv-txt{flex:1;min-width:0}
+.miv-desc{font-size:12px;color:#64748b}
+.miv-inst{font-size:13.5px;color:#111827;font-weight:600;white-space:pre-wrap;word-break:break-word}
+.miv-none{font-size:12.5px;color:#8a94a6}
+.miv-overall p{margin:0;font-size:13px;color:#1f2937;line-height:1.55;white-space:pre-wrap;word-break:break-word}
 
