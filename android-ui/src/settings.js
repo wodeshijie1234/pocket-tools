@@ -237,17 +237,6 @@ function writeCustomBrain(cfg) {
   try { localStorage.setItem(CUSTOM_BRAIN_KEY, JSON.stringify(cfg)); } catch {}
 }
 
-function personalizeSummary() {
-  const per = loadPersonalize();
-  const bits = [];
-  if (per.userName) bits.push(`称呼「${per.userName}」`);
-  if (per.assistantName) bits.push(`助手名「${per.assistantName}」`);
-  const style = REPLY_STYLES.find(([k]) => k === per.replyStyle);
-  if (style && per.replyStyle !== 'default') bits.push(`${style[1]}风格`);
-  if (per.instructions.trim()) bits.push('已写指令');
-  if (per.persona.trim()) bits.push('已设人设');
-  return bits.join(' · ');
-}
 function personalizePage() {
   const per = loadPersonalize();
   const starters = prefs().starters !== false;
@@ -301,10 +290,8 @@ function personalizePage() {
 function agentPage(net) {
   const cfg = net?.getAgentConfig?.() || {};
   const mode = workMode();
-  const curMode = WORK_MODES.find(([k]) => k === mode) || WORK_MODES[0];
   const projects = listProjects();
   const stats = capabilityStats();
-  const persNote = personalizeSummary();
   const projRows = projects.length
     ? projects.map(p => `<div class="sys-item agent-proj">${glyph(FolderOpen,'teal')}<span class="sys-label agent-ellip"><strong>${escAttr(p.name)}</strong><small>${escAttr(p.dir)}</small></span><button type="button" class="agent-link-btn" data-sys="agent-project-remove" data-agent-project="${escAttr(p.id)}">移除</button></div>`).join('')
     : `<div class="sys-item"><span class="sys-label"><small>还没有项目：到侧边栏「对话」点「＋ 新建项目」创建。</small></span></div>`;
@@ -312,13 +299,12 @@ function agentPage(net) {
   return [
     // 个性化
     section('个性化',
-      row('个性化', persNote || '未设置', 'navigate', '', UserRound, 'violet', 'data-q-tool="personalize"')),
+      row('个性化', '', 'navigate', '', UserRound, 'violet', 'data-q-tool="personalize"')),
     // 工作模式
     section('工作模式',
       `<div class="sys-option"><div class="agent-field-head"><strong>助手处理每轮对话的方式</strong>${help('workMode')}</div>
         <div class="sys-pick" role="group" aria-label="工作模式">${WORK_MODES.map(([id,name]) =>
           `<button type="button" data-agent-mode="${id}" aria-pressed="${mode===id}">${name}</button>`).join('')}</div>
-        <p class="sys-note" id="agent-mode-note">${escAttr(curMode[2])}</p>
       </div>`),
     // 开发工具
     section('开发工具',
@@ -697,9 +683,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
         try {
           const r = await storageStatus();
           if (!active()) return;
-          if (stEl) stEl.textContent = r.allFiles
-            ? '已开启「所有文件访问权限」：可以在侧边栏新建本地文件夹项目。'
-            : '未开启「所有文件访问权限」：点下方按钮到系统设置里打开（找不到本应用时，可在系统设置搜索「所有文件访问权限」）。';
+          if (stEl) stEl.textContent = r.allFiles ? '已开启' : '未开启 · 点下方按钮去系统设置打开';
           if (permBtn) permBtn.hidden = !!r.allFiles;
         } catch {
           if (stEl) stEl.textContent = '无法读取权限状态（仅手机 App 内可用）';
@@ -1250,9 +1234,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
           if (!WORK_MODES.some(([k]) => k === nextMode)) return;
           setWorkMode(nextMode);
           for (const b of pane.querySelectorAll('[data-agent-mode]')) b.setAttribute('aria-pressed', String(b.dataset.agentMode === nextMode));
-          const note = pane.querySelector('#agent-mode-note');
           const def = WORK_MODES.find(([k]) => k === nextMode);
-          if (note && def) note.textContent = def[2];
           showToast(`已切换为「${def ? def[1] : '默认'}」工作模式`);
           return;
         }
