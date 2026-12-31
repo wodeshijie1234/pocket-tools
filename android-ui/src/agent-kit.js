@@ -462,7 +462,7 @@ export function composeAgentBlock({ rules, rulesFile, memory, skills, todos, mod
     parts.push(`【当前项目｜${project.name || '未命名项目'}】项目文件夹：${project.dir}
 本会话涉及文件的操作（读取、搜索、修改、打包等）默认都在这个项目文件夹里进行，直接使用相对路径即可，产出物也保存到这里；用户说"当前目录"或"项目文件夹"指的就是它。
 写文件必须真正调用 write_file/apply_patch 工具落盘（不要只在正文里贴代码或用 XML 标签代替工具调用）；路径直接相对项目根写（例如 index.html、物流PPT/index.html），不要加 projects/ 前缀——projects/ 只是未绑定项目时工作副本里的习惯目录。
-项目文件夹里有 .rar/.zip 压缩包（如招标文件）时，先用 extract_archive 解压到当前目录，再用 read_office 解析解压出的 docx/xlsx/pdf；读大文档时 read_office 的 max_chars 直接传 20000 并按 nextStart 连续读完，别用小段反复读；读完尽快分析并交付，留出轮次给 save_file。要交付 Excel 用 save_file（docType 填 xlsx，内容填 CSV 文本）；交付文件会出现在回复底部卡片并可在「产出物」里打开分享。`);
+项目文件夹里有 .rar/.zip 压缩包（如招标文件）时，先用 extract_archive 解压到当前目录，再用 read_office 解析解压出的 docx/xlsx/pdf；读大文档时 read_office 的 max_chars 直接传 20000 并按 nextStart 连续读完，别用小段反复读；读完尽快分析并交付，留出轮次给 save_file。要交付 Excel 用 save_file（docType 填 xlsx，内容填 CSV 文本）：风格用 theme 指定（blue/green/orange/purple/dark/gray/plain，用户说「朴素/黑白/不要颜色」就用 plain）；多个工作表用单独一行「## sheet: 表名」分节；做汇总/计算时直接在单元格写 Excel 公式（以 = 开头，如 =SUM(C2:C10)、=B2/SUM(B2:B10)、跨表 =明细!C2），系统会写成真公式；还可用 zebra/freeze/filter 开关斑马纹/冻结首行/筛选。交付文件会出现在回复底部卡片并可在「产出物」里打开分享。`);
   }
   const perBlock = personalizePrompt(personalize || loadPersonalize());
   if (perBlock) parts.push(perBlock);

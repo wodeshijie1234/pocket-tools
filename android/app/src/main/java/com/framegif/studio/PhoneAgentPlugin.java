@@ -2271,6 +2271,7 @@ public class PhoneAgentPlugin extends Plugin {
         final String rawName = call.getString("filename", "").trim();
         final String content = call.getString("content", "");
         final String docTypeRaw = call.getString("docType", "").trim().toLowerCase(java.util.Locale.ROOT);
+        final String xlsxStyle = call.getString("xlsxStyle", "");
         final boolean openAfter = Boolean.TRUE.equals(call.getBoolean("openAfter", false));
         final boolean shareAfter = Boolean.TRUE.equals(call.getBoolean("shareAfter", false));
         if (content == null || content.trim().isEmpty()) {
@@ -2302,7 +2303,7 @@ public class PhoneAgentPlugin extends Plugin {
                 if (ext.matches("js|css|xml|yaml|yml|log|py|java|sql|ini|ts|sh|rtf")) {
                     file=SimpleDocWriter.buildText(ctx,content,stem+"."+ext);
                 } else {
-                    file=SimpleDocWriter.buildDocument(ctx,ext,stem,content,stem);
+                    file=SimpleDocWriter.buildDocument(ctx,ext,stem,content,stem,"xlsx".equals(ext)?xlsxStyle:"");
                 }
                 String mime = SimpleDocWriter.mimeFor(file.getName());
                 android.net.Uri dlUri = SimpleDocWriter.saveToDownloads(ctx, file, mime);

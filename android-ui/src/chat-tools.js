@@ -326,16 +326,20 @@ export const CHAT_TOOL_SCHEMAS = [
     type: 'function',
     function: {
       name: 'save_file',
-      description: '将生成的 HTML、SVG 动画、Markdown、TXT、CSV、JSON、PDF、Word(docx) 或 Excel(xlsx) 文件直接真实保存到手机「下载/口袋妖怪/」目录；可选择保存后立即用浏览器/WPS打开，或弹出系统分享面板供用户手动选择，打开面板不代表发送成功。仅用户明确要求保存或导出文件时调用。普通查询和汇总直接在对话中返回。重要：当用户要求将前文已经生成的长文/回答导出或整理成 md/docx/html/pdf/txt 文件时，强烈优先设置 usePreviousContent=true（content 可留空），系统会自动 100% 原封不动提取前文完整内容并按目标格式转换保存，严禁在 JSON 中删节、改写或只写说明！',
+      description: '将生成的 HTML、SVG 动画、Markdown、TXT、CSV、JSON、PDF、Word(docx) 或 Excel(xlsx) 文件直接真实保存到手机「下载/口袋妖怪/」目录（xlsx 支持 theme 风格、## sheet 分表、= 开头写真实 Excel 公式）；可选择保存后立即用浏览器/WPS打开，或弹出系统分享面板供用户手动选择，打开面板不代表发送成功。仅用户明确要求保存或导出文件时调用。普通查询和汇总直接在对话中返回。重要：当用户要求将前文已经生成的长文/回答导出或整理成 md/docx/html/pdf/txt 文件时，强烈优先设置 usePreviousContent=true（content 可留空），系统会自动 100% 原封不动提取前文完整内容并按目标格式转换保存，严禁在 JSON 中删节、改写或只写说明！',
       parameters: {
         type: 'object',
         properties: {
           filename: { type: 'string', description: '文件名（含扩展名），例如 dino-ride.html、报告.md、数据.xlsx、汇总.docx' },
-          content: { type: 'string', description: '完整文件内容（当 usePreviousContent=true 时可留空；xlsx 时为英文逗号分隔 CSV 文本，html/svg 时为完整可运行源码）' },
+          content: { type: 'string', description: '完整文件内容（当 usePreviousContent=true 时可留空；xlsx 时为英文逗号分隔 CSV 文本，html/svg 时为完整可运行源码）。xlsx 专用约定：①单元格以 `=` 开头的会写成真正的 Excel 公式（如 =SUM(C2:C10)、=B2/SUM(B2:B10)、=IF(A2>10,"高","低")、跨表 =明细!C2），需要汇总/计算时优先写公式而不是硬编码数字；②需要多个工作表时，在 CSV 里用单独一行 `## sheet: 工作表名` 分节，每节一段 CSV（第一行是表头）' },
           usePreviousContent: { type: 'boolean', description: '是否直接 100% 完整复用前文最近一次长回复内容导出为文件（强烈推荐用于把前文长文转成 md/docx/html/pdf/txt，避免截断或卡顿）' },
           docType: { type: 'string', description: '可选扩展名：html / svg / md / txt / csv / json / xlsx / docx / pdf' },
           openAfter: { type: 'boolean', description: '是否在保存后立即弹出系统浏览器/WPS 打开该文件' },
-          shareAfter: { type: 'boolean', description: '是否在保存后弹出系统分享面板（仅便于用户手动选择转发目标，不等于已发给指定好友；要直接发给微信/QQ好友请改用 control_phone 并在 goal 中写明文件路径和好友名）' }
+          shareAfter: { type: 'boolean', description: '是否在保存后弹出系统分享面板（仅便于用户手动选择转发目标，不等于已发给指定好友；要直接发给微信/QQ好友请改用 control_phone 并在 goal 中写明文件路径和好友名）' },
+          theme: { type: 'string', description: '可选（仅 xlsx）：表格风格。blue 商务蓝（默认）/ green 清新绿 / orange 橙 / purple 紫 / dark 深蓝灰 / gray 灰 / plain 黑白朴素（无底纹、黑细线、黑字）；用户说「朴素/黑白/不要颜色」时用 plain' },
+          zebra: { type: 'boolean', description: '可选（仅 xlsx）：是否隔行浅色斑马纹（默认除 plain 外为 true）' },
+          freeze: { type: 'boolean', description: '可选（仅 xlsx）：是否冻结首行（默认 true）' },
+          filter: { type: 'boolean', description: '可选（仅 xlsx）：表头是否加自动筛选下拉（默认 true）' }
         },
         required: ['filename']
       }
@@ -2414,11 +2418,23 @@ export function resolveSaveFileContent(args, request = '', previousReplyContent 
   return { filename, ext, content: finalContent, preservedFromPrevious, preserveReason };
 }
 
+function buildXlsxStyle(args) {
+  if (!args || typeof args !== 'object') return '';
+  const parts = [];
+  const theme = String(args.theme || args.xlsxTheme || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  if (theme) parts.push('theme=' + theme);
+  for (const k of ['zebra', 'freeze', 'filter']) {
+    if (typeof args[k] === 'boolean') parts.push(`${k}=${args[k] ? 1 : 0}`);
+  }
+  return parts.join(';');
+}
+
 async function runSaveFile(args, request = '', previousReplyContent = '') {
   const resolved = resolveSaveFileContent(args, request, previousReplyContent);
   const filename = resolved.filename;
   const content = resolved.content;
   const docType = String(args?.docType || args?.type || resolved.ext || '').trim();
+  const xlsxStyle = String(docType).toLowerCase() === 'xlsx' || /\.xlsx$/i.test(filename) ? buildXlsxStyle(args) : '';
   const openAfter = Boolean(args?.openAfter);
   const shareAfter = Boolean(args?.shareAfter);
   const projectRoot = String(args?.projectRoot || '').trim();
@@ -2428,7 +2444,7 @@ async function runSaveFile(args, request = '', previousReplyContent = '') {
   const preserveTag = resolved.preservedFromPrevious ? `（已完整保留前文原文 ${content.length} 字）` : '';
   if (hasNativePhoneAgent()) {
     if (projectRoot) {
-      const res = await DevTools.saveProjectDeliverable({ root: projectRoot, path: filename, content, docType, openAfter, shareAfter });
+      const res = await DevTools.saveProjectDeliverable({ root: projectRoot, path: filename, content, docType, openAfter, shareAfter, xlsxStyle });
       if (!res?.ok || res.savedToProject !== true) {
         return { ok: false, summary: `保存到项目失败：${res?.error || '文件未写入项目目录'}`, result: { error: res?.error || 'project save failed' } };
       }
@@ -2441,7 +2457,7 @@ async function runSaveFile(args, request = '', previousReplyContent = '') {
         card: { kind: 'workfile', filename: res.filename || filename, path: res.path || filename, root: projectRoot, bytes: res.bytes || content.length }
       };
     }
-    const res = await PhoneAgent.saveDeliverable({ filename, content, docType, openAfter, shareAfter });
+    const res = await PhoneAgent.saveDeliverable({ filename, content, docType, openAfter, shareAfter, xlsxStyle });
     if (!res?.ok || res.savedToDownloads !== true) {
       return { ok: false, summary: `保存失败：${res?.error || '未写入下载目录'}`, result: { error: res?.error || 'save failed' } };
     }

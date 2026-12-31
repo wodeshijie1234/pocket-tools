@@ -1144,6 +1144,7 @@ public class DevToolsPlugin extends Plugin {
             String path = data.optString("path", data.optString("filename", "")).trim();
             String content = data.optString("content", "");
             String ext = data.optString("docType", "").trim().toLowerCase(Locale.ROOT);
+            String xlsxStyle = data.optString("xlsxStyle", "");
             boolean overwrite = data.optBoolean("overwrite", false);
             boolean openAfter = data.optBoolean("openAfter", false);
             boolean shareAfter = data.optBoolean("shareAfter", false);
@@ -1170,7 +1171,8 @@ public class DevToolsPlugin extends Plugin {
             int finalDot = title.lastIndexOf('.');
             String stem = finalDot > 0 ? title.substring(0, finalDot) : title;
             File generated = SimpleDocWriter.buildDocument(getContext(), ext, stem, content,
-                    "project-export-" + java.util.UUID.randomUUID().toString().replace("-", ""));
+                    "project-export-" + java.util.UUID.randomUUID().toString().replace("-", ""),
+                    "xlsx".equals(ext) ? xlsxStyle : "");
             boolean existed = target.exists();
             if (existed) {
                 String ts = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(new Date());

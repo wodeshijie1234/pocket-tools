@@ -36,7 +36,7 @@ export function validateSaveFileArgs(rawArgs) {
   let filename = rawName.replace(/\\/g, '/').split('/').pop() || '';
   filename = filename.replace(/[\u0000-\u001f<>\u007c?*":]+/g, '_').replace(/^\.+/, '').trim().slice(0, 120);
   const rawDocType = String(args.docType ?? args.type ?? '').trim().toLowerCase();
-  const docType = rawDocType === 'word' ? 'docx' : rawDocType === 'markdown' ? 'md' : rawDocType;
+  const docType = rawDocType === 'word' ? 'docx' : rawDocType === 'markdown' ? 'md' : rawDocType === 'excel' ? 'xlsx' : rawDocType;
   if (filename && !/\.[a-z0-9]{1,8}$/i.test(filename) && docType) filename = `${filename}.${docType}`;
   const rawContent = args.content ?? args.text ?? args.code;
   const content = rawContent == null ? '' : String(rawContent);
