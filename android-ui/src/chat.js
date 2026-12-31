@@ -674,12 +674,29 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     page = document.createElement('dialog');
     page.id = 'sched-page-modal';
     page.className = 'html-fullscreen-modal sched-page-modal';
-    page.innerHTML = `<header class="html-fs-head"><strong>定时任务</strong>
-        <div class="html-fs-acts"><button type="button" class="html-fs-close" aria-label="关闭">关闭</button></div></header>
+    page.innerHTML = `<header class="html-fs-head sched-head">
+        <div class="sched-head-title"><strong>定时任务</strong><button type="button" class="sched-help-btn" aria-label="定时任务说明">?</button></div>
+        <div class="html-fs-acts sched-head-acts">
+          <button type="button" class="sched-head-new">新建</button>
+          <button type="button" class="html-fs-close" aria-label="关闭">关闭</button>
+        </div></header>
+      <div class="sched-help-pop" hidden>到点自动执行手机操作（打开 App、整理信息、导出文件）或发提醒通知；App 被清掉后台后闹钟照常触发。点按任务卡片可查看详情、编辑或删除。</div>
       <div class="sched-page-body"></div>`;
     document.body.appendChild(page);
     const body = page.querySelector('.sched-page-body');
     page.querySelector('.html-fs-close').onclick = () => page.close();
+    // 「?」解释浮层（原平铺在页面上的说明收进这里）
+    const helpPop = page.querySelector('.sched-help-pop');
+    page.querySelector('.sched-help-btn').onclick = (ev) => {
+      ev.stopPropagation();
+      helpPop.hidden = !helpPop.hidden;
+    };
+    page.addEventListener('click', (ev) => {
+      if (helpPop.hidden) return;
+      if (ev.target.closest && (ev.target.closest('.sched-help-pop') || ev.target.closest('.sched-help-btn'))) return;
+      helpPop.hidden = true;
+    });
+    page.querySelector('.sched-head-new').onclick = () => { helpPop.hidden = true; try { schedCtl.openDetail(); } catch { /* ignore */ } };
     page.onclick = (e) => { if (e.target === page) page.close(); };
     page.onclose = () => page.remove();
     if (typeof page.showModal === 'function') page.showModal(); else page.setAttribute('open', '');

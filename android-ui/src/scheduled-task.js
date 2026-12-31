@@ -487,12 +487,6 @@ export function createScheduledTaskController({ showToast }) {
     const cards = state.tasks.map(cardHtml).join('');
     root.innerHTML = `
       <div class="tool-pane sched-tool sched-page">
-        <div class="sched-page-head">
-          <div>
-            <p class="page-description">到点自动执行手机操作或发提醒通知；App 被清理后台后闹钟照常触发。点按任务卡片可查看详情并编辑。</p>
-          </div>
-          <button type="button" class="accent-sm" id="sched-new-btn">新建</button>
-        </div>
         <div class="sched-grid">${cards || `
           <div class="tool-card sched-empty"><h3>还没有定时任务</h3>
             <p class="muted-note">点右上「新建」手动添加，或直接在对话里说「每天 8 点提醒我喝水」「工作日 9 点打开计算器」。</p></div>`}</div>
@@ -501,7 +495,6 @@ export function createScheduledTaskController({ showToast }) {
   }
 
   function bindPage(root) {
-    root.querySelector('#sched-new-btn')?.addEventListener('click', () => openDetail());
     for (const btn of root.querySelectorAll('[data-card]')) {
       btn.onclick = () => openDetail(btn.dataset.card);
     }
