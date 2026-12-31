@@ -798,4 +798,7 @@ body > .more-pop .more-pop-item:active{background:var(--raise)}
 .sb-voice{padding-bottom:2px}
 .sb-files-panel{padding:2px 2px 4px 0}
 .sb-sched-panel{padding:2px 4px 4px 40px}
+/* 侧栏改为悬浮面板：从状态栏下方开始（不再与系统状态栏重叠），右侧上下加圆角 */
+#chat-sheet{top:calc(max(var(--top,0px),env(safe-area-inset-top,0px)) + 10px);bottom:calc(max(var(--bottom,0px),env(safe-area-inset-bottom,0px)) + 10px);height:auto;max-height:none;border-radius:0 18px 18px 0;overflow:hidden;padding:10px 12px 10px;box-shadow:8px 6px 30px rgba(15,23,42,.16)}
+#chat-sheet.is-open{transform:translateX(0)}
 

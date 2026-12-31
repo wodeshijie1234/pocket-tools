@@ -159,7 +159,7 @@ button:active:enabled {transform:scale(.985)}
 #tool-content .chat-photo-row [data-choose=chat-camera]{background:var(--apricot-soft);color:var(--apricot)}
 #tool-content #chat-add-files{font-size:0.86667rem;min-height:52px}
 .tool-dialog,#chat-preview{background:var(--paper);border:1px solid var(--stroke);border-radius:25px;box-shadow:0 20px 60px #20304a24}
-#chat-sheet{background:var(--paper);border:0;border-right:1px solid var(--stroke);border-radius:0;box-shadow:8px 0 32px rgba(15,23,42,.18)}
+#chat-sheet{background:var(--paper);border:0;border-right:1px solid var(--stroke);border-radius:0 18px 18px 0;box-shadow:8px 6px 30px rgba(15,23,42,.16);top:calc(max(var(--top,0px),env(safe-area-inset-top,0px)) + 10px);bottom:calc(max(var(--bottom,0px),env(safe-area-inset-bottom,0px)) + 10px);height:auto;max-height:none;overflow:hidden;padding:10px 12px 10px}
 .tool-dialog::backdrop,#chat-sheet::backdrop,#chat-preview::backdrop{background:#192b244d;backdrop-filter:blur(3px)}
 .tool-dialog .choice-list button{border-radius:12px}.tool-dialog .dialog-actions button{border-radius:13px}
 .tool-dialog input,.tool-dialog textarea{background:var(--bg)!important;border-color:var(--stroke)!important}
