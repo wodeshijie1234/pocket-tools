@@ -8,12 +8,25 @@ import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
-/** Plain Java so the actual workbook can be opened and checked in offline tests. */
+/**
+ * Plain Java so the actual workbook can be opened and checked in offline tests.
+ *
+ * 样式约定（让模型通过 save_file(docType=xlsx) 交付的表也好看）：
+ * - 表头：蓝底白字加粗、居中、行高 28，冻结首行 + 自动筛选；
+ * - 正文：微软雅黑 10.5，细边框，自动换行、顶端对齐；偶数数据行淡蓝斑马；
+ * - 首列（通常是分组/模块列）：深蓝加粗，作为分组标题更醒目；
+ * - 纯数字单元格右对齐；列宽按各列内容估算（中文按 2 个宽度），行高按换行行数估算。
+ */
 final class SpreadsheetWriter {
     private SpreadsheetWriter() {}
 
-    private static final int STYLE_BORDER = 1;
+    private static final int STYLE_BODY = 1;
     private static final int STYLE_HEADER = 2;
+    private static final int STYLE_BODY_ZEBRA = 3;
+    private static final int STYLE_NUM = 4;
+    private static final int STYLE_NUM_ZEBRA = 5;
+    private static final int STYLE_FIRST = 6;
+    private static final int STYLE_FIRST_ZEBRA = 7;
 
     /** Parse CSV text (quote-aware) and write a real .xlsx to cache. Returns the file. */
     static File buildXlsx(File cache, String sheetTitle, String csvText, String displayName) throws Exception {
@@ -24,6 +37,19 @@ final class SpreadsheetWriter {
         if (rows.size() > 1048576 || maxCol > 16384) throw new java.io.IOException("表格行列数超限");
         String dimRef = "A1:" + colName(Math.max(0, maxCol - 1)) + rows.size();
 
+        // 列宽：按各列内容估算（中文按 2 个单位宽），首列短一点，长文本列封顶 42
+        int[] colW = new int[Math.max(1, maxCol)];
+        for (int c = 0; c < maxCol; c++) {
+            int widest = 4;
+            for (List<String> row : rows) {
+                String v = c < row.size() ? row.get(c) : "";
+                if (v == null || v.isEmpty()) continue;
+                for (String part : v.split("\n")) widest = Math.max(widest, displayWidth(part));
+            }
+            int cap = c == 0 ? 18 : (widest <= 24 ? 26 : 42);
+            colW[c] = Math.min(cap, Math.max(8, widest + 2));
+        }
+
         // sharedStrings：Excel/WPS 原生结构（比 inlineStr 兼容面更广）。
         List<String> shared = new ArrayList<>();
         java.util.Map<String,Integer> indices = new java.util.HashMap<>();
@@ -32,18 +58,33 @@ final class SpreadsheetWriter {
         sheet.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
                 .append("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
                 .append("<dimension ref=\"").append(dimRef).append("\"/>")
-                .append("<sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>");
+                .append("<sheetViews><sheetView showGridLines=\"0\" workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>")
+                .append("<sheetFormatPr defaultRowHeight=\"18\"/>");
+        if (maxCol > 0) {
+            sheet.append("<cols>");
+            for (int c = 0; c < maxCol; c++) {
+                sheet.append("<col min=\"").append(c + 1).append("\" max=\"").append(c + 1)
+                        .append("\" width=\"").append(colW[c]).append("\" customWidth=\"1\"/>");
+            }
+            sheet.append("</cols>");
+        }
         // OOXML schema: <sheetData> wraps all rows and MUST exist; headerFooter comes AFTER sheetData.
         sheet.append("<sheetData>");
         for (int r = 0; r < rows.size(); r++) {
             List<String> row = rows.get(r);
-            int style = r == 0 ? STYLE_HEADER : STYLE_BORDER;
-            sheet.append("<row r=\"").append(r + 1).append("\">");
+            int ht = r == 0 ? 28 : rowHeight(row, colW);
+            boolean zebra = r > 0 && ((r - 1) % 2 == 1);
+            sheet.append("<row r=\"").append(r + 1).append("\" ht=\"").append(ht).append("\" customHeight=\"1\">");
             for (int c = 0; c < row.size(); c++) {
                 String ref = colName(c) + (r + 1);
                 String val = row.get(c);
                 // Identifiers with leading zeroes and long account/order numbers must stay text.
                 boolean numeric = val != null && val.length() <= 15 && val.matches("-?(?:0|[1-9]\\d*)(\\.\\d+)?");
+                int style;
+                if (r == 0) style = STYLE_HEADER;
+                else if (numeric) style = zebra ? STYLE_NUM_ZEBRA : STYLE_NUM;
+                else if (c == 0) style = zebra ? STYLE_FIRST_ZEBRA : STYLE_FIRST;
+                else style = zebra ? STYLE_BODY_ZEBRA : STYLE_BODY;
                 sheet.append("<c r=\"").append(ref).append("\" s=\"").append(style).append("\"");
                 if (numeric) {
                     sheet.append("><v>").append(xmlEsc(val)).append("</v></c>");
@@ -59,6 +100,9 @@ final class SpreadsheetWriter {
             sheet.append("</row>");
         }
         sheet.append("</sheetData>");
+        if (rows.size() > 1 && maxCol > 1) {
+            sheet.append("<autoFilter ref=\"").append(dimRef).append("\"/>");
+        }
         sheet.append("</worksheet>");
         String sheetXml = sheet.toString();
 
@@ -74,16 +118,32 @@ final class SpreadsheetWriter {
 
         String styles = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
                 + "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
-                + "<fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>"
-                + "<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>"
-                + "<borders count=\"2\"><border><left/><right/><top/><bottom/><diagonal/></border>"
-                + "<border><left style=\"thin\"><color auto=\"1\"/></left><right style=\"thin\"><color auto=\"1\"/></right><top style=\"thin\"><color auto=\"1\"/></top><bottom style=\"thin\"><color auto=\"1\"/></bottom><diagonal/></border></borders>"
+                + "<fonts count=\"3\">"
+                + "<font><sz val=\"10.5\"/><color rgb=\"FF1F2937\"/><name val=\"Microsoft YaHei\"/><family val=\"2\"/></font>"
+                + "<font><b/><sz val=\"10.5\"/><color rgb=\"FFFFFFFF\"/><name val=\"Microsoft YaHei\"/><family val=\"2\"/></font>"
+                + "<font><b/><sz val=\"10.5\"/><color rgb=\"FF1E3A8A\"/><name val=\"Microsoft YaHei\"/><family val=\"2\"/></font>"
+                + "</fonts>"
+                + "<fills count=\"4\">"
+                + "<fill><patternFill patternType=\"none\"/></fill>"
+                + "<fill><patternFill patternType=\"gray125\"/></fill>"
+                + "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF2563EB\"/><bgColor indexed=\"64\"/></patternFill></fill>"
+                + "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFF3F6FC\"/><bgColor indexed=\"64\"/></patternFill></fill>"
+                + "</fills>"
+                + "<borders count=\"2\">"
+                + "<border><left/><right/><top/><bottom/><diagonal/></border>"
+                + "<border><left style=\"thin\"><color rgb=\"FFD5DCE8\"/></left><right style=\"thin\"><color rgb=\"FFD5DCE8\"/></right><top style=\"thin\"><color rgb=\"FFD5DCE8\"/></top><bottom style=\"thin\"><color rgb=\"FFD5DCE8\"/></bottom><diagonal/></border>"
+                + "</borders>"
                 + "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
-                + "<cellXfs count=\"3\">"
+                + "<cellXfs count=\"8\">"
                 + "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>"
-                + "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyBorder=\"1\"/>"
-                + "<xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyBorder=\"1\" applyFont=\"1\"/>"
-                + "</cellXfs></styleSheet>";
+                + "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyBorder=\"1\" applyAlignment=\"1\"><alignment vertical=\"top\" wrapText=\"1\"/></xf>"
+                + "<xf numFmtId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></xf>"
+                + "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment vertical=\"top\" wrapText=\"1\"/></xf>"
+                + "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"top\"/></xf>"
+                + "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"top\"/></xf>"
+                + "<xf numFmtId=\"0\" fontId=\"2\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment vertical=\"top\" wrapText=\"1\"/></xf>"
+                + "<xf numFmtId=\"0\" fontId=\"2\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment vertical=\"top\" wrapText=\"1\"/></xf>"
+                + "</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>";
 
         String workbook = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
                 + "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" "
@@ -122,6 +182,37 @@ final class SpreadsheetWriter {
             put(zos, "xl/worksheets/sheet1.xml", sheetXml);
         }
         return file;
+    }
+
+    /** 估算显示宽度：CJK/全角算 2，其余算 1。 */
+    private static int displayWidth(String s) {
+        int w = 0;
+        if (s == null) return 0;
+        for (int i = 0; i < s.length(); i++) w += isWide(s.charAt(i)) ? 2 : 1;
+        return w;
+    }
+
+    private static boolean isWide(char ch) {
+        return (ch >= 0x1100 && ch <= 0x115F) || (ch >= 0x2E80 && ch <= 0xA4CF) || (ch >= 0xAC00 && ch <= 0xD7A3)
+                || (ch >= 0xF900 && ch <= 0xFAFF) || (ch >= 0xFE30 && ch <= 0xFE6F) || (ch >= 0xFF00 && ch <= 0xFF60)
+                || (ch >= 0xFFE0 && ch <= 0xFFE6) || (ch >= 0x3000 && ch <= 0x303E);
+    }
+
+    /** 根据换行后各列需要的行数估算行高（15 磅/行 + 上下留白，上限 300）。 */
+    private static int rowHeight(List<String> row, int[] colW) {
+        int lines = 1;
+        for (int c = 0; c < row.size(); c++) {
+            String v = row.get(c);
+            if (v == null || v.isEmpty()) continue;
+            int usable = Math.max(4, colW[Math.min(c, colW.length - 1)] - 1);
+            int n = 0;
+            for (String part : v.split("\n", -1)) {
+                int dw = displayWidth(part);
+                n += Math.max(1, (int) Math.ceil(dw / (double) usable));
+            }
+            if (n > lines) lines = n;
+        }
+        return Math.min(300, Math.max(20, 15 * lines + 5));
     }
 
     /** Build a real document before publishing or sharing. Never label plain text as a binary format. */
