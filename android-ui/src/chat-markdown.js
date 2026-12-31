@@ -9,6 +9,8 @@ function escHtml(s) {
 
 // 「对话展示图片」关闭时（renderChatMarkdown 传入 images:false）：Markdown 图片不渲染成 <img>，改成可点的文字链接
 let allowImages = true;
+// 图片上的「保存 / 分享」小按钮（导出静态 HTML 时传 imageActions:false 不输出按钮）
+let allowImageActions = true;
 
 function renderInline(raw) {
   let s = escHtml(raw);
@@ -26,7 +28,10 @@ function renderInline(raw) {
     if (!allowImages) {
       return stash(`<a class="md-link md-img-off" href="${url}" target="_blank" rel="noopener noreferrer">${alt || '查看图片'}</a>`);
     }
-    return stash(`<img class="md-img" src="${url}" alt="${alt}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`);
+    const acts = allowImageActions
+      ? `<span class="md-img-acts"><button type="button" class="img-act-btn" data-img-save="1" aria-label="保存图片">保存</button><button type="button" class="img-act-btn" data-img-share="1" aria-label="分享图片">分享</button></span>`
+      : '';
+    return stash(`<span class="md-img-wrap"><img class="md-img" src="${url}" alt="${alt}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />${acts}</span>`);
   });
 
   // 3) Extract Markdown links [label](https://...) into placeholders BEFORE bare-URL & italic rules
@@ -401,6 +406,7 @@ export function stripToolMarkup(rawText) {
 
 export function renderChatMarkdown(rawText, opts = {}) {
   allowImages = opts?.images !== false;
+  allowImageActions = opts?.imageActions !== false;
   let src = String(rawText ?? '').replace(/\r\n?/g, '\n');
   if (!src.trim()) return '';
   // 历史消息/模型偶发：把 XML 风格的工具调用块 <tool_calls>…</tool_calls> / 裸 <invoke>…</invoke>

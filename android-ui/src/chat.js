@@ -1,6 +1,6 @@
 import {createElement, Images, Camera, Paperclip, Plus, X, Trash2, Pencil, List, Sparkles, Settings, FileText, MessageSquarePlus, MessageSquare, Mic, History, Clock, Search, Share2, ArrowUp, Check, Folder, ChevronLeft, ChevronRight, Copy, Square, RotateCcw, ChevronDown, Settings2, Wrench, Pin, PinOff, MoreHorizontal} from 'lucide';
 import {Capacitor, registerPlugin} from '@capacitor/core';
-import {buildRelayEndpoint} from './net-bridge.js';
+import {buildRelayEndpoint, downloadAuthedImageDataUrl} from './net-bridge.js';
 import {streamConversation, chatFailure} from './chat-stream.js';
 import {confirmAction} from './tool-dialogs.js';
 import {createScheduledTaskController} from './scheduled-task.js';
@@ -15,6 +15,11 @@ import {listProjects, getProject, findProjectByDir, createProject, renameProject
 import {bindDictation} from './chat-dictation.js';
 
 const CHAT_MODE_KEY = 'pocket.chat.exec_mode.v1';
+const DocStudio = registerPlugin('DocStudio');
+function hasNativeDocStudio() {
+  const headers = window.Capacitor?.PluginHeaders;
+  return Array.isArray(headers) && headers.some(p => p.name === 'DocStudio');
+}
 const CHAT_MODES = [
   ['all', '全工具', '调用全部工具，由智能体自动选择前后台'],
   ['fg', '前台执行', '手机任务直接在当前屏幕执行'],
@@ -142,6 +147,73 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   // 「对话展示图片」开关（设置 → Agent 中心；默认开，关闭后回复不配图/不显示图片）
   const imagesOnNow = () => station()?.chatImagesEnabled !== false;
   const notifyThreadsChanged = () => { try { window.dispatchEvent(new CustomEvent('pocket-threads-changed')); } catch {} };
+
+  // ===== 对话图片「保存 / 分享」（联网配图、AI 生成图、预览大图通用）=====
+  async function resolveImageDataUrlForSave(src) {
+    const s = String(src || '').trim();
+    if (!s) return { ok: false, error: '图片地址为空' };
+    if (/^data:image\//i.test(s)) return { ok: true, dataUrl: s };
+    if (/^https?:\/\//i.test(s)) {
+      const dl = await downloadAuthedImageDataUrl({ url: s, timeoutMs: 30000 });
+      if (dl?.ok && dl.dataUrl) return { ok: true, dataUrl: dl.dataUrl };
+      return { ok: false, error: dl?.error || '图片下载失败' };
+    }
+    return { ok: false, error: '不支持的图片地址' };
+  }
+  function imageMimeFromSrc(dataUrl, src) {
+    const m = String(dataUrl || '').match(/^data:([^;,]+)/i);
+    if (m && /^image\//i.test(m[1])) return m[1].toLowerCase();
+    const u = String(src || '').toLowerCase();
+    if (/\.png(\?|$)/.test(u)) return 'image/png';
+    if (/\.webp(\?|$)/.test(u)) return 'image/webp';
+    if (/\.gif(\?|$)/.test(u)) return 'image/gif';
+    return 'image/jpeg';
+  }
+  function chatImageFilename(alt, mime) {
+    const ext = mime === 'image/png' ? '.png' : mime === 'image/webp' ? '.webp' : mime === 'image/gif' ? '.gif' : '.jpg';
+    let stem = String(alt || '').replace(/[\\/:*?"<>|\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 24);
+    if (!stem) {
+      const d = new Date(), p = n => String(n).padStart(2, '0');
+      stem = `口袋图片-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+    }
+    return stem + ext;
+  }
+  async function saveOrShareChatImage(img, mode) {
+    if (!img || !img.src) { showToast('没有找到图片', true); return; }
+    const src = img.currentSrc || img.src;
+    const isShare = mode === 'share';
+    showToast(isShare ? '正在准备图片…' : '正在保存图片…');
+    try {
+      const r = await resolveImageDataUrlForSave(src);
+      if (!r.ok) { showToast(`${isShare ? '分享' : '保存'}失败：${r.error || '图片读取失败'}`, true); return; }
+      const mime = imageMimeFromSrc(r.dataUrl, src);
+      const filename = chatImageFilename(img.alt, mime);
+      if (!hasNativeDocStudio()) { showToast('仅手机 App 内支持保存/分享图片', true); return; }
+      const res = isShare
+        ? await DocStudio.shareImageData({ base64: r.dataUrl, filename, mimeType: mime, title: '分享图片' })
+        : await DocStudio.saveImageDataToGallery({ base64: r.dataUrl, filename, mimeType: mime });
+      if (res?.ok) showToast(isShare ? '已打开分享面板' : `已保存到${res.savedPath || '相册 / Pictures / PocketTools'}`);
+      else showToast(res?.error || (isShare ? '分享失败' : '保存失败'), true);
+    } catch (e) {
+      showToast(`${isShare ? '分享' : '保存'}失败：${String(e?.message || e)}`, true);
+    }
+  }
+  if (typeof document !== 'undefined' && !window.__pocketImgActBound) {
+    window.__pocketImgActBound = true;
+    document.addEventListener('click', (ev) => {
+      const btn = ev.target?.closest?.('[data-img-save],[data-img-share]');
+      if (!btn) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const modal = btn.closest('#chat-preview');
+      const img = (modal && modal.querySelector('img')) || btn.closest('.md-img-wrap')?.querySelector('img')
+        || btn.closest('.chat-tool-card.is-image')?.querySelector('img') || btn.closest('.chat-tool-gallery')?.querySelector('img')
+        || btn.closest('.chat-msg-text')?.querySelector('img') || null;
+      saveOrShareChatImage(img, btn.hasAttribute('data-img-share') ? 'share' : 'save');
+    }, true);
+  }
+  // 预览大图弹窗头部的「保存 / 分享」按钮（有图片时才显示）
+  const previewActsHtml = `<span class="chat-preview-acts"><button type="button" class="img-act-btn" data-img-save="1" aria-label="保存图片">保存</button><button type="button" class="img-act-btn" data-img-share="1" aria-label="分享图片">分享</button></span>`;
 
   // Release the composer even if a bridge call never settles. Only the owning
   // turn may render a late delta, consume a tool result or start another step.
@@ -1666,10 +1738,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         if (!btn.isConnected) return;
         if (!item) return showToast('该附件已不可用',true);
         const modal=getRoot().querySelector('#chat-preview');
+        const isImageFile = item.kind==='image';
         modal.innerHTML=`<header><strong>${esc(item.name)}</strong>
-          <button type="button" aria-label="关闭预览">${icon(X)}</button></header>`;
-        modal.querySelector('button').onclick=()=>modal.close();
-        if (item.kind==='image') {
+          <span class="chat-preview-acts">${isImageFile ? `<button type="button" class="img-act-btn" data-img-save="1" aria-label="保存图片">保存</button><button type="button" class="img-act-btn" data-img-share="1" aria-label="分享图片">分享</button>` : ''}<button type="button" data-preview-close="1" aria-label="关闭预览">${icon(X)}</button></span></header>`;
+        modal.querySelector('[data-preview-close]').onclick=()=>modal.close();
+        if (isImageFile) {
           const photo=new Image();
           photo.src=item.data;
           photo.alt=item.name;
@@ -1768,8 +1841,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     return `<div class="chat-tool-cards">${visual.map(card => {
       if (card.kind === 'image' && card.dataUrl) {
         return `<div class="chat-tool-card is-image">
-          <img src="${esc(card.dataUrl)}" alt="${esc(card.prompt || 'AI 生成图片')}" class="chat-tool-img" loading="lazy" />
-          <div class="chat-tool-card-foot"><span>🎨 ${esc((card.prompt || '').slice(0, 48))}（点图放大）</span></div>
+          <img src="${esc(card.dataUrl)}" alt="${esc((card.prompt || 'AI 生成图片').slice(0, 24))}" class="chat-tool-img" loading="lazy" />
+          <div class="chat-tool-card-foot"><span>🎨 ${esc((card.prompt || '').slice(0, 48))}</span><span class="img-acts"><button type="button" class="img-act-btn" data-img-save="1" aria-label="保存图片">保存</button><button type="button" class="img-act-btn" data-img-share="1" aria-label="分享图片">分享</button></span></div>
         </div>`;
       }
       if (card.kind === 'images' && Array.isArray(card.items) && card.items.length) {
@@ -5049,7 +5122,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         const body=rows.map(m=>{
           const isAi=m.role==='助手';
           const label=isAi?(m.model?`助手<span class="model">${escapeHtml(m.model)}</span>`:'助手'):'你';
-          const text=isAi?renderChatMarkdown(m.body):`<p class="md-p">${escapeHtml(m.body).replace(/\n/g,'<br>')}</p>`;
+          const text=isAi?renderChatMarkdown(m.body, { imageActions: false }):`<p class="md-p">${escapeHtml(m.body).replace(/\n/g,'<br>')}</p>`;
           return `<article class="message ${isAi?'is-ai':'is-user'}"><header>${label}${m.ts?`<time>${escapeHtml(dateStamp(m.ts))}</time>`:''}</header><div class="md">${text}${m.files.length?`<p class="files">附件：${m.files.map(escapeHtml).join('、')}</p>`:''}</div></article>`;
         }).join('\n');
         content=`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(titleText)}</title><style>${exportCss}</style></head><body><h1>${escapeHtml(titleText)}</h1><p class="export-meta">${escapeHtml(metaParts.join(' · '))}</p>${body}<script>window.addEventListener('message',function(e){var d=e.data;if(!d||d.type!=='pocket-html-height')return;var f=document.querySelector('[data-frame-id="'+String(d.id)+'"]');if(f&&d.height>0)f.style.height=Math.min(2000,Math.ceil(d.height)+2)+'px';});<\/script></body></html>`;
@@ -5257,8 +5330,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         if (modal) {
           const imgLabel = toolImg.alt || (toolImg.classList.contains('md-img') ? '图片预览' : 'AI 生成图片');
           modal.innerHTML=`<header><strong>${esc(imgLabel)}</strong>
-            <button type="button" aria-label="关闭预览">${icon(X)}</button></header>`;
-          modal.querySelector('button').onclick=()=>modal.close();
+            <span class="chat-preview-acts"><button type="button" class="img-act-btn" data-img-save="1" aria-label="保存图片">保存</button><button type="button" class="img-act-btn" data-img-share="1" aria-label="分享图片">分享</button><button type="button" data-preview-close="1" aria-label="关闭预览">${icon(X)}</button></span></header>`;
+          modal.querySelector('[data-preview-close]').onclick=()=>modal.close();
           const photo=new Image();
           photo.src=toolImg.src;
           photo.alt=toolImg.alt || 'AI 生成图片';

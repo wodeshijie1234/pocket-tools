@@ -1302,6 +1302,100 @@ public class DocStudioPlugin extends Plugin {
         });
     }
 
+    // 对话图片（联网配图 / AI 生成图）保存与分享：前端直接传 dataURL 或纯 base64，不需要先写缓存文件
+    private static byte[] decodeImageBase64(String data) {
+        String s = String.valueOf(data == null ? "" : data).trim();
+        int comma = s.indexOf(',');
+        if (s.startsWith("data:") && comma > 0) s = s.substring(comma + 1);
+        s = s.replaceAll("\\s+", "");
+        if (s.isEmpty()) return null;
+        return android.util.Base64.decode(s, android.util.Base64.DEFAULT);
+    }
+
+    private static String imageExtOf(String filename, String mime) {
+        String lower = String.valueOf(filename == null ? "" : filename).toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".png")) return ".png";
+        if (lower.endsWith(".webp")) return ".webp";
+        if (lower.endsWith(".gif")) return ".gif";
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return ".jpg";
+        String m = String.valueOf(mime == null ? "" : mime).toLowerCase(Locale.ROOT);
+        if (m.contains("png")) return ".png";
+        if (m.contains("webp")) return ".webp";
+        if (m.contains("gif")) return ".gif";
+        return ".jpg";
+    }
+
+    private static String imageMimeOf(String ext) {
+        if (".png".equals(ext)) return "image/png";
+        if (".webp".equals(ext)) return "image/webp";
+        if (".gif".equals(ext)) return "image/gif";
+        return "image/jpeg";
+    }
+
+    @PluginMethod
+    public void saveImageDataToGallery(PluginCall call) {
+        final String data = call.getString("base64", "");
+        final String rawName = call.getString("filename", "");
+        final String ext = imageExtOf(rawName, call.getString("mimeType", ""));
+        final String mime = imageMimeOf(ext);
+        final String displayName = sanitizeName(rawName, "PocketTools-图片-" + System.currentTimeMillis(), ext);
+        pool.execute(() -> {
+            try {
+                byte[] bytes = decodeImageBase64(data);
+                if (bytes == null || bytes.length == 0) throw new IOException("图片数据为空");
+                String savedPath = saveImageToGallery(bytes, displayName, mime);
+                call.resolve(new JSObject()
+                    .put("ok", true)
+                    .put("displayName", displayName)
+                    .put("savedPath", savedPath)
+                    .put("mimeType", mime)
+                    .put("sizeBytes", bytes.length));
+            } catch (Throwable e) {
+                call.resolve(new JSObject().put("ok", false).put("error", "保存到相册失败：" + (e.getMessage() != null ? e.getMessage() : "写入异常")));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void shareImageData(PluginCall call) {
+        final String data = call.getString("base64", "");
+        final String rawName = call.getString("filename", "");
+        final String title = call.getString("title", "分享图片");
+        final String ext = imageExtOf(rawName, call.getString("mimeType", ""));
+        final String mime = imageMimeOf(ext);
+        final String displayName = sanitizeName(rawName, "PocketTools-图片-" + System.currentTimeMillis(), ext);
+        pool.execute(() -> {
+            try {
+                byte[] bytes = decodeImageBase64(data);
+                if (bytes == null || bytes.length == 0) throw new IOException("图片数据为空");
+                File dir = new File(getContext().getCacheDir(), "chat-share");
+                if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("无法创建分享缓存");
+                File file = new File(dir, displayName);
+                try (FileOutputStream out = new FileOutputStream(file)) {
+                    out.write(bytes);
+                }
+                Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", file);
+                Intent intent = new Intent(Intent.ACTION_SEND);
+                intent.setType(mime);
+                intent.putExtra(Intent.EXTRA_STREAM, uri);
+                intent.setClipData(ClipData.newRawUri("", uri));
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                Intent chooser = Intent.createChooser(intent, title);
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                getActivity().runOnUiThread(() -> {
+                    try {
+                        getContext().startActivity(chooser);
+                        call.resolve(new JSObject().put("ok", true).put("file", displayName));
+                    } catch (Exception ex) {
+                        call.resolve(new JSObject().put("ok", false).put("error", "无法打开分享面板"));
+                    }
+                });
+            } catch (Throwable e) {
+                call.resolve(new JSObject().put("ok", false).put("error", "分享图片失败：" + (e.getMessage() != null ? e.getMessage() : "写入异常")));
+            }
+        });
+    }
+
     @PluginMethod
     public void pdfToLongImage(PluginCall call) {
         final String relPath = call.getString("path", "");
