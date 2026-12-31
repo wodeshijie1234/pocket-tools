@@ -42,10 +42,11 @@
 - 会话体验：回答后输入推荐（`autoSuggestReplies`，回复完成后台生成 2~3 条，`.chat-suggest-chip` 点击只填入输入框不发送，新一轮清除旧推荐）；话题列表状态灯（`t.dot`=done/fail + pending → 蓝闪/绿/红，点进话题 openThread 清除，`pocket-threads-changed` 实时刷新）；右上角「对话设置」改名「模型配置」。
 - 对话展示图片开关：Agent 中心 `chatImagesEnabled`（默认开；relay-monitor get/setAgentConfig 持久化；`CHAT_IMAGES_OFF_PROMPT` + 工具表剔除 search_images + Markdown 图片降级文字链接 + images 工具卡隐藏）。
 - 对话图片保存/分享：联网配图（`.md-img-wrap` 右下角）、AI 生成图卡片底部、大图预览弹窗标题栏均加「保存 / 分享」；原生 `DocStudioPlugin.saveImageDataToGallery / shareImageData`（base64 直写相册 / 系统分享），前端 `saveOrShareChatImage` 统一（dataURL 直用、http 图下载）。
+- 信息图/方案图：内置技能 `infographic-svg`（360 宽竖屏规范：人员/组织架构、系统架构分层、业务流程图/泳道/闭环、时间线、金字塔、漏斗、四象限、对比、KPI 信息图）；SVG/HTML 预览卡片高度上限 1600px；`renderStandaloneSvgCard` + `refreshSvgPreviews`（write_file / apply_patch 产出 .svg 时自动读回并在回复里渲染「SVG 预览」卡片）。
 - 生图：`generate_image` 默认/优先用「模型配置」启用的生图模型（`runGenerateImage` 读站点 imageGen*；probeHttp maxBodyBytes=16MB 修复 b64 响应被 512KB 截断导致「生图响应解析失败」；可选 model 仅用户明确指定时覆盖）。
 - 交付规范块：`composeAgentBlock` 内的「交付规范｜系统内置默认」（PPT 先 HTML 再 html_to_pptx；Excel 用 save_file(xlsx) + 真公式 + `## sheet:` 分表 + theme；解压→read_office；不打印源码/CSV；招标分析模板；read_office 大文档 20000 字指引）。
 - 常驻交付工具：write_file / list_files / html_to_pptx / extract_archive / read_office / manage_skill（`tool-policy.js` 不在 DEV 名单即常驻）。
 - 原生写入器：Excel 样式/主题/公式/多表（`SpreadsheetWriter.java`）、pptx（pptxgenjs + 动画 GIF）、docx/pdf/xlsx（`SimpleDocWriter`）。
 - 输出清洗：`chat-markdown.js` 的 stripToolMarkup / stripToolResultEchoes；`chat.js` 的 stripDeliveredCodeBlocks；工具调用标签/占位符/工具结果 JSON 回显不再展示。
 - 其它内置提示：`DEV_TOOL_GUARD_PROMPT`、`FALLBACK_TOOL_PROMPT`、`workModePrompt`、skillMarket 提示、`schedHint`、诊断与定时工具描述。
-- 验收对照：`口袋妖怪-Agent能力对齐验收清单.md` 7.24–7.60。
+- 验收对照：`口袋妖怪-Agent能力对齐验收清单.md` 7.24–7.61。

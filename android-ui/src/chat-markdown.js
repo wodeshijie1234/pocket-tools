@@ -271,6 +271,32 @@ function renderHtmlCard(code, isSvg) {
   + `</div>`;
 }
 
+// 模型用写文件工具生成 .svg（没在回复里直接贴 ```svg）时，App 自动把图渲染成同样的「SVG 预览」卡片
+export function renderStandaloneSvgCard(code, title = '') {
+  const src = String(code || '').trim();
+  if (!/<svg[\s>]/i.test(src)) return '';
+  const frameId = `ph-${++htmlFrameSeq}`;
+  const srcdoc = escHtml(buildHtmlSrcdoc(src, true, frameId));
+  const label = `SVG 预览${title ? ' · ' + title : ''}`;
+  return `<div class="md-html-card" data-lang="svg">`
+    + `<div class="md-html-head">`
+      + `<span class="md-html-badge">${escHtml(label)}</span>`
+      + `<div class="md-html-actions">`
+        + `<button type="button" class="md-html-tab active" data-html-tab="preview">预览</button>`
+        + `<button type="button" class="md-html-tab" data-html-tab="code">代码</button>`
+        + `<button type="button" class="md-html-act" data-html-fullscreen="1">全屏</button>`
+        + `<button type="button" class="md-html-act" data-html-save="1">保存</button>`
+        + `<button type="button" class="md-html-act" data-html-share="1">分享</button>`
+        + `<button type="button" class="md-code-copy" data-copy-code="1">复制</button>`
+      + `</div>`
+    + `</div>`
+    + `<div class="md-html-preview">`
+      + `<iframe class="md-html-frame" data-frame-id="${frameId}" sandbox="allow-scripts allow-forms allow-modals allow-popups" referrerpolicy="no-referrer" srcdoc="${srcdoc}"></iframe>`
+    + `</div>`
+    + `<pre class="md-html-code" hidden><code>${escHtml(src)}</code></pre>`
+  + `</div>`;
+}
+
 function isRenderableHtmlBlock(langRaw, code) {
   const lang = String(langRaw || '').trim().toLowerCase();
   const trimmed = String(code || '').trim();

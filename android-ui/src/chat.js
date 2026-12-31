@@ -6,9 +6,9 @@ import {confirmAction} from './tool-dialogs.js';
 import {createScheduledTaskController} from './scheduled-task.js';
 import {canAttach, acceptDocuments, appendFiles, buildMessages, fileLabel, metadata, readFile, removeFiles, storeFiles} from './chat-files.js';
 import {CHAT_TOOL_META, CHAT_TOOL_SCHEMAS, DEV_TOOL_GUARD_PROMPT, CHAT_IMAGES_OFF_PROMPT, DEV_TOOL_NAMES, PROJECT_FILE_TOOL_NAMES, FALLBACK_TOOL_PROMPT, PLAN_MODE_TOOL_NAMES, executeChatTool, extractTextToolCalls, lookupTool, isFileDeliveryRequest} from './chat-tools.js';
-import {renderChatMarkdown, stripToolMarkup} from './chat-markdown.js';
+import {renderChatMarkdown, renderStandaloneSvgCard, stripToolMarkup} from './chat-markdown.js';
 import {bindChatSelection} from './chat-selection.js';
-import {DevTools, WORK_MODES, workMode, setWorkMode, isPlanApproval, loadWorkspaceContext, loadPersonalize, composeAgentBlock, getTodos, createCheckpoint} from './agent-kit.js';
+import {DevTools, WORK_MODES, workMode, setWorkMode, isPlanApproval, loadWorkspaceContext, loadPersonalize, composeAgentBlock, getTodos, createCheckpoint, readWorkspaceText} from './agent-kit.js';
 import {prefs as readPrefs} from './system-preferences.js';
 import {listMcpTools, isMcpToolName} from './mcp-client.js';
 import {listProjects, getProject, findProjectByDir, createProject, renameProject, removeProject, pickFolder, storageStatus, openAllFilesSettings} from './projects.js';
@@ -133,7 +133,8 @@ if (typeof window !== 'undefined' && !window.__pocketHtmlResizeBound) {
   window.addEventListener('message', ev => {
     const data = ev?.data;
     if (!data || data.type !== 'pocket-html-height' || !data.id) return;
-    const h = Math.max(120, Math.min(560, Math.ceil(Number(data.height) || 0)));
+    // SVG 统计图 / 信息图卡片可能较高（竖屏长图），放宽高度上限；上限仍防异常撑爆
+    const h = Math.max(120, Math.min(1600, Math.ceil(Number(data.height) || 0)));
     const frame = document.querySelector(`iframe.md-html-frame[data-frame-id="${CSS.escape(String(data.id))}"]`);
     if (frame) frame.style.height = `${h}px`;
   });
@@ -895,6 +896,30 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         }
       } catch { /* 推荐生成失败不影响对话 */ }
     })();
+  }
+  // 模型把 SVG 写成项目/工作副本文件（write_file / apply_patch）而不是直接贴 ```svg 时：
+  // 读回内容，自动在回复气泡里渲染成同样的「SVG 预览」卡片（保证方案图/架构图在对话里能直接看）
+  async function refreshSvgPreviews(st, t, replyMsg) {
+    try {
+      const cards = Array.isArray(replyMsg.toolCards)
+        ? replyMsg.toolCards.filter(c => c && c.kind === 'workfile' && /\.svg$/i.test(String(c.filename || c.path || '')))
+        : [];
+      if (!cards.length) return;
+      const seen = new Set((replyMsg.svgPreviews || []).map(x => x.path));
+      const add = [];
+      for (const c of cards.slice(0, 4)) {
+        const path = c.path || c.filename || '';
+        if (!path || seen.has(path)) continue;
+        seen.add(path);
+        const raw = await readWorkspaceText(path, 2500, c.root || '');
+        if (!raw || !/<svg[\s>]/i.test(raw)) continue;
+        add.push({ path, name: c.filename || path.split('/').pop() || '图.svg', content: raw.slice(0, 120000) });
+      }
+      if (!add.length) return;
+      replyMsg.svgPreviews = [...(replyMsg.svgPreviews || []), ...add];
+      try { save(); } catch { /* ignore */ }
+      if (visible(st, t)) { try { updateReply(getRoot(), replyMsg); } catch { /* ignore */ } }
+    } catch { /* ignore */ }
   }
   const schedCtl = createScheduledTaskController({ showToast });
   // 定时任务独立大页面（左侧栏入口 → 全屏页；卡片 → 详情弹窗）
@@ -3768,7 +3793,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       ${m.files?.length?`<div class="chat-attachments">${chips(m.files)}</div>`:''}
       ${!ai && Array.isArray(m.images) && m.images.length ? `<div class="chat-user-imgs" data-modify-msg="${esc(m.id)}">${m.images.map((u, i) => `<img src="${esc(u)}" alt="标记截图 ${i + 1}" data-img-idx="${i}">`).join('')}${m.modify ? '<span class="chat-user-imgs-hint">点图看大图与每处修改指令</span>' : ''}</div>` : ''}
       ${!ai && Array.isArray(m.mentions) && m.mentions.length ? `<div class="chat-user-mentions">${m.mentions.map(mt => `<span>@${esc(mt.title || '')}</span>`).join('')}</div>` : ''}
-      <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content, { streaming: !!m.streaming, images: imagesOnNow() }) : esc(m.streaming?streamingPlaceholder:'')) : renderUserText(m.content || '')}</div>
+      <div class="chat-msg-text ${ai?'is-md':''}">${ai ? ((m.content ? renderChatMarkdown(m.content, { streaming: !!m.streaming, images: imagesOnNow() }) : esc(m.streaming?streamingPlaceholder:'')) + (Array.isArray(m.svgPreviews) ? m.svgPreviews.map(sv => renderStandaloneSvgCard(sv.content, sv.name)).join('') : '')) : renderUserText(m.content || '')}</div>
       ${ai ? renderSavedFileCards(m) : ''}
       ${failure?`<div class="chat-failure">${esc(failure)}</div>`:''}
       ${ai?`<footer class="chat-telemetry">${esc(metrics(m))}</footer>`:userFoot}
@@ -4724,6 +4749,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           t.dot = (reply.stopped || reply.error || reply.ok === false) ? 'fail' : 'done';
           save();
           if (visible(st,t)) updateReply(getRoot(),reply);
+          // 回复里写出的 SVG 文件（write_file / apply_patch）自动渲染成「SVG 预览」卡片
+          if (!reply.stopped && !reply.error && reply.ok !== false) {
+            try { refreshSvgPreviews(st, t, reply); } catch { /* ignore */ }
+          }
           // 回答完成后：后台生成「下一步输入推荐」（失败不影响对话）
           if (!reply.stopped && !reply.error && reply.ok !== false && String(reply.content || '').trim().length >= 12) {
             try { autoSuggestReplies(st, t, reply, { url, apiKey, model }); } catch { /* ignore */ }
