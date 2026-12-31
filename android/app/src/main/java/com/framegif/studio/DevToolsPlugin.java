@@ -83,7 +83,7 @@ public class DevToolsPlugin extends Plugin {
 
     private static final String WORKSPACE_DIR = "dev_workspace";
     private static final String PROJECTS_PREFS = "dev_projects";
-    private static final int BINARY_MAX_BYTES = 8 * 1024 * 1024;
+    private static final int BINARY_MAX_BYTES = 32 * 1024 * 1024;
     private static final int READ_BINARY_MAX_BYTES = 24 * 1024 * 1024;
     // 当前调用作用的根目录：空 = 工作副本；有值 = 已登记的外部项目文件夹（由每次调用的 root 参数决定）
     private static final ThreadLocal<File> ACTIVE_ROOT = new ThreadLocal<>();

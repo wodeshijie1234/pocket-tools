@@ -305,11 +305,33 @@ export async function parseXlsx(bytes, opts = {}) {
 }
 
 export function parsePptx(bytes) {
-  // pptx 是 zip：读 ppt/slides/slideN.xml，抽取 <a:t> 文本
+  // pptx 是 zip：读 ppt/slides/slideN.xml，抽取 <a:t> 文本。
+  // 页序必须按 presentation.xml 的 sldIdLst（放映顺序），不能按 slideN.xml 的文件编号——插入新页后编号会乱。
   const entries = unzipEntries(bytes);
   const slides = [];
-  const slideNames = Object.keys(entries).filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n))
-    .sort((a, b) => (Number(a.match(/slide(\d+)\.xml/)[1]) - Number(b.match(/slide(\d+)\.xml/)[1])));
+  const readEntry = (name) => { try { return entries[name] ? decodeUtf8(inflateOrRaw(entries[name])) : ''; } catch { return ''; } };
+  const normPath = (p) => { const out = []; for (const seg of String(p || '').split('/')) { if (!seg || seg === '.') continue; if (seg === '..') out.pop(); else out.push(seg); } return out.join('/'); };
+  let slideNames = [];
+  try {
+    const pres = readEntry('ppt/presentation.xml');
+    const rels = readEntry('ppt/_rels/presentation.xml.rels');
+    const relMap = {};
+    for (const mm of rels.matchAll(/<Relationship\b[^>]*?\/>/g)) {
+      const tag = mm[0];
+      const id = (/\bId="([^"]+)"/.exec(tag) || [])[1] || '';
+      const target = (/\bTarget="([^"]+)"/.exec(tag) || [])[1] || '';
+      if (id && target) relMap[id] = target.startsWith('/') ? normPath(target) : normPath('ppt/' + target);
+    }
+    for (const mm of pres.matchAll(/<p:sldId\b[^>]*?\/>/g)) {
+      const rid = (/\br:id="([^"]+)"/.exec(mm[0]) || [])[1] || '';
+      const path = relMap[rid] || '';
+      if (path && entries[path]) slideNames.push(path);
+    }
+  } catch { /* fallback to numeric sort */ }
+  if (!slideNames.length) {
+    slideNames = Object.keys(entries).filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n))
+      .sort((a, b) => (Number(a.match(/slide(\d+)\.xml/)[1]) - Number(b.match(/slide(\d+)\.xml/)[1])));
+  }
   for (const n of slideNames) {
     const xml = decodeUtf8(inflateOrRaw(entries[n]));
     const texts = [];

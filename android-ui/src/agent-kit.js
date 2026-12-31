@@ -493,6 +493,7 @@ export function composeAgentBlock({ rules, rulesFile, memory, skills, todos, mod
 · 压缩包（.rar/.zip）先用 extract_archive 解压到当前目录，再用 read_office 解析 docx/xlsx/pdf；Word/PDF/Markdown 等用 save_file；写文件不要用 XML 标签或占位文字冒充工具调用；写文件只落在工作区/项目目录内。
 · 文档解析：Word/Excel/PPT/PDF 用 read_office；读大文档时每次把 max_chars 传到 20000 并按 nextStart 连续读完，不要用小段反复读；扫描件 PDF 会自动用视觉模型识图，不要自己 OCR，也不要只读开头就下结论。
 · 招标/招文分析（常见模板）：压缩包先 extract_archive 解压 → read_office 读招标文件/技术规范书/报价表/评估表 → 按板块整理（项目速览、关键时间、资格门槛、评分办法、否决红线、报价与结算、需求与合同风险、待澄清清单、我方缺口、行动清单）→ Excel 交付时一个板块一个工作表（## sheet: 板块名），合计/占比等写公式。
+· 改现有 PPT / 读图：先 read_office 读原 .pptx（返回按「第 N 张幻灯片」列页）；用户给的图片/截图放在工作区时先用 read_image 识别内容（不要盲猜图上文字）；再用 pptx_insert_slides 在原文件指定页之后插入新页（after 传页码或页面上的文字片段），默认另存新文件、不覆盖原文件；新页标题/要点是可选中的文字，可用 image 字段把原图放进新页。
 生成的表格/文档默认按以上规范做；用户或项目规则另有格式要求时，以用户要求为准。`);
   const perBlock = personalizePrompt(personalize || loadPersonalize());
   if (perBlock) parts.push(perBlock);

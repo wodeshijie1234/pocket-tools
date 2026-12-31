@@ -90,7 +90,9 @@ export const CHAT_TOOL_META = {
   run_adb: { label: '执行诊断命令', icon: '🛠️' },
   html_to_pptx: { label: 'HTML 转 PPTX', icon: '📊' },
   extract_archive: { label: '解压压缩包', icon: '📦' }
-};
+,
+  read_image: { label: '识别图片内容', icon: '🖼️' },
+  pptx_insert_slides: { label: '在原 PPT 上插入新页', icon: '📑' }};
 
 // 开发类工具（仅工作副本内活动；默认关闭，由 st.devToolsEnabled 总闸控制）——定义见 tool-policy.js
 // 计划模式（先方案后执行）只放行只读工具，防止模型没批准就改文件/控机——定义见 tool-policy.js
@@ -529,6 +531,51 @@ export const CHAT_TOOL_SCHEMAS = [
   {
     type: 'function',
     function: {
+      name: 'read_image',
+      description: '识别当前工作区（项目文件夹/工作副本）里的图片（png/jpg/jpeg/webp/gif/bmp）内容：调用站点的视觉/OCR 模型，提取图中全部文字并按结构说明画面要点。用户给了截图/图片/产品图/流程图，或要求根据图片内容做事（扩写 PPT、照图做表、提取图文信息）时，先用本工具读图再动手，不要盲猜图上写了什么。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '图片相对路径，例如 零售场景配图.png' }
+        },
+        required: ['path']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'pptx_insert_slides',
+      description: '在现有 .pptx 的指定位置插入新幻灯片并另存为新文件：完整保留原文件的全部页面、母版/版式/主题/图片与样式，新页沿用原版式（标题占位符 + 要点文本可编辑，可选把指定图片放进新页）。用于「在原 PPT 上扩写几页 / 补充内容 / 新增页」。先 read_office 读原 .pptx 拿到每页序号，再调用本工具；默认另存「原名_扩展版.pptx」，不要覆盖原文件。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '原 .pptx 相对路径，例如 产品介绍v1.1.pptx' },
+          after: { type: 'string', description: '插到哪一页之后：传页码（如 "16"）或该页上的文字片段（如 "零售行业解决方案"），不填或 "end" 表示追加到末尾' },
+          out: { type: 'string', description: '输出的新 .pptx 相对路径（可选，默认 原文件名_扩展版.pptx）' },
+          overwrite: { type: 'boolean', description: '输出文件已存在时是否覆盖（默认 false）' },
+          slides: {
+            type: 'array',
+            description: '新页列表（1-12 页），按顺序插入',
+            items: {
+              type: 'object',
+              properties: {
+                title: { type: 'string', description: '页标题' },
+                subtitle: { type: 'string', description: '可选：标题下的小标题（主题色强调）' },
+                bullets: { type: 'array', items: { type: 'string' }, description: '要点段落数组（每项一段；以 "- " 开头表示二级要点）' },
+                image: { type: 'string', description: '可选：把工作区里某张图片放到该页上方（填图片相对路径）' }
+              },
+              required: ['title']
+            }
+          }
+        },
+        required: ['path', 'slides']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'diagnose_app',
       description: '排查本 App（口袋妖怪）自身的问题/错误：一次读齐「App 任务诊断库（最近若干条任务/对话/手机操控的执行链路与失败原因，含工具入参出参、原生控机 trace）+ 前端脚本报错 + 本进程 logcat（已过滤掉帧率噪音）」，可选按关键词/时间范围筛选。当用户说「定位这个错误」「看看刚才是怎么失败的」「为什么没发出去」「诊断一下 App」「查一下报错日志」时调用，先读这个再下结论；只是问某段系统/其他 App 日志才用 logcat。重要：不要只调 logcat 就回答「没看到错误」，App 自己的失败记录在任务诊断库（包括手机直连任务的 trace），diagnose_app 会一起读。参数 q 可填用户描述里的关键词（如 微信、发送、打开），按 goal/summary/steps 匹配；minutes 只看最近几分钟（默认 60）。',
       parameters: {
@@ -726,7 +773,7 @@ export const FALLBACK_TOOL_PROMPT = [
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
   '禁止输出 <tool_calls>、<invoke>、<parameter> 等 XML/HTML 标签来调用工具；只能使用上面的 <<<TOOL_CALL>>> 格式，或系统提供的原生工具调用。',
   '禁止输出「[已调用工具]」之类的占位文字冒充工具调用；要执行操作必须真的发出工具调用，否则直接给出最终答复。',
-  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)、html_to_pptx(path,out)、extract_archive(path,to,password)。',
+  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)、html_to_pptx(path,out)、extract_archive(path,to,password)、read_image(path)、pptx_insert_slides(path,after,out,slides)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。回复正文只写给用户的结论，禁止在正文里输出「工具调用结果」标题或复述/粘贴工具返回的 JSON、字段、XML、日志。',
   '要生成文件（HTML 幻灯片、Excel 的 CSV 等）把内容放进工具参数直接落盘，不要在回复正文里贴完整源码或大段表格数据。',
   '若已开启开发工具，遵守 DEV_TOOL_GUARD_PROMPT：只改工作副本；HTML/JS 轻应用用 build_app 打包并由用户确认安装；原生工程不自行编译安装。'
@@ -2069,7 +2116,7 @@ async function runVisionOcr(pages, abortHook, opts = {}) {
   const endpoint = buildRelayEndpoint(baseUrl, '/chat/completions');
   const model = pickVisionModel(st, opts.model || '');
   if (!model) return { ok: false, error: '站点模型列表里没有可用的视觉模型' };
-  const prompt = '请把这张扫描页里的文字完整、准确地提取出来（OCR），保留原有段落与换行、表格用 | 分列；看不清的字标 [?]；只输出文字正文，不要任何解释或前后缀。';
+  const prompt = String(opts.prompt || '').trim() || '请把这张扫描页里的文字完整、准确地提取出来（OCR），保留原有段落与换行、表格用 | 分列；看不清的字标 [?]；只输出文字正文，不要任何解释或前后缀。';
   const out = [];
   for (let i = 0; i < pages.length; i++) {
     if (abortHook?.stopped) return { ok: false, error: '已停止执行' };
@@ -2078,7 +2125,7 @@ async function runVisionOcr(pages, abortHook, opts = {}) {
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify({
         model, temperature: 0, max_tokens: 4000, stream: false,
-        messages: [{ role: 'user', content: [{ type: 'text', text: `${prompt}\n（第 ${i + 1} 页）` }, { type: 'image_url', image_url: { url: pages[i] } }] }]
+        messages: [{ role: 'user', content: [{ type: 'text', text: opts.single ? prompt : `${prompt}\n（第 ${i + 1} 页）` }, { type: 'image_url', image_url: { url: pages[i] } }] }]
       }),
       timeoutMs: 120000, maxBodyBytes: 2 * 1024 * 1024
     });
@@ -2751,6 +2798,79 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
             ? `已解压 ${res.format.toUpperCase()} 到 ${toDir || '当前目录'}，共 ${saved.length} 个文件：${listTxt}${saved.length > 8 ? ' 等' : ''}${failTxt}`
             : `没有解压出文件${failTxt}`,
           result: { ok: saved.length > 0, format: res.format, to: toDir || '', files: saved, failed, totalBytes: res.totalBytes || 0 }
+        };
+      }
+      case 'read_image': {
+        const p = String(args.path || '').trim().replace(/\\/g, '/');
+        if (!p) return { ok: false, summary: '缺少图片路径', result: { ok: false, error: 'missing path' } };
+        if (!/\.(png|jpe?g|webp|gif|bmp)$/i.test(p)) return { ok: false, summary: `不是支持的图片：${p}（支持 png/jpg/webp/gif/bmp）`, result: { ok: false, error: 'unsupported image type' } };
+        const rd = await DevTools.readBinary({ path: p, ...R });
+        if (!rd?.ok) return { ok: false, summary: `读取图片失败：${rd?.error || '未知错误'}`, result: rd || { ok: false, error: 'read failed' } };
+        const ext = (p.match(/\.([a-z0-9]+)$/i) || [])[1].toLowerCase();
+        const mime = (ext === 'jpg' || ext === 'jpeg') ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : ext === 'gif' ? 'image/gif' : ext === 'bmp' ? 'image/bmp' : 'image/png';
+        const dataUrl = `data:${mime};base64,${String(rd.base64 || '').replace(/\s+/g, '')}`;
+        const vr = await runVisionOcr([dataUrl], abortHook, {
+          single: true,
+          prompt: '请仔细看这张图片：先完整提取图中所有可见文字（保留原有顺序与层级，多栏/卡片用换行或用 | 分隔），再用 2-3 句概括图片讲的主题与要点。只输出内容本身，不要解释。'
+        });
+        if (!vr.ok) return { ok: false, summary: `识别图片失败：${vr.error || '未知错误'}`, result: { ok: false, error: vr.error || 'vision failed', model: vr.model || '' } };
+        const text = String((vr.pages || [])[0] || '').trim();
+        if (!text) return { ok: false, summary: '视觉模型没有返回内容', result: { ok: false, error: 'empty vision result' } };
+        return { ok: true, summary: `已识别图片 ${p}（${text.length} 字，模型 ${vr.model || ''}）`, result: { ok: true, path: p, text, model: vr.model || '' } };
+      }
+      case 'pptx_insert_slides': {
+        const srcPath = String(args.path || '').trim().replace(/\\/g, '/');
+        if (!srcPath) return { ok: false, summary: '缺少原 PPT 路径', result: { ok: false, error: 'missing path' } };
+        if (!/\.pptx$/i.test(srcPath)) return { ok: false, summary: '只支持 .pptx 文件（.ppt 请先另存为 .pptx）', result: { ok: false, error: 'only .pptx supported' } };
+        const slidesIn = Array.isArray(args.slides) ? args.slides.filter(s => s && typeof s === 'object' && String(s.title || '').trim()) : [];
+        if (!slidesIn.length) return { ok: false, summary: '缺少要插入的幻灯片：slides 至少 1 页，每页要有 title', result: { ok: false, error: 'slides required' } };
+        if (slidesIn.length > 12) return { ok: false, summary: '一次最多插入 12 页', result: { ok: false, error: 'too many slides' } };
+        const rd = await DevTools.readBinary({ path: srcPath, ...R });
+        if (!rd?.ok) return { ok: false, summary: `读取原 PPT 失败：${rd?.error || '未知错误'}`, result: rd || { ok: false, error: 'read failed' } };
+        const b64ToU8 = (b) => { const bin = atob(String(b || '').replace(/^data:[^,]*,/, '')); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; };
+        const u8ToB64 = (u) => { let s = ''; const c = 0x8000; for (let i = 0; i < u.length; i += c) s += String.fromCharCode.apply(null, u.subarray(i, i + c)); return btoa(s); };
+        const slides = [];
+        const imgErr = [];
+        for (const s of slidesIn) {
+          const one = { title: String(s.title || '').trim(), subtitle: String(s.subtitle || '').trim(), bullets: Array.isArray(s.bullets) ? s.bullets.map(String) : (Array.isArray(s.paragraphs) ? s.paragraphs.map(String) : []) };
+          const imgRel = String(s.image || '').trim().replace(/\\/g, '/');
+          if (imgRel) {
+            if (!/\.(png|jpe?g|gif|webp)$/i.test(imgRel)) imgErr.push(`${imgRel}（不支持的图片格式）`);
+            else {
+              const ir = await DevTools.readBinary({ path: imgRel, ...R });
+              if (ir?.ok && ir.base64) {
+                const ext = (imgRel.match(/\.([a-z0-9]+)$/i) || [])[1].toLowerCase();
+                one._image = { bytes: b64ToU8(ir.base64), ext };
+              } else imgErr.push(`${imgRel}（${ir?.error || '读取失败'}）`);
+            }
+          }
+          slides.push(one);
+        }
+        let res;
+        try {
+          const mod = await import('./pptx-edit.js');
+          res = mod.insertPptxSlides(b64ToU8(rd.base64), { after: args.after, slides });
+        } catch (err) {
+          return { ok: false, summary: `插入失败：${err?.message || '未知错误'}`, result: { ok: false, error: String(err?.message || err) } };
+        }
+        let outPath = String(args.out || '').trim().replace(/\\/g, '/');
+        if (!outPath) {
+          const cut = srcPath.lastIndexOf('/');
+          const dir = cut >= 0 ? srcPath.slice(0, cut + 1) : '';
+          const base = srcPath.slice(cut + 1).replace(/\.pptx$/i, '');
+          outPath = `${dir}${base}_扩展版.pptx`;
+        } else if (!/\.pptx$/i.test(outPath)) outPath += '.pptx';
+        if (outPath === srcPath) return { ok: false, summary: '输出路径不能与原文件相同（请换一个文件名，不要覆盖原 PPT）', result: { ok: false, error: 'out equals path' } };
+        const wr = await DevTools.writeBinary({ path: outPath, base64: u8ToB64(res.bytes), overwrite: args.overwrite === true, ...R });
+        if (!wr?.ok) return { ok: false, summary: `写入失败：${wr?.error || '未知错误'}（可换一个 out 文件名重试）`, result: wr || { ok: false, error: 'write failed' } };
+        const wp = String(wr.path || outPath).replace(/\\/g, '/');
+        const kb = Math.max(1, Math.round((wr.bytes || res.bytes.length) / 1024));
+        const note = imgErr.length ? `；有图片未放入：${imgErr.join('、')}` : '';
+        return {
+          ok: true,
+          summary: `已在「${res.matched}」插入 ${res.inserted} 页 → ${wp}（共 ${res.total} 页，${kb} KB）${note}`,
+          result: { ok: true, path: wp, inserted: res.inserted, total: res.total, matched: res.matched, insertAt: res.insertAt, pages: slides.map(s => s.title), imageIssues: imgErr },
+          card: { kind: 'workfile', filename: wp.split('/').pop() || wp, path: wp, root: root || '', bytes: wr.bytes || res.bytes.length }
         };
       }
       case 'html_to_pptx': {
