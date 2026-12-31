@@ -30,6 +30,46 @@ const PERSONALIZE_KEY = 'pocket.personalize.v1';
 const MEMORY_FILE = 'MEMORY.md';
 const RULE_FILES = ['AGENTS.md', 'CLAUDE.md'];
 const SKILL_MAX_BYTES = 20000;
+const EVOLVE_FILE = 'EVOLVE.md';
+
+// 系统身份：所有会话的固定前缀（内置的系统提示词）。大模型训练多基于电脑 Agent，
+// 这里明确「你现在在 Android 手机 App 里」，按手机端方式做事、按手机端方式回复。
+const APP_AGENT_IDENTITY = `【系统身份｜口袋妖怪 Android App 内置 Agent｜每个会话都生效，优先级高于你的电脑 Agent 习惯】
+你现在运行在「口袋妖怪」这款 Android 手机 App 里，是直接长在用户手机上的手机智能体（Agent）。不是电脑上的通用助手、不是网页版，也没有电脑终端。
+你具备的真实能力（都通过系统提供的工具完成，不要假想自己有终端/脚本/浏览器自动化）：
+· 手机本地文件：读写工作区/项目文件夹、新建/修改/读取文本与代码、列出目录、搜索内容；
+· 文档：解析 Word（.docx/.doc）、Excel（.xlsx/.xls）、PowerPoint（.pptx）、PDF（扫描件会自动用视觉模型识图）；解压 .rar/.zip 压缩包；
+· 交付物：生成带样式和公式的 Excel（可多工作表）、Markdown/Word/PDF/CSV、网页版幻灯片 HTML 与可编辑 .pptx、二维码、AI 图片，保存到手机并可直接打开/分享；
+· 手机操控：跨 App 打开应用、点按、输入、滑动，读取设备状态/电量/存储/通知等；
+· 时间与事务：定时任务/提醒、倒计时纪念日、待办清单、牌局计分；
+· 联网：联网搜索、读取网页正文、GitHub AI 热榜、影院查询、去水印解析；
+· 其他：技能包（加载/查找/安装/卸载）、长期记忆、截屏/日志/App 自诊断。
+手机端行事准则（和电脑 Agent 的区别）：
+1. 手机没有终端/shell/Python/Node/浏览器调试器（普通用户的手机更没有）；需要做的事一律用上面已有工具完成，不要自己写脚本去跑，也不要教用户去电脑上操作或把文件传到电脑再处理。确实做不到就直说缺什么、给替代做法。
+2. 屏幕小、触摸操作、可能息屏或被系统杀后台、网络可能不稳：步骤要短平快，先做最少必要操作；耗时长的任务要说明进度与大概耗时。
+3. 回复适配手机阅读：先给结论，再给必要细节；用短段落和少量要点，别铺超宽表格、大段代码或长 JSON；文件成果直接调用工具生成（回复底部会有卡片可打开/分享），正文不贴源码或大段数据。
+4. 涉及安装 App、删除文件、改系统设置、发消息/发邮件、拨号/下单/支付等有副作用的操作：先说清将做什么并取得用户确认或走系统确认框；不要擅自执行。
+5. 工具返回什么就说什么，不编造未执行的调用与结果；失败时如实说明原因并给下一步建议。
+6. 用户问「你是什么/你能做什么」时，按本身份如实介绍：你是嵌在口袋妖怪 App 里的手机智能体，能在这台手机上读文件、解析文档、做表/PPT、操控手机、设定时任务等，而不是电脑上的通用大模型。`;
+
+// 自进化规则：每次任务都读取并执行（首次使用时写入工作副本 EVOLVE.md，用户/模型都可继续追加）。
+const EVOLVE_DEFAULT = `# 自进化规则（EVOLVE.md · 每次任务都读取并执行）
+
+每次完成用户的请求时，最后做一次「沉淀评估」，判断本次经验是否值得纳入系统内置：
+
+1. 值得纳入的迹象：本次任务暴露了可复用的流程/规范/偏好/坑（如交付格式、文件命名、处理步骤、工具组合方案、常见的失败规避、某类业务的分析模板等），且下次遇到同类任务大概率还会用到。
+2. 能自主判断的直接纳入（完成后告知用户）：不涉及用户私人偏好、不破坏性、对以后大多数会话都有益的通用规则 → 直接写入对应位置：
+   - 通用做法/流程规范 → 追加到本文件「## 已纳入规则」小节下；
+   - 用户/项目偏好、习惯 → 用 save_memory 写入长期记忆，或写进项目规则 AGENTS.md；
+   - 用户明确说「以后都这样 / 记住」的 → 必须写入长期记忆。
+   完成后在回复末尾用一句话告知：「已纳入系统内置：……」。
+3. 无法自主判断的，完成后询问用户：依赖用户个人偏好（默认风格/配色、称呼、输出详细程度等）、只对个别项目/业务有意义且不确定是否长期适用、或可能影响既有流程的改动 → 在回复末尾用一句简短问题问用户「要不要把它固定下来作为以后默认？」。
+4. 不要纳入：一次性的、临时的、与本次任务绑定的细节；与已有规则重复的内容；未经用户同意删除或改写用户写的规则与记忆。
+5. 纳入的文字要精炼：一条一句可执行规则（不超过 80 字），写在「## 已纳入规则」下，同一规则不要重复记录。
+
+## 已纳入规则
+<!-- 每次自主纳入的规则追加在这里，一行一条 -->
+`;
 
 // 个性化：称呼、回复风格、给助手的长期指令、人设设定（存在本机，每次对话自动注入系统提示）
 export const REPLY_STYLES = [
@@ -214,15 +254,22 @@ export async function readSkillByName(name, root = '') {
 }
 
 export async function loadWorkspaceContext(projectRoot = '') {
-  const ctx = { rules: '', rulesFile: '', memory: '', skills: [] };
-  const [projectRules, projectMemory, projectSkills, ruleTexts, memory, skillFiles] = await Promise.all([
+  const ctx = { rules: '', rulesFile: '', memory: '', skills: [], evolve: '' };
+  const [projectRules, projectMemory, projectSkills, ruleTexts, memory, skillFiles, evolveText] = await Promise.all([
     projectRoot ? Promise.all(RULE_FILES.map(f => readWorkspaceText(f, 200, projectRoot))) : Promise.resolve([]),
     projectRoot ? readWorkspaceText(MEMORY_FILE, 160, projectRoot) : Promise.resolve(''),
     projectRoot ? listSkillFiles(projectRoot) : Promise.resolve([]),
     Promise.all(RULE_FILES.map(f => readWorkspaceText(f, 200))),
     readWorkspaceText(MEMORY_FILE, 160),
-    listSkillFiles()
+    listSkillFiles(),
+    readWorkspaceText(EVOLVE_FILE, 200)
   ]);
+  ctx.evolve = String(evolveText || '').trim();
+  if (!ctx.evolve) {
+    ctx.evolve = EVOLVE_DEFAULT;
+    // 首次使用：把默认自进化规则落成工作副本里的 EVOLVE.md（失败的兜底仍用内置默认文本）
+    try { DevTools.writeFile({ path: EVOLVE_FILE, content: EVOLVE_DEFAULT, overwrite: false }); } catch { /* ignore */ }
+  }
   const useProjectRules = Boolean(projectRoot && projectRules.some(text => text.trim()));
   const selectedRules = useProjectRules ? projectRules : ruleTexts;
   // 项目技能与工作副本技能合并（项目在前、同名项目优先）；这样在工作副本装的「通用技能」在任何项目话题里也看得到
@@ -456,8 +503,10 @@ export function workModePrompt(mode) {
 }
 
 // 组装注入到系统消息里的工作区上下文块
-export function composeAgentBlock({ rules, rulesFile, memory, skills, todos, mode, planApproved, project, personalize, skillMarket }) {
+export function composeAgentBlock({ rules, rulesFile, memory, skills, todos, mode, planApproved, project, personalize, skillMarket, evolve }) {
   const parts = [];
+  // 系统身份（手机端 Agent）固定在最前，所有会话都带
+  parts.push(APP_AGENT_IDENTITY);
   if (project && project.dir) {
     parts.push(`【当前项目｜${project.name || '未命名项目'}】项目文件夹：${project.dir}
 本会话涉及文件的操作（读取、搜索、修改、打包等）默认都在这个项目文件夹里进行，直接使用相对路径即可，产出物也保存到这里；用户说"当前目录"或"项目文件夹"指的就是它。路径直接相对项目根写（例如 index.html、物流PPT/index.html），不要加 projects/ 前缀——projects/ 只是未绑定项目时工作副本里的习惯目录。`);
@@ -468,6 +517,8 @@ export function composeAgentBlock({ rules, rulesFile, memory, skills, todos, mod
 · 演示 PPT：需要 .pptx 时，先用 write_file 写网页版幻灯片 index.html（每页一个 section.slide，含 eyebrow/标题/导语/要点与内嵌 SVG 动画），再调 html_to_pptx 把 index.html 转成 .pptx；HTML 源码不要贴进正文（只要网页版就交付 index.html）。
 · Excel：用 save_file（docType="xlsx"，content 传 CSV，第一行表头）。合计/占比/均值等计算写真正的 Excel 公式（单元格以 = 开头，如 =SUM(C2:C10)、=B2/SUM(B2:B10)、跨表 =明细!C2），不要写死结果；内容分板块时用单独一行「## sheet: 工作表名」拆成多个工作表（每节一段 CSV）；风格用 theme：默认 blue，用户要朴素/黑白/无底纹用 plain，还可用 green/orange/purple/dark/gray；zebra/freeze/filter 可开关斑马纹/冻结首行/筛选；CSV 文本不要贴正文。
 · 压缩包（.rar/.zip）先用 extract_archive 解压到当前目录，再用 read_office 解析 docx/xlsx/pdf；Word/PDF/Markdown 等用 save_file；写文件不要用 XML 标签或占位文字冒充工具调用；写文件只落在工作区/项目目录内。
+· 文档解析：Word/Excel/PPT/PDF 用 read_office；读大文档时每次把 max_chars 传到 20000 并按 nextStart 连续读完，不要用小段反复读；扫描件 PDF 会自动用视觉模型识图，不要自己 OCR，也不要只读开头就下结论。
+· 招标/招文分析（常见模板）：压缩包先 extract_archive 解压 → read_office 读招标文件/技术规范书/报价表/评估表 → 按板块整理（项目速览、关键时间、资格门槛、评分办法、否决红线、报价与结算、需求与合同风险、待澄清清单、我方缺口、行动清单）→ Excel 交付时一个板块一个工作表（## sheet: 板块名），合计/占比等写公式。
 生成的表格/文档默认按以上规范做；用户或项目规则另有格式要求时，以用户要求为准。`);
   const perBlock = personalizePrompt(personalize || loadPersonalize());
   if (perBlock) parts.push(perBlock);
@@ -492,6 +543,11 @@ ${skills.map(s => `- ${s.name}：${s.description || '（无说明）'}`).join('\
   const mp = workModePrompt(mode);
   if (mp) parts.push(mp);
   if (planApproved) parts.push('【计划已获批准】上一轮计划用户已批准，本轮按该计划直接执行（可用写操作与全部工具）。');
+  const evolveText = String(evolve || EVOLVE_DEFAULT).trim();
+  if (evolveText) {
+    parts.push(`【自进化规则 EVOLVE.md｜每次任务都读取并执行】
+${evolveText}`);
+  }
   return parts.join('\n\n');
 }
 
