@@ -242,6 +242,10 @@ async function buildMessages(thread, user, files, systemPrompt, end=thread.messa
       else if (f.kind==='document') parts.push({type:'file',file:{filename:f.name,file_data:f.data}});
       else text+='\n\n[附件 '+f.name+']\n'+f.data+'\n[附件结束]';
     }
+    // 交付物修改模式：区域截图裁片随当前这条用户消息回传（只当前消息带，历史不重复）
+    if (msg===current && Array.isArray(msg.images) && msg.images.length) {
+      for (const du of msg.images) if (typeof du === 'string' && du.startsWith('data:image')) parts.push({type:'image_url',image_url:{url:du}});
+    }
     if (text || parts.length) messages.push({role:msg.role,content:parts.length?[{type:'text',text},...parts]:text});
   }
   return messages;

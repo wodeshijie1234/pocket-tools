@@ -92,7 +92,8 @@ export const CHAT_TOOL_META = {
   extract_archive: { label: '解压压缩包', icon: '📦' }
 ,
   read_image: { label: '识别图片内容', icon: '🖼️' },
-  pptx_insert_slides: { label: '在原 PPT 上插入新页', icon: '📑' }};
+  pptx_insert_slides: { label: '在原 PPT 上插入新页', icon: '📑' },
+  pptx_replace_slides: { label: '替换 PPT 标记页', icon: '🔁' }};
 
 // 开发类工具（仅工作副本内活动；默认关闭，由 st.devToolsEnabled 总闸控制）——定义见 tool-policy.js
 // 计划模式（先方案后执行）只放行只读工具，防止模型没批准就改文件/控机——定义见 tool-policy.js
@@ -582,6 +583,43 @@ export const CHAT_TOOL_SCHEMAS = [
   {
     type: 'function',
     function: {
+      name: 'pptx_replace_slides',
+      description: '只替换现有 .pptx 中指定的页（交付物修改模式）：删除 replaces[].page 指定的旧页，在原位置插入按结构化版式（cards/steps/stats/takeaway/svg/image）新建的一页；其余页逐字节保持原样，不重新生成整份文件；母版/主题/版式沿用被替换页（颜色自动跟随 accent1-6）。用于用户标记了某几页要改时。必须先用 read_office 读取被替换页的现有内容，新页内容要承接原文信息，不要凭空编造。默认另存新文件；用户明确要求覆盖时 out 用同名并传 overwrite:true。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '原 .pptx 相对路径' },
+          out: { type: 'string', description: '输出的新 .pptx 相对路径（可选，默认 原文件名_修改版.pptx）' },
+          overwrite: { type: 'boolean', description: '输出文件已存在时是否覆盖（默认 false）' },
+          replaces: {
+            type: 'array',
+            description: '要替换的页列表（1-12 页）；只传用户标记/要求修改的页，没标记的页不要动',
+            items: {
+              type: 'object',
+              properties: {
+                page: { type: 'integer', description: '要替换的页码（1 起，read_office 输出的放映顺序）' },
+                title: { type: 'string', description: '新页标题（结论句）' },
+                subtitle: { type: 'string', description: '可选：标题下的小标题' },
+                bullets: { type: 'array', items: { type: 'string' }, description: '纯文字要点（兜底）' },
+                cards: { type: 'array', description: '卡片要点（首选）', items: { type: 'object', properties: { title: { type: 'string' }, desc: { type: 'string' } }, required: ['title'] } },
+                steps: { type: 'array', description: '编号步骤（2-5 步）', items: { type: 'object', properties: { title: { type: 'string' }, desc: { type: 'string' } }, required: ['title'] } },
+                stats: { type: 'array', description: '大数字指标 1-4 个', items: { type: 'object', properties: { value: { type: 'string' }, label: { type: 'string' } }, required: ['value'] } },
+                takeaway: { type: 'string', description: '底部一句话结论条' },
+                image: { type: 'string', description: '可选：工作区图片相对路径，放到该页上方' },
+                svg: { type: 'string', description: '可选：SVG 源码（viewBox 贴合内容；带 SMIL 动画自动转 GIF）' },
+                svgPath: { type: 'string', description: '可选：工作区 .svg 文件路径' }
+              },
+              required: ['page', 'title']
+            }
+          }
+        },
+        required: ['path', 'replaces']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'diagnose_app',
       description: '排查本 App（口袋妖怪）自身的问题/错误：一次读齐「App 任务诊断库（最近若干条任务/对话/手机操控的执行链路与失败原因，含工具入参出参、原生控机 trace）+ 前端脚本报错 + 本进程 logcat（已过滤掉帧率噪音）」，可选按关键词/时间范围筛选。当用户说「定位这个错误」「看看刚才是怎么失败的」「为什么没发出去」「诊断一下 App」「查一下报错日志」时调用，先读这个再下结论；只是问某段系统/其他 App 日志才用 logcat。重要：不要只调 logcat 就回答「没看到错误」，App 自己的失败记录在任务诊断库（包括手机直连任务的 trace），diagnose_app 会一起读。参数 q 可填用户描述里的关键词（如 微信、发送、打开），按 goal/summary/steps 匹配；minutes 只看最近几分钟（默认 60）。',
       parameters: {
@@ -779,7 +817,7 @@ export const FALLBACK_TOOL_PROMPT = [
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
   '禁止输出 <tool_calls>、<invoke>、<parameter> 等 XML/HTML 标签来调用工具；只能使用上面的 <<<TOOL_CALL>>> 格式，或系统提供的原生工具调用。',
   '禁止输出「[已调用工具]」之类的占位文字冒充工具调用；要执行操作必须真的发出工具调用，否则直接给出最终答复。',
-  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)、html_to_pptx(path,out)、extract_archive(path,to,password)、read_image(path)、pptx_insert_slides(path,after,out,slides)。',
+  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)、html_to_pptx(path,out)、extract_archive(path,to,password)、read_image(path)、pptx_insert_slides(path,after,out,slides)、pptx_replace_slides(path,replaces,out)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。回复正文只写给用户的结论，禁止在正文里输出「工具调用结果」标题或复述/粘贴工具返回的 JSON、字段、XML、日志。',
   '要生成文件（HTML 幻灯片、Excel 的 CSV 等）把内容放进工具参数直接落盘，不要在回复正文里贴完整源码或大段表格数据。',
   '若已开启开发工具，遵守 DEV_TOOL_GUARD_PROMPT：只改工作副本；HTML/JS 轻应用用 build_app 打包并由用户确认安装；原生工程不自行编译安装。'
@@ -2692,6 +2730,54 @@ function runOpenAppTool(args) {
   return { ok: true, summary: `已为你打开「${TOOL_LABELS[tool]}」`, result: { ok: true, tool, label: TOOL_LABELS[tool] } };
 }
 
+// 抽取 pptx_insert_slides / pptx_replace_slides 共用的「新页素材准备」：SVG（含 SMIL→GIF）与工作区图片读入 _image
+async function prepSlideAssets(slidesIn, DevTools, R, imgErr) {
+  const b64ToU8 = (b) => { const bin = atob(String(b || '').replace(/^data:[^,]*,/, '')); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; };
+  const slides = [];
+  for (const s of slidesIn) {
+    const one = { title: String(s.title || '').trim(), subtitle: String(s.subtitle || '').trim(), bullets: Array.isArray(s.bullets) ? s.bullets.map(String) : (Array.isArray(s.paragraphs) ? s.paragraphs.map(String) : []),
+      cards: Array.isArray(s.cards) ? s.cards : [], steps: Array.isArray(s.steps) ? s.steps : [], stats: Array.isArray(s.stats) ? s.stats : [],
+      takeaway: String(s.takeaway || s.conclusion || '').trim() };
+    // SVG 图案/动画：按原 PPT 主题色渲染成图片（带动画转 GIF）放到本页顶部
+    let svgText = String(s.svg || s.diagram || s.svg_code || '').trim();
+    const svgPathRel = String(s.svgPath || s.svg_path || s.svgFile || '').trim().replace(/\\/g, '/');
+    if (!svgText && svgPathRel) {
+      const sr = await DevTools.readWorkspaceText({ path: svgPathRel, ...R });
+      if (sr?.ok) svgText = String(sr.text || '').trim();
+      else imgErr.push(`${svgPathRel}（${sr?.error || '读取失败'}）`);
+    }
+    if (svgText) {
+      try {
+        const sm = await import('./svg-render.js');
+        let imgObj = null;
+        if (sm.svgHasAnimation(svgText)) {
+          const g = await sm.recordSvgGifString(svgText, { maxW: 640, fps: 8, durCap: 3.2, colors: 128, bg: 'FFFFFF' });
+          if (g && g.dataUrl) imgObj = { bytes: b64ToU8(String(g.dataUrl).split(',')[1] || ''), ext: 'gif' };
+        }
+        if (!imgObj) {
+          const png = await sm.rasterizeSvgString(svgText, { maxW: 1400 });
+          if (png && png.dataUrl) imgObj = { bytes: b64ToU8(String(png.dataUrl).split(',')[1] || ''), ext: 'png' };
+        }
+        if (imgObj) one._image = imgObj;
+      } catch (err) { imgErr.push(`SVG 渲染失败：${err?.message || err}`); }
+    } else {
+      const imgRel = String(s.image || '').trim().replace(/\\/g, '/');
+      if (imgRel) {
+        if (!/\.(png|jpe?g|gif|webp)$/i.test(imgRel)) imgErr.push(`${imgRel}（不支持的图片格式）`);
+        else {
+          const ir = await DevTools.readBinary({ path: imgRel, ...R });
+          if (ir?.ok && ir.base64) {
+            const ext = (imgRel.match(/\.([a-z0-9]+)$/i) || [])[1].toLowerCase();
+            one._image = { bytes: b64ToU8(ir.base64), ext };
+          } else imgErr.push(`${imgRel}（${ir?.error || '读取失败'}）`);
+        }
+      }
+    }
+    slides.push(one);
+  }
+  return slides;
+}
+
 export async function executeChatTool(name, rawArgs, request='', abortHook) {
   const mode = abortHook?.workMode || 'craft';
   const args = parseToolArguments(rawArgs);
@@ -2835,49 +2921,8 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
         if (!rd?.ok) return { ok: false, summary: `读取原 PPT 失败：${rd?.error || '未知错误'}`, result: rd || { ok: false, error: 'read failed' } };
         const b64ToU8 = (b) => { const bin = atob(String(b || '').replace(/^data:[^,]*,/, '')); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; };
         const u8ToB64 = (u) => { let s = ''; const c = 0x8000; for (let i = 0; i < u.length; i += c) s += String.fromCharCode.apply(null, u.subarray(i, i + c)); return btoa(s); };
-        const slides = [];
         const imgErr = [];
-        for (const s of slidesIn) {
-          const one = { title: String(s.title || '').trim(), subtitle: String(s.subtitle || '').trim(), bullets: Array.isArray(s.bullets) ? s.bullets.map(String) : (Array.isArray(s.paragraphs) ? s.paragraphs.map(String) : []),
-            cards: Array.isArray(s.cards) ? s.cards : [], steps: Array.isArray(s.steps) ? s.steps : [], stats: Array.isArray(s.stats) ? s.stats : [],
-            takeaway: String(s.takeaway || s.conclusion || '').trim() };
-          // SVG 图案/动画：按原 PPT 主题色渲染成图片（带动画转 GIF）放到本页顶部
-          let svgText = String(s.svg || s.diagram || s.svg_code || '').trim();
-          const svgPathRel = String(s.svgPath || s.svg_path || s.svgFile || '').trim().replace(/\\/g, '/');
-          if (!svgText && svgPathRel) {
-            const sr = await DevTools.readWorkspaceText({ path: svgPathRel, ...R });
-            if (sr?.ok) svgText = String(sr.text || '').trim();
-            else imgErr.push(`${svgPathRel}（${sr?.error || '读取失败'}）`);
-          }
-          if (svgText) {
-            try {
-              const sm = await import('./svg-render.js');
-              let imgObj = null;
-              if (sm.svgHasAnimation(svgText)) {
-                const g = await sm.recordSvgGifString(svgText, { maxW: 640, fps: 8, durCap: 3.2, colors: 128, bg: 'FFFFFF' });
-                if (g && g.dataUrl) imgObj = { bytes: b64ToU8(String(g.dataUrl).split(',')[1] || ''), ext: 'gif' };
-              }
-              if (!imgObj) {
-                const png = await sm.rasterizeSvgString(svgText, { maxW: 1400 });
-                if (png && png.dataUrl) imgObj = { bytes: b64ToU8(String(png.dataUrl).split(',')[1] || ''), ext: 'png' };
-              }
-              if (imgObj) one._image = imgObj;
-            } catch (err) { imgErr.push(`SVG 渲染失败：${err?.message || err}`); }
-          } else {
-            const imgRel = String(s.image || '').trim().replace(/\\/g, '/');
-            if (imgRel) {
-              if (!/\.(png|jpe?g|gif|webp)$/i.test(imgRel)) imgErr.push(`${imgRel}（不支持的图片格式）`);
-              else {
-                const ir = await DevTools.readBinary({ path: imgRel, ...R });
-                if (ir?.ok && ir.base64) {
-                  const ext = (imgRel.match(/\.([a-z0-9]+)$/i) || [])[1].toLowerCase();
-                  one._image = { bytes: b64ToU8(ir.base64), ext };
-                } else imgErr.push(`${imgRel}（${ir?.error || '读取失败'}）`);
-              }
-            }
-          }
-          slides.push(one);
-        }
+        const slides = await prepSlideAssets(slidesIn, DevTools, R, imgErr);
         let res;
         try {
           const mod = await import('./pptx-edit.js');
@@ -2911,6 +2956,56 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
           ok: true,
           summary: `已在「${res.matched}」插入 ${res.inserted} 页 → ${wp}（共 ${res.total} 页，${kb} KB）${note}`,
           result: { ok: true, path: wp, inserted: res.inserted, total: res.total, matched: res.matched, insertAt: res.insertAt, pages: slides.map(s => s.title), imageIssues: imgErr },
+          card: { kind: 'workfile', filename: wp.split('/').pop() || wp, path: wp, root: root || '', bytes: wr.bytes || res.bytes.length }
+        };
+      }
+      case 'pptx_replace_slides': {
+        const srcPath = String(args.path || '').trim().replace(/\\/g, '/');
+        if (!srcPath) return { ok: false, summary: '缺少原 PPT 路径', result: { ok: false, error: 'missing path' } };
+        if (!/\.pptx$/i.test(srcPath)) return { ok: false, summary: '只支持 .pptx 文件（.ppt 请先另存为 .pptx）', result: { ok: false, error: 'only .pptx supported' } };
+        const repsIn = Array.isArray(args.replaces) ? args.replaces.filter(r => r && typeof r === 'object' && Number.isFinite(Number(r.page)) && String(r.title || '').trim()) : [];
+        if (!repsIn.length) return { ok: false, summary: '缺少要替换的页：replaces 至少 1 项，每项要有 page（页码）和 title', result: { ok: false, error: 'replaces required' } };
+        if (repsIn.length > 12) return { ok: false, summary: '一次最多替换 12 页', result: { ok: false, error: 'too many replaces' } };
+        const rd = await DevTools.readBinary({ path: srcPath, ...R });
+        if (!rd?.ok) return { ok: false, summary: `读取原 PPT 失败：${rd?.error || '未知错误'}`, result: rd || { ok: false, error: 'read failed' } };
+        const b64ToU8 = (b) => { const bin = atob(String(b || '').replace(/^data:[^,]*,/, '')); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; };
+        const u8ToB64 = (u) => { let s2 = ''; const c = 0x8000; for (let i = 0; i < u.length; i += c) s2 += String.fromCharCode.apply(null, u.subarray(i, i + c)); return btoa(s2); };
+        const imgErr = [];
+        const slides = await prepSlideAssets(repsIn, DevTools, R, imgErr);
+        const replaces = repsIn.map((r, i) => ({ page: Math.floor(Number(r.page)), slide: slides[i] }));
+        let res;
+        try {
+          const mod = await import('./pptx-edit.js');
+          res = mod.replacePptxSlides(b64ToU8(rd.base64), { replaces });
+          // 渲染替换页预览图回喂模型自查（与插入页同一机制）
+          if (typeof abortHook?.onPreviewImages === 'function' && typeof mod.renderSlidePreviews === 'function') {
+            try {
+              const specs = replaces.map(r => r.slide);
+              const pv = await mod.renderSlidePreviews(specs, res.theme, { width: 800 });
+              const imgs = (pv || []).filter(x => x && x.dataUrl).map((x, i) => ({ dataUrl: x.dataUrl, title: (specs[i] && specs[i].title) || '' }));
+              if (imgs.length) abortHook.onPreviewImages(imgs);
+            } catch { /* ignore preview errors */ }
+          }
+        } catch (err) {
+          return { ok: false, summary: `替换失败：${err?.message || '未知错误'}`, result: { ok: false, error: String(err?.message || err) } };
+        }
+        let outPath = String(args.out || '').trim().replace(/\\/g, '/');
+        if (!outPath) {
+          const cut = srcPath.lastIndexOf('/');
+          const dir = cut >= 0 ? srcPath.slice(0, cut + 1) : '';
+          const base = srcPath.slice(cut + 1).replace(/\.pptx$/i, '');
+          outPath = `${dir}${base}_修改版.pptx`;
+        } else if (!/\.pptx$/i.test(outPath)) outPath += '.pptx';
+        if (outPath === srcPath && args.overwrite !== true) return { ok: false, summary: '输出路径与原文件相同：要覆盖请传 overwrite:true，或换一个文件名', result: { ok: false, error: 'out equals path' } };
+        const wr = await DevTools.writeBinary({ path: outPath, base64: u8ToB64(res.bytes), overwrite: args.overwrite === true, ...R });
+        if (!wr?.ok) return { ok: false, summary: `写入失败：${wr?.error || '未知错误'}（可换一个 out 文件名重试）`, result: wr || { ok: false, error: 'write failed' } };
+        const wp = String(wr.path || outPath).replace(/\\/g, '/');
+        const kb = Math.max(1, Math.round((wr.bytes || res.bytes.length) / 1024));
+        const note = imgErr.length ? `；有图片未放入：${imgErr.join('、')}` : '';
+        return {
+          ok: true,
+          summary: `已替换第 ${res.pages.join('、')} 页（其余 ${res.total - res.replaced} 页原样保留）→ ${wp}（共 ${res.total} 页，${kb} KB）${note}`,
+          result: { ok: true, path: wp, replaced: res.replaced, pages: res.pages, total: res.total, imageIssues: imgErr },
           card: { kind: 'workfile', filename: wp.split('/').pop() || wp, path: wp, root: root || '', bytes: wr.bytes || res.bytes.length }
         };
       }

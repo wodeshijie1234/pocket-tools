@@ -606,3 +606,56 @@ details.chat-reasoning[open]{padding-bottom:2px}
 @keyframes chat-voice-pulse {0%,100%{box-shadow:0 0 0 0 rgba(239,68,68,0)}50%{box-shadow:0 0 0 3px rgba(239,68,68,.18)}}
 
 @media (prefers-reduced-motion:reduce){#tool-content #relay-chat-form .chat-actions .chat-voice-btn.is-recording{animation:none}}
+
+/* ===== 交付物修改模式 ===== */
+.chat-deliv-modify{margin-right:6px;padding:5px 10px;border-radius:8px;border:1px solid #c7d7f5;background:#eef4ff;color:#2b5fb8;font-size:12.5px;font-weight:600}
+.chat-deliv-modify:active{background:#dbe7fb}
+.output-modify-modal{width:min(96vw,760px);max-width:96vw;height:min(92vh,860px);max-height:92vh;display:flex;flex-direction:column;padding:0;border:none;border-radius:14px;overflow:hidden}
+.output-modify-modal .modify-body{flex:1;display:flex;flex-direction:column;min-height:0;background:#f6f8fc;overflow:hidden}
+.output-modify-modal .modify-stage-wrap{flex:1;display:flex;flex-direction:column;min-height:0;padding:10px 12px 6px}
+.output-modify-modal .modify-mode{display:flex;gap:8px;margin-bottom:8px}
+.output-modify-modal .modify-mode button{flex:1;padding:7px 10px;border-radius:9px;border:1px solid #d4def0;background:#fff;color:#475569;font-size:13px;font-weight:600}
+.output-modify-modal .modify-mode button.is-on{background:#2b6ef0;border-color:#2b6ef0;color:#fff}
+.output-modify-modal .modify-stage{position:relative;flex:1;min-height:0;border-radius:12px;background:#fff;border:1px solid #e3eaf5;overflow:auto;display:flex;align-items:center;justify-content:center}
+.output-modify-modal .modify-frame{width:100%;height:100%;border:none;background:#fff}
+.output-modify-modal .modify-img{max-width:100%;max-height:100%;object-fit:contain;user-select:none;-webkit-user-select:none}
+.output-modify-modal .modify-overlay{position:absolute;inset:0;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.output-modify-modal .modify-ants{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.output-modify-modal .modify-ants rect{stroke:#2b6ef0;stroke-width:2;stroke-dasharray:7 5;fill:rgba(59,130,246,0.10);animation:modify-ants-move .5s linear infinite}
+@keyframes modify-ants-move{to{stroke-dashoffset:-12}}
+.output-modify-modal .modify-pages{width:100%;height:100%;overflow:auto;padding:6px}
+.output-modify-modal .modify-page{border:1px solid #e3eaf5;border-radius:10px;background:#fff;margin-bottom:8px;overflow:hidden}
+.output-modify-modal .modify-page.is-marked{border-color:#2b6ef0;background:#f0f6ff}
+.output-modify-modal .modify-page-head{display:flex;align-items:center;gap:10px;padding:10px 12px;cursor:pointer}
+.output-modify-modal .modify-page-no{flex:none;min-width:30px;height:24px;border-radius:7px;background:#eef3fd;color:#2b5fb8;font-size:12.5px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.output-modify-modal .modify-page.is-marked .modify-page-no{background:#2b6ef0;color:#fff}
+.output-modify-modal .modify-page-title{flex:1;font-size:14px;font-weight:600;color:#1f2937;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.output-modify-modal .modify-pagetext summary{padding:7px 12px;font-size:12px;color:#64748b;cursor:pointer;border-top:1px dashed #eef1f7}
+.output-modify-modal .modify-pagetext pre{margin:0;padding:10px 12px;font-size:12px;line-height:1.55;color:#334155;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto;user-select:text;-webkit-user-select:text}
+.output-modify-modal .modify-textpre{width:100%;height:100%;margin:0;padding:12px;overflow:auto;font-size:13px;line-height:1.6;color:#1f2937;white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text}
+.output-modify-modal .modify-marks{flex:none;max-height:132px;overflow:auto;padding:8px 12px;display:flex;flex-wrap:wrap;gap:6px}
+.output-modify-modal .modify-marks-empty{margin:0;font-size:12.5px;color:#8a94a6}
+.output-modify-modal .modify-mark-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 8px;border-radius:999px;background:#eef4ff;border:1px solid #c9dbfa;color:#2b5fb8;font-size:12px;font-weight:600}
+.output-modify-modal .modify-mark-del{flex:none;width:18px;height:18px;border-radius:50%;border:none;background:#dbe7fb;color:#2b5fb8;font-size:13px;line-height:1;display:flex;align-items:center;justify-content:center;padding:0}
+.output-modify-modal .modify-foot{flex:none;display:flex;gap:10px;align-items:flex-end;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid #e7ecf5}
+.output-modify-modal .modify-input{flex:1;resize:none;border:1px solid #dbe3f0;border-radius:10px;padding:9px 11px;font-size:14px;line-height:1.45;max-height:96px;min-height:44px}
+.output-modify-modal .modify-send{flex:none;padding:11px 18px;border-radius:10px;border:none;background:#2b6ef0;color:#fff;font-size:14px;font-weight:700}
+.output-modify-modal .modify-send:active{background:#1f5bd8}
+.chat-deliv-more{padding:6px 12px;border-radius:8px;border:1px solid #dbe3f0;background:#f6f8fc;color:#475569;font-size:15px;font-weight:700;letter-spacing:1px;line-height:1}
+.chat-deliv-more:active{background:#e8eefb}
+.viewer-scroll{width:100%;height:100%;overflow:auto;padding:12px;box-sizing:border-box;-webkit-overflow-scrolling:touch}
+.viewer-md{color:#1f2937;font-size:14px;line-height:1.65}
+.viewer-md img{max-width:100%}
+.viewer-img{max-width:100%;max-height:100%;object-fit:contain;display:block;margin:auto}
+.viewer-pdf{text-align:center}
+.viewer-pdf-page{margin:0 0 14px}
+.viewer-pdf-page img{max-width:100%;border:1px solid #e2e8f0;border-radius:8px}
+.viewer-pdf-page figcaption{font-size:11.5px;color:#8a94a6;margin-top:4px}
+/* 产出物「…」菜单：复用侧栏 more-pop（这里补 body 直挂时的定位与样式兜底） */
+.output-more-pop{z-index:60;min-width:168px}
+body > .more-pop .more-pop-item{display:flex;align-items:center;gap:9px;width:100%;min-width:0;min-height:38px;padding:0 10px;border:0;border-radius:9px;background:transparent;color:var(--text);font-size:0.86rem;font-weight:500;text-align:left;white-space:nowrap}
+body > .more-pop .more-pop-item:active{background:var(--raise)}
+.chat-deliv-more{padding:6px 8px;border-radius:8px;border:none;background:transparent;color:#64748b;display:grid;place-items:center}
+.chat-deliv-more svg{width:17px;height:17px}
+.chat-deliv-more:active{background:#eef2fa}
+

@@ -709,6 +709,140 @@ export function insertPptxSlides(bytes, opts = {}) {
 }
 
 
+/**
+ * 只替换指定页：把 page（1 起，放映顺序）指定的旧页删掉，在原位置插入按 slides 结构化版式新建的一页。
+ * 其余页保持原样（母版/版式/主题/其他页字节不动）；被替换页自己的 slideLayout 会沿用，旧媒体文件可能被其他页共用故保留。
+ * @param {Uint8Array} bytes 原 pptx 字节
+ * @param {{ replaces?: Array<{ page:number, slide:object }> }} opts
+ * @returns {{ bytes:Uint8Array, replaced:number, total:number, pages:number[], theme:object }}
+ */
+export function replacePptxSlides(bytes, opts = {}) {
+  const files = unzipSync(bytes);
+  const presPath = 'ppt/presentation.xml';
+  if (!files[presPath]) throw new Error('不是有效的 .pptx（缺少 ppt/presentation.xml）');
+  let pres = dec.decode(files[presPath]);
+  const prelsPath = 'ppt/_rels/presentation.xml.rels';
+  let prels = files[prelsPath] ? dec.decode(files[prelsPath])
+    : `<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="${REL_NS}"></Relationships>`;
+  const prelMap = parseRels(prels, prelsPath);
+  const order = [];
+  for (const m of pres.matchAll(/<p:sldId\b[^>]*?\/>/g)) {
+    const id = Number((/\bid="(\d+)"/.exec(m[0]) || [])[1] || 0);
+    const rid = (/\br:id="(rId\d+)"/.exec(m[0]) || [])[1] || '';
+    const rel = prelMap[rid];
+    if (rel && rel.path) order.push({ id, rid, path: rel.path });
+  }
+  if (!order.length) throw new Error('原 pptx 里没有识别到幻灯片列表');
+
+  // 校验替换请求：页码有效、slide 有 title；同一页多次标记只保留最后一次
+  const byPage = new Map();
+  for (const r of (Array.isArray(opts.replaces) ? opts.replaces : [])) {
+    const page = Math.floor(Number(r?.page));
+    if (!Number.isFinite(page) || page < 1 || page > order.length) continue;
+    const slide = r?.slide;
+    if (!slide || typeof slide !== 'object' || !String(slide.title || '').trim()) continue;
+    byPage.set(page, slide);
+  }
+  if (!byPage.size) throw new Error(`没有有效的替换页（replaces[].page 需在 1-${order.length}，且每项要有 title）`);
+
+  const themeInfo = parseThemeXml(files['ppt/theme/theme1.xml'] ? dec.decode(files['ppt/theme/theme1.xml']) : '');
+  const ctPath = '[Content_Types].xml';
+  let ct = files[ctPath] ? dec.decode(files[ctPath]) : '';
+  const hasDefaultExt = (ext) => new RegExp(`Extension="${ext}"`, 'i').test(ct);
+
+  let maxSlideNum = 0;
+  for (const k of Object.keys(files)) {
+    const mm = /^ppt\/slides\/slide(\d+)\.xml$/.exec(k);
+    if (mm) maxSlideNum = Math.max(maxSlideNum, Number(mm[1]));
+  }
+  let maxRid = 0;
+  for (const id of Object.keys(prelMap)) {
+    const mm = /^rId(\d+)$/.exec(id);
+    if (mm) maxRid = Math.max(maxRid, Number(mm[1]));
+  }
+  let maxSldId = 0;
+  for (const o of order) if (Number.isFinite(o.id)) maxSldId = Math.max(maxSldId, o.id);
+
+  const pages = [...byPage.keys()].sort((a, b) => a - b);
+  const newParts = [];
+  let mediaN = 0;
+  for (const page of pages) {
+    const oldEntry = order[page - 1];
+    const slide = { ...byPage.get(page) };
+    const num = ++maxSlideNum;
+    const slidePath = `ppt/slides/slide${num}.xml`;
+    const sRelsPath = `ppt/slides/_rels/slide${num}.xml.rels`;
+    // 版式沿用被替换页自己的 slideLayout（风格延续）；rels 缺失时退回 layout1
+    const oldRelsPath = oldEntry.path.replace(/([^/]+)$/, '_rels/$1.rels');
+    let layoutTarget = '';
+    if (files[oldRelsPath]) {
+      const rr = parseRels(dec.decode(files[oldRelsPath]), oldRelsPath);
+      for (const k of Object.keys(rr)) {
+        if (/\/slideLayout$/.test(rr[k].type) || /slideLayout\d+\.xml$/i.test(rr[k].target)) { layoutTarget = rr[k].target; break; }
+      }
+    }
+    if (!layoutTarget) layoutTarget = '../slideLayouts/slideLayout1.xml';
+    let sRels = `<Relationship Id="rId1" Type="${REL_LAYOUT}" Target="${escXml(layoutTarget)}"/>`;
+    if (slide._image && slide._image.bytes && slide._image.bytes.length) {
+      mediaN++;
+      let ext = String(slide._image.ext || 'png').toLowerCase();
+      if (ext === 'jpeg') ext = 'jpg';
+      const mediaName = `image_repl_${Date.now().toString(36)}_${mediaN}.${ext}`;
+      files[`ppt/media/${mediaName}`] = slide._image.bytes;
+      sRels += `<Relationship Id="rId2" Type="${REL_IMAGE}" Target="../media/${mediaName}"/>`;
+      const sz = imgSize(ext, slide._image.bytes);
+      slide._image = { rid: 'rId2', w: sz?.w || 0, h: sz?.h || 0 };
+      if (ct && !hasDefaultExt(ext)) {
+        // OOXML 要求所有 <Default> 必须在 <Override> 之前
+        const def = `<Default Extension="${ext}" ContentType="${mimeOfImg(ext)}"/>`;
+        const ovAt = ct.search(/<Override\b/);
+        ct = ovAt >= 0 ? ct.slice(0, ovAt) + def + ct.slice(ovAt) : ct.replace('</Types>', def + '</Types>');
+      }
+    } else {
+      slide._image = null;
+    }
+    files[slidePath] = enc.encode(buildSlideXml(slide, themeInfo));
+    files[sRelsPath] = enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="${REL_NS}">${sRels}</Relationships>`);
+    if (ct && !ct.includes(`/ppt/slides/slide${num}.xml`)) {
+      ct = ct.replace('</Types>', `<Override PartName="/ppt/slides/slide${num}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>`);
+    }
+    const rid = `rId${++maxRid}`;
+    prels = prels.replace('</Relationships>', `<Relationship Id="${rid}" Type="${REL_SLIDE}" Target="slides/slide${num}.xml"/></Relationships>`);
+    newParts.push({ page, slidePath, sRelsPath, sldId: ++maxSldId, rid, oldPath: oldEntry.path, oldRelsPath, oldRid: oldEntry.rid });
+  }
+
+  // sldIdLst：原位替换（其余页的 sldId 原样保留）
+  const beforePres = pres;
+  pres = pres.replace(/(<p:sldIdLst>)([\s\S]*?)(<\/p:sldIdLst>)/, (m0, a, body, b) => {
+    const ids = body.match(/<p:sldId\b[^>]*?\/>/g) || [];
+    for (const np of newParts) {
+      if (np.page - 1 < ids.length) ids[np.page - 1] = `<p:sldId id="${np.sldId}" r:id="${np.rid}"/>`;
+    }
+    return a + ids.join('') + b;
+  });
+  if (pres === beforePres) throw new Error('替换幻灯片列表失败');
+  // 清理旧页：slide xml、rels、presentation rels、Content_Types Override（媒体可能共用，保留）
+  for (const np of newParts) {
+    delete files[np.oldPath];
+    if (files[np.oldRelsPath]) delete files[np.oldRelsPath];
+    prels = prels.replace(new RegExp(`<Relationship\\b[^>]*\\bId="${np.oldRid}"[^>]*/>`), '');
+    const esc = np.oldPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    ct = ct.replace(new RegExp(`<Override\\b[^>]*PartName="/${esc}"[^>]*/>`), '');
+  }
+  files[presPath] = enc.encode(pres);
+  if (files[prelsPath] || prels) files[prelsPath] = enc.encode(prels);
+  if (ct && files[ctPath]) files[ctPath] = enc.encode(ct);
+
+  const out = {};
+  for (const k of Object.keys(files)) {
+    const noCompress = /\.(png|jpe?g|gif|webp|bmp|svg|mp3|mp4|zip|bin)$/i.test(k);
+    out[k] = [files[k], { level: noCompress ? 0 : 6 }];
+  }
+  const packed = zipSync(out);
+  return { bytes: packed, replaced: newParts.length, total: order.length, pages, theme: themeInfo };
+}
+
+
 const NL = String.fromCharCode(10);
 
 /**

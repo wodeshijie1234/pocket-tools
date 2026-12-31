@@ -31,6 +31,8 @@
 
 ## 4. 现有系统内置清单（2026-12-31 第二次更新；新加内置前先核对）
 
+- 交付物交互：点按卡片 App 内直接渲染打开（html/svg/md/txt/csv/json、图片、docx→mammoth html、xlsx→逐表表格、pptx→按页文本、pdf→逐页渲染），不支持的格式/读取失败自动落第三方打开；长按卡片 = 系统「打开方式」；卡片右侧唯一「…」复用侧栏 more-pop（修改 / 用其他应用打开 / 分享）。
+- 交付物修改模式：`chat.js` openModifyDialog（pptx/xlsx 按页/表勾选 + 解析文本长按选字、svg/图片长按拉蚂蚁线框选区域并裁剪截图、html 长按选文字）；发送 `【交付物修改请求】` 结构化消息 + 区域截图 image_url；`pptx-edit.js` replacePptxSlides 只替换标记页（其余页字节不动）；内置规范要求必须实际调用工具完成修改。
 - PPT 版式引擎与内置技能：`pptx-edit.js`（统一网格/整体居中/卡片序号圆牌/图片裁边画框/KPI 条/结论胶囊）+ 内置技能 pptx-design v4（`agent-kit.js` BUILTIN_SKILLS，按版本标记自动覆盖更新工作副本）。
 - 系统身份提示：`APP_AGENT_IDENTITY`（`android-ui/src/agent-kit.js`，composeAgentBlock 最前）——手机 App 内 Agent 身份与 6 条手机端准则。
 - 交付规范块：`composeAgentBlock` 内的「交付规范｜系统内置默认」（PPT 先 HTML 再 html_to_pptx；Excel 用 save_file(xlsx) + 真公式 + `## sheet:` 分表 + theme；解压→read_office；不打印源码/CSV；招标分析模板；read_office 大文档 20000 字指引）。

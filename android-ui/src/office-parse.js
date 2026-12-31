@@ -274,7 +274,8 @@ export async function parseDocx(bytes) {
   const nodeBuf = (typeof Buffer !== 'undefined' && typeof process !== 'undefined' && process.versions?.node) ? Buffer.from(bytes) : null;
   const res = await mammoth.convertToHtml(nodeBuf ? { buffer: nodeBuf } : { arrayBuffer: ab });
   const text = htmlToText(res.value);
-  return { ok: true, format: 'docx', text, meta: { chars: text.length, images: (res.value.match(/<img/g) || []).length }, warnings: (res.messages || []).map(m => m.message).slice(0, 5) };
+  // html 字段给 App 内查看器用（read_office 只用 text，不受影响）
+  return { ok: true, format: 'docx', text, html: res.value, meta: { chars: text.length, images: (res.value.match(/<img/g) || []).length }, warnings: (res.messages || []).map(m => m.message).slice(0, 5) };
 }
 
 let _xlsx = null;

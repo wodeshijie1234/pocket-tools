@@ -1770,31 +1770,24 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   function outputCardHtml(item) {
     const isWork = item.kind === 'workfile';
     const ext = outputExt(item.filename || item.path);
-    const previewable = OUTPUT_PREVIEWABLE.has(ext);
     const thumbable = OUTPUT_THUMBABLE.has(ext);
-    const sub = isWork ? `项目文件 · ${item.path || item.filename}` : '下载/口袋妖怪 · 点击直接打开或分享';
+    const sub = isWork ? `项目文件 · 点按直接打开，长按用其他应用` : '下载/口袋妖怪 · 点按直接打开，长按用其他应用';
     const rootAttr = isWork ? `data-work-root="${esc(item.root)}"` : '';
-    const previewAttr = isWork ? `data-preview-work="${esc(item.path)}" ${rootAttr}` : `data-preview-deliv="${esc(item.filename)}"`;
-    const openAttr = isWork ? `data-open-work="${esc(item.path)}" ${rootAttr}` : `data-open-deliv="${esc(item.filename)}"`;
-    const shareAttr = isWork ? `data-share-work="${esc(item.path)}" ${rootAttr}` : `data-share-deliv="${esc(item.filename)}"`;
-    const acts = `${previewable
-      ? `<button type="button" class="chat-deliv-open" ${previewAttr}>预览</button>`
-      : `<button type="button" class="chat-deliv-open" ${openAttr}>打开</button>`}
-         <button type="button" class="chat-deliv-share" ${shareAttr}>分享</button>`;
-    const row = `<div class="chat-deliv-row">
+    const viewAttr = isWork ? `data-view-work="${esc(item.path)}" ${rootAttr}` : `data-view-deliv="${esc(item.filename)}"`;
+    const row = `<div class="chat-deliv-row" ${viewAttr} ${rootAttr}>
         <span class="chat-deliv-ico">${icon(FileText)}</span>
         <div class="chat-deliv-meta">
           <strong>${esc(item.filename)}</strong>
           <small>${esc(sub)}</small>
         </div>
-        <div class="chat-deliv-acts">${acts}</div>
+        <div class="chat-deliv-acts"><button type="button" class="chat-deliv-more" data-more="1" aria-label="更多操作">${icon(MoreHorizontal)}</button></div>
       </div>`;
     if (!thumbable) return `<div class="chat-deliv-card">${row}</div>`;
     const thumbAttrs = isWork
       ? `data-thumb-kind="workfile" data-thumb-path="${esc(item.path)}" data-thumb-root="${esc(item.root)}"`
       : `data-thumb-kind="file" data-thumb-file="${esc(item.filename)}"`;
     return `<div class="chat-deliv-card has-thumb">${row}
-        <div class="chat-deliv-thumb" data-thumb-pending="1" ${thumbAttrs} ${previewAttr}>${icon(FileText)}</div>
+        <div class="chat-deliv-thumb" data-thumb-pending="1" ${thumbAttrs} ${viewAttr}>${icon(FileText)}</div>
       </div>`;
   }
   function renderSavedFileCards(m) {
@@ -1803,32 +1796,238 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     if (!items.length) return '';
     return `<div class="chat-deliv-cards">${items.map(outputCardHtml).join('')}</div>`;
   }
-  async function handleOutputAction(btn) {
-    if (!hasPhoneAgent()) { showToast('请在手机 App 内打开或分享该文件', true); return; }
-    const pvWork = btn.dataset.previewWork || '';
-    const pvDeliv = btn.dataset.previewDeliv || '';
-    if (pvWork || pvDeliv) {
-      await openOutputPreview(pvWork
-        ? { kind: 'workfile', filename: pvWork.split('/').pop() || pvWork, path: pvWork, root: btn.dataset.workRoot || '' }
-        : { kind: 'file', filename: pvDeliv, path: '' });
-      return;
-    }
-    const work = btn.dataset.openWork || btn.dataset.shareWork;
-    if (work) {
-      const share = Boolean(btn.dataset.shareWork);
-      try {
-        const r = await DevTools.openWorkspaceFile({ path: work, root: btn.dataset.workRoot || '', share });
-        if (!r?.ok) throw new Error(r?.error || (share ? '分享失败' : '打开失败'));
-      } catch (err) { showToast(err?.message || (share ? '分享失败' : '打开失败'), true); }
-      return;
-    }
-    const fname = btn.dataset.shareDeliv || btn.dataset.openDeliv || '';
-    if (!fname) return;
-    const isShare = Boolean(btn.dataset.shareDeliv);
+  function rowOutputItem(el) {
+    if (!el) return null;
+    if (el.dataset.viewWork) return { kind: 'workfile', filename: el.dataset.viewWork.split('/').pop() || el.dataset.viewWork, path: el.dataset.viewWork, root: el.dataset.workRoot || '' };
+    if (el.dataset.viewDeliv) return { kind: 'file', filename: el.dataset.viewDeliv, path: '' };
+    if (el.dataset.modifyPath) return { kind: 'workfile', filename: el.dataset.modifyFile || el.dataset.modifyPath.split('/').pop(), path: el.dataset.modifyPath, root: el.dataset.modifyRoot || '' };
+    if (el.dataset.openWork || el.dataset.shareWork) return { kind: 'workfile', filename: el.dataset.openWork.split('/').pop(), path: el.dataset.openWork, root: el.dataset.workRoot || '' };
+    const f = el.dataset.openDeliv || el.dataset.shareDeliv;
+    return f ? { kind: 'file', filename: f, path: '' } : null;
+  }
+
+  // 产出物卡片长按 500ms → 用其他应用打开（系统「打开方式」窗）
+  function bindOutputLongPress(container, onFired = null) {
+    if (!container || container.dataset.lpBound === '1') return;
+    container.dataset.lpBound = '1';
+    let timer = null;
+    const cancel = () => { clearTimeout(timer); };
+    container.addEventListener('touchstart', (e) => {
+      const row = e.target.closest('.chat-deliv-row, .chat-deliv-thumb');
+      cancel();
+      if (!row) return;
+      timer = setTimeout(() => {
+        const item = rowOutputItem(row);
+        if (!item) return;
+        try { navigator.vibrate?.(25); } catch { /* ignore */ }
+        try { onFired?.(); } catch { /* ignore */ }
+        openOutputExternally(item, false);
+      }, 500);
+    }, { passive: true });
+    container.addEventListener('touchmove', cancel, { passive: true });
+    container.addEventListener('touchend', cancel, { passive: true });
+    container.addEventListener('touchcancel', cancel, { passive: true });
+  }
+
+  // 用第三方应用打开（无分享面板）：系统 VIEW/SEND Intent，没有默认处理时会弹「打开方式」选择窗
+  async function openOutputExternally(item, share = false) {
+    if (!hasPhoneAgent()) { showToast('请在手机 App 内打开该文件', true); return; }
     try {
-      const r = await PhoneAgent.openDeliverable({ filename: fname, share: isShare });
-      if (!r?.ok) throw new Error(r?.error || (isShare ? '分享失败' : '打开失败'));
-    } catch (err) { showToast(err?.message || (isShare ? '分享失败' : '打开失败'), true); }
+      if (item.kind === 'workfile') {
+        const r = await DevTools.openWorkspaceFile({ path: item.path, root: item.root || '', share });
+        if (!r?.ok) throw new Error(r?.error || (share ? '分享失败' : '打开失败'));
+      } else {
+        const r = await PhoneAgent.openDeliverable({ filename: item.filename, share });
+        if (!r?.ok) throw new Error(r?.error || (share ? '分享失败' : '打开失败'));
+      }
+    } catch (err) { showToast(err?.message || (share ? '分享失败' : '打开失败'), true); }
+  }
+
+  // 「…」操作菜单：复用话题侧栏那套 more-pop 弹层（锚定触发按钮，fixed 定位）
+  let morePopEl = null, morePopAnchor = null, morePopCleanup = null;
+  function closeOutputMore() {
+    morePopEl?.remove(); morePopEl = null;
+    morePopCleanup?.(); morePopCleanup = null;
+    morePopAnchor = null;
+  }
+  function openOutputActions(item, anchorEl) {
+    const same = morePopEl && morePopAnchor === anchorEl;
+    closeOutputMore();
+    if (same) return;
+    morePopAnchor = anchorEl;
+    const pop = document.createElement('div');
+    pop.className = 'more-pop output-more-pop';
+    pop.setAttribute('role', 'dialog');
+    const isWork = item.kind === 'workfile';
+    pop.innerHTML = `${isWork ? `<button type="button" class="more-pop-item" data-mp="modify">${icon(Pencil)}<span>修改</span></button>` : ''}`
+      + `<button type="button" class="more-pop-item" data-mp="open">${icon(Folder)}<span>用其他应用打开</span></button>`
+      + `<button type="button" class="more-pop-item" data-mp="share">${icon(Share2)}<span>分享</span></button>`;
+    document.body.appendChild(pop);
+    pop.style.position = 'fixed';
+    pop.style.visibility = 'hidden';
+    const ar = anchorEl.getBoundingClientRect();
+    const pw = pop.offsetWidth, ph = pop.offsetHeight;
+    let top = ar.bottom + 4;
+    if (top + ph > window.innerHeight - 10) top = Math.max(8, ar.top - ph - 4);
+    let left = Math.min(window.innerWidth - pw - 8, Math.max(8, ar.right - pw));
+    pop.style.top = top + 'px'; pop.style.left = left + 'px'; pop.style.visibility = '';
+    morePopEl = pop;
+    const onDoc = (ev) => { if (pop.contains(ev.target) || (anchorEl && anchorEl.contains(ev.target))) return; closeOutputMore(); };
+    setTimeout(() => document.addEventListener('pointerdown', onDoc, true), 0);
+    morePopCleanup = () => document.removeEventListener('pointerdown', onDoc, true);
+    pop.onclick = (ev) => {
+      const b = ev.target.closest('[data-mp]');
+      if (!b) return;
+      closeOutputMore();
+      if (b.dataset.mp === 'modify') openModifyDialog(item);
+      else if (b.dataset.mp === 'open') openOutputExternally(item, false);
+      else if (b.dataset.mp === 'share') openOutputExternally(item, true);
+    };
+  }
+
+  function b64ToU8Local(b64) {
+    const bin = atob(String(b64 || '').replace(/^data:[^,]*,/, ''));
+    const u = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    return u;
+  }
+
+  function xlsxSheetsDoc(sheets) {
+    const body = sheets.map(sh => {
+      const rows = String(sh.text || '').split('\n').filter(Boolean).slice(0, 200).map(line => {
+        const cells = line.split('\t').slice(1);
+        return `<tr>${cells.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`;
+      }).join('');
+      return `<h3>${esc(sh.name)}（${sh.rows} 行）</h3><table><tbody>${rows}</tbody></table>`;
+    }).join('<hr>');
+    return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:13px/1.5 -apple-system,'Microsoft YaHei',sans-serif;color:#1f2937;margin:0;padding:12px}h3{margin:14px 0 6px;font-size:14px;color:#2b5fb8}table{border-collapse:collapse;width:100%}td{border:1px solid #dfe6f0;padding:4px 7px;white-space:pre-wrap;word-break:break-all}hr{border:none;border-top:1px dashed #e2e8f0;margin:14px 0}</style></head><body>${body || '（空工作簿）'}</body></html>`;
+  }
+
+  function pptxPagesDoc(slides) {
+    const body = slides.map(sl => `<section><h3>第 ${sl.index} 页${sl.title ? ` · ${esc(sl.title)}` : ''}</h3><pre>${esc(sl.text || '（本页无可解析文本）')}</pre></section>`).join('');
+    return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:13px/1.55 -apple-system,'Microsoft YaHei',sans-serif;color:#1f2937;margin:0;padding:12px}section{margin:0 0 12px;padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px}h3{margin:0 0 6px;font-size:13.5px;color:#2b5fb8}pre{margin:0;white-space:pre-wrap;word-break:break-word;font:12.5px/1.55 ui-monospace,Consolas,monospace;color:#334155}</style></head><body>${body}</body></html>`;
+  }
+
+  function docxHtmlDoc(html) {
+    return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:14px/1.65 -apple-system,'Microsoft YaHei',sans-serif;color:#1f2937;margin:0;padding:14px}img{max-width:100%}table{border-collapse:collapse}td,th{border:1px solid #dfe6f0;padding:4px 7px}h1,h2,h3{line-height:1.35}</style></head><body>${html}</body></html>`;
+  }
+
+  // App 内直接渲染打开（点按卡片）：html/svg/md/txt 系、office 三件套（docx 渲染正文、xlsx 渲染表格、pptx 按页文本）、pdf 逐页渲染、图片
+  async function openOutputViewer(item) {
+    const ext = outputExt(item.filename || item.path);
+    const dlg = document.createElement('dialog');
+    dlg.className = 'html-fullscreen-modal output-preview-modal';
+    dlg.innerHTML = `<header class="html-fs-head"><strong>${esc(item.filename || '打开')}</strong>
+      <div class="html-fs-acts"><button type="button" class="html-fs-close" aria-label="关闭">关闭</button></div></header>
+      <div class="output-preview-body"><p class="output-preview-msg">加载中…</p></div>`;
+    const body = dlg.querySelector('.output-preview-body');
+    dlg.querySelector('.html-fs-close').onclick = () => dlg.close();
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
+    dlg.onclose = () => dlg.remove();
+    document.body.appendChild(dlg);
+    if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+    const fallbackExternal = async (msg) => {
+      showToast(msg || 'App 内暂不支持该格式，已改用其他应用打开', true);
+      dlg.close();
+      await openOutputExternally(item, false);
+    };
+    const scrollWrap = (html, cls = '') => {
+      const w = document.createElement('div');
+      w.className = 'viewer-scroll ' + cls;
+      w.innerHTML = html;
+      return w;
+    };
+    const frameDoc = (doc) => {
+      const frame = document.createElement('iframe');
+      frame.className = 'html-fs-frame output-preview-frame';
+      frame.setAttribute('sandbox', 'allow-scripts allow-popups');
+      frame.setAttribute('referrerpolicy', 'no-referrer');
+      frame.setAttribute('srcdoc', doc);
+      return frame;
+    };
+    try {
+      const isWork = item.kind === 'workfile';
+      const readBin = async () => {
+        if (!isWork) throw new Error('NO_BIN');
+        const r = await DevTools.readBinary({ path: item.path, root: item.root || '' });
+        if (!r?.ok) throw new Error(r?.error || '读取失败');
+        return b64ToU8Local(r.base64);
+      };
+      if (['html', 'htm', 'svg'].includes(ext)) {
+        const text = await readOutputText(item);
+        body.replaceChildren(frameDoc(outputPreviewDoc(item, text)));
+      } else if (['md', 'markdown'].includes(ext)) {
+        const text = await readOutputText(item);
+        body.replaceChildren(scrollWrap(`<div class="chat-msg-text is-md viewer-md">${renderChatMarkdown(text)}</div>`));
+      } else if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'].includes(ext)) {
+        if (!isWork) return fallbackExternal();
+        const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : ext === 'bmp' ? 'image/bmp' : 'image/png';
+        const u8 = await readBin();
+        let bin0 = '';
+        const c = 0x8000; let s0 = '';
+        for (let i = 0; i < u8.length; i += c) s0 += String.fromCharCode.apply(null, u8.subarray(i, i + c));
+        bin0 = btoa(s0);
+        const img = document.createElement('img');
+        img.className = 'viewer-img';
+        img.src = `data:${mime};base64,${bin0}`;
+        img.alt = item.filename;
+        body.replaceChildren(img);
+      } else if (ext === 'pdf') {
+        const u8 = await readBin();
+        const op = await import('./office-parse.js');
+        const r = await op.renderPdfPages(u8, { maxPages: 60, width: 1080 });
+        if (!r?.pages?.length) throw new Error('PDF 渲染失败');
+        body.replaceChildren(scrollWrap(r.pages.map((u, i) => `<figure class="viewer-pdf-page"><img src="${u}" alt="第 ${i + 1} 页"><figcaption>${i + 1}${r.totalPages ? ` / ${r.totalPages}` : ''}</figcaption></figure>`).join(''), 'viewer-pdf'));
+      } else if (ext === 'docx') {
+        const u8 = await readBin();
+        const op = await import('./office-parse.js');
+        const r = await op.parseDocx(u8);
+        if (!r?.ok) throw new Error('解析失败');
+        body.replaceChildren(frameDoc(docxHtmlDoc(r.html || `<pre>${esc(r.text || '')}</pre>`)));
+      } else if (ext === 'xlsx' || ext === 'xlsm') {
+        const u8 = await readBin();
+        const op = await import('./office-parse.js');
+        const r = await op.parseXlsx(u8, { maxRows: 500, maxCols: 40 });
+        if (!r?.ok) throw new Error('解析失败');
+        body.replaceChildren(frameDoc(xlsxSheetsDoc(r.sheets || [])));
+      } else if (ext === 'pptx' || ext === 'pptm') {
+        const u8 = await readBin();
+        const op = await import('./office-parse.js');
+        const r = op.parsePptx(u8);
+        if (!r?.ok) throw new Error('解析失败');
+        body.replaceChildren(frameDoc(pptxPagesDoc(r.slides || [])));
+      } else if (OUTPUT_PREVIEWABLE.has(ext)) {
+        const text = await readOutputText(item);
+        body.replaceChildren(frameDoc(outputPreviewDoc(item, text)));
+      } else {
+        return fallbackExternal();
+      }
+    } catch (err) {
+      if (String(err?.message) === 'NO_BIN') return fallbackExternal('该文件在下载目录，App 内暂不支持直接渲染，已改用其他应用打开');
+      showToast((err?.message || '打开失败') + '，已改用其他应用打开', true);
+      dlg.close();
+      await openOutputExternally(item, false);
+    }
+  }
+
+  async function handleOutputAction(btn) {
+    // data-view-* 在卡片行上，而「…」按钮本身没有文件属性：从最近的卡片行取
+    const item = rowOutputItem(btn.closest('.chat-deliv-row, .chat-deliv-thumb') || btn) || rowOutputItem(btn);
+    if (btn.dataset.more) { if (item) openOutputActions(item, btn); return; }
+    if (btn.dataset.modifyPath) { await openModifyDialog(item); return; }
+    if (!hasPhoneAgent()) { showToast('请在手机 App 内打开或分享该文件', true); return; }
+    if (btn.dataset.viewWork || btn.dataset.viewDeliv) {
+      await openOutputViewer(item);
+      return;
+    }
+    if (btn.dataset.openWork || btn.dataset.shareWork) {
+      await openOutputExternally(item, Boolean(btn.dataset.shareWork));
+      return;
+    }
+    if (btn.dataset.openDeliv || btn.dataset.shareDeliv) {
+      await openOutputExternally(item, Boolean(btn.dataset.shareDeliv));
+      return;
+    }
   }
   function openOutputsDialog() {
     const st = station();
@@ -1843,13 +2042,326 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     hydrateOutputThumbs(listEl);
     const closeBtn = dlg.querySelector('.chat-outputs-close');
     if (closeBtn) closeBtn.onclick = () => dlg.close();
+    bindOutputLongPress(dlg);
     dlg.onclick = async e => {
       if (e.target === dlg) { dlg.close(); return; }
-      const btn = e.target.closest('[data-preview-work],[data-preview-deliv],[data-open-work],[data-share-work],[data-open-deliv],[data-share-deliv]');
+      const btn = e.target.closest('[data-more],[data-modify-path],[data-view-work],[data-view-deliv],[data-preview-work],[data-preview-deliv],[data-open-work],[data-share-work],[data-open-deliv],[data-share-deliv]');
       if (btn) await handleOutputAction(btn);
     };
     if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
     else dlg.setAttribute('open', '');
+  }
+
+  // ===== 交付物修改模式：标记（页/表/蚂蚁线框/选中文本）+ 自然语言指令，只改标记处 =====
+  let pendingModifyImages = [];
+
+  function modifyKindOf(filename) {
+    const ext = outputExt(filename);
+    if (ext === 'pptx' || ext === 'pptm') return 'pptx';
+    if (ext === 'xlsx' || ext === 'xlsm') return 'xlsx';
+    if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'].includes(ext)) return 'image';
+    if (['svg', 'html', 'htm'].includes(ext)) return 'visual';
+    return 'text';
+  }
+  const MODIFY_KIND_LABEL = { pptx: 'PPT（按页修改）', xlsx: 'Excel（按工作表修改）', image: '图片（框选区域修改）', visual: '可视化文件（框选/选文字修改）', text: '文本文件（选文字修改）' };
+
+  function renderMarksList(marks) {
+    if (!marks.length) return '<p class="modify-marks-empty">还没有标记。框选/选择文字，或直接在下方写修改要求。</p>';
+    return marks.map((mk, i) => {
+      let label = '';
+      if (mk.type === 'page') label = `第 ${mk.page} 页（整页）`;
+      else if (mk.type === 'sheet') label = `工作表「${mk.sheet}」`;
+      else if (mk.type === 'rect') {
+        const r = mk.rect || {};
+        label = `${mk.page ? `第 ${mk.page} 页 ` : ''}区域（左上 ${Math.round(r.x * 100)}%,${Math.round(r.y * 100)}% · 宽 ${Math.round(r.w * 100)}% 高 ${Math.round(r.h * 100)}%）${mk.crop ? ' · 附截图' : ''}`;
+      } else if (mk.type === 'text') label = `${mk.page ? `第 ${mk.page} 页 ` : ''}选中「${String(mk.text || '').slice(0, 24)}${String(mk.text || '').length > 24 ? '…' : ''}」`;
+      return `<span class="modify-mark-chip" data-mark-idx="${i}">${esc(label)}<button type="button" class="modify-mark-del" data-mark-del="${i}" aria-label="删除标记">×</button></span>`;
+    }).join('');
+  }
+
+  function buildModifyRequestText(item, marks, instruction, meta) {
+    const kind = modifyKindOf(item.filename);
+    const lines = ['【交付物修改请求】', `- 文件：${item.path || item.filename}（${MODIFY_KIND_LABEL[kind] || kind}${meta?.pageInfo ? '，' + meta.pageInfo : ''}）`];
+    for (const mk of marks) {
+      if (mk.type === 'page') lines.push(`- 标记：第 ${mk.page} 页（整页要改，页内现有内容见此前 read_office 信息/下方描述）`);
+      else if (mk.type === 'sheet') lines.push(`- 标记：工作表「${mk.sheet}」（只改这张表）`);
+      else if (mk.type === 'rect') {
+        const r = mk.rect || {};
+        lines.push(`- 标记：${mk.page ? `第 ${mk.page} 页 ` : '页面'}区域框选（左上 ${Math.round(r.x * 100)}%,${Math.round(r.y * 100)}%；宽 ${Math.round(r.w * 100)}%、高 ${Math.round(r.h * 100)}%）${mk.crop ? '，该区域截图附在本消息后' : ''}`);
+      } else if (mk.type === 'text') lines.push(`- 标记：${mk.page ? `第 ${mk.page} 页 ` : ''}选中文字「${String(mk.text || '').slice(0, 120)}」`);
+    }
+    lines.push(`- 修改指令：${instruction}`);
+    lines.push('- 执行要求：必须实际调用工具完成修改并保存成功，才算完成——严禁只在回复里描述改动而不调用工具；工具没执行成功不得声称已改好。PPT 用 pptx_replace_slides 只替换标记页（承接该页原有内容）；html/svg/文本必须调用 apply_patch 精准修改标记处；Excel 用 save_file 只重做标记的工作表。除标记处外其余部分保持原样、不要重新生成整份文件；除非内容上下文必须联动，不要动没有标记的页。改完保存（覆盖需 overwrite:true 或另存），最后用一两句话向用户汇报改动，不要在回复里贴整份源码或 diff 全文。');
+    return lines.join('\n');
+  }
+
+  function cropDataUrl(img, rect) {
+    return new Promise((resolve) => {
+      try {
+        const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+        const sx = Math.max(0, Math.round(rect.x * iw)), sy = Math.max(0, Math.round(rect.y * ih));
+        const sw = Math.max(8, Math.round(rect.w * iw)), sh = Math.max(8, Math.round(rect.h * ih));
+        const c = document.createElement('canvas');
+        c.width = Math.min(sw, 900); c.height = Math.round(c.width * sh / sw);
+        const ctx = c.getContext('2d');
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', 0.85));
+      } catch { resolve(''); }
+    });
+  }
+
+  async function openModifyDialog(item) {
+    const kind = modifyKindOf(item.filename);
+    const dlg = document.createElement('dialog');
+    dlg.className = 'html-fullscreen-modal output-modify-modal';
+    dlg.innerHTML = `<header class="html-fs-head"><strong>修改：${esc(item.filename)}</strong>
+        <div class="html-fs-acts"><button type="button" class="html-fs-close" aria-label="关闭修改">关闭</button></div></header>
+      <div class="modify-body">
+        <div class="modify-stage-wrap">
+          <div class="modify-mode" hidden>
+            <button type="button" class="is-on" data-mmode="rect">框选区域</button>
+            <button type="button" data-mmode="text">选择文字</button>
+          </div>
+          <div class="modify-stage"><p class="output-preview-msg">加载中…</p></div>
+        </div>
+        <div class="modify-marks"><p class="modify-marks-empty">还没有标记。长按拖动画框，或长按选择文字；也可以直接在下方写修改要求。</p></div>
+      </div>
+      <footer class="modify-foot">
+        <textarea class="modify-input" rows="2" placeholder="要怎么改？例如：把这一页标题改成… / 这个区域换成三张卡片…"></textarea>
+        <button type="button" class="modify-send">发送修改</button>
+      </footer>`;
+    const stage = dlg.querySelector('.modify-stage');
+    const marksEl = dlg.querySelector('.modify-marks');
+    const modeEl = dlg.querySelector('.modify-mode');
+    dlg.querySelector('.html-fs-close').onclick = () => dlg.close();
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
+    dlg.onclose = () => { cleanupSelection(); dlg.remove(); };
+    document.body.appendChild(dlg);
+    if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+
+    const marks = [];
+    const repaintMarks = () => { marksEl.innerHTML = renderMarksList(marks); };
+    marksEl.onclick = (e) => {
+      const del = e.target.closest('[data-mark-del]');
+      if (del) { marks.splice(Number(del.dataset.markDel), 1); repaintMarks(); }
+    };
+
+    let mode = 'rect';
+    const setMode = (m) => {
+      mode = m;
+      modeEl.querySelectorAll('[data-mmode]').forEach(b => b.classList.toggle('is-on', b.dataset.mmode === m));
+      const overlay = stage.querySelector('.modify-overlay');
+      if (overlay) overlay.style.pointerEvents = m === 'rect' ? 'auto' : 'none';
+    };
+    modeEl.onclick = (e) => { const b = e.target.closest('[data-mmode]'); if (b) setMode(b.dataset.mmode); };
+
+    // 选文字：主文档 selectionchange（pptx 页文本 / xlsx 表文本 / 纯文本 pre 都在主文档里）
+    let selTimer = null, lastSelText = '';
+    const onSelection = () => {
+      const sel = window.getSelection();
+      const txt = sel ? String(sel.toString()).trim() : '';
+      if (!txt || txt === lastSelText || txt.length < 2 || txt.length > 400) return;
+      const node = sel.anchorNode;
+      if (!node || !dlg.contains(node.nodeType === 1 ? node : node.parentNode)) return;
+      const pageBox = node.nodeType === 1 ? node : node.parentNode;
+      const host = pageBox && pageBox.closest ? pageBox.closest('.modify-pagetext') : null;
+      const page = host ? Number(host.dataset.page || 0) : 0;
+      lastSelText = txt;
+      marks.push({ type: 'text', text: txt, page: page > 0 ? page : undefined });
+      repaintMarks();
+      try { sel.removeAllRanges(); } catch { /* ignore */ }
+      showToast('已标记选中文字');
+    };
+    const scheduleSel = () => { clearTimeout(selTimer); selTimer = setTimeout(onSelection, 500); };
+    document.addEventListener('selectionchange', scheduleSel);
+    const cleanupSelection = () => { document.removeEventListener('selectionchange', scheduleSel); clearTimeout(selTimer); };
+
+    // 蚂蚁线框选：长按 300ms 拖动画框（overlay 盖在预览上）
+    const bindMarquee = (overlay) => {
+      let timer = null, startPt = null, active = false, rectEl = null, svgEl = null;
+      const stageRect = () => overlay.getBoundingClientRect();
+      const pt = (e) => { const r = stageRect(); const t = e.touches ? e.touches[0] : e; return { x: t.clientX - r.left, y: t.clientY - r.top, r }; };
+      const ensureAnts = () => {
+        if (svgEl) return;
+        svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svgEl.setAttribute('class', 'modify-ants');
+        rectEl = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        rectEl.setAttribute('fill', 'rgba(59,130,246,0.10)');
+        svgEl.appendChild(rectEl);
+        overlay.appendChild(svgEl);
+      };
+      const draw = (p0, p1) => {
+        const x = Math.min(p0.x, p1.x), y = Math.min(p0.y, p1.y);
+        const w = Math.abs(p1.x - p0.x), h = Math.abs(p1.y - p0.y);
+        rectEl.setAttribute('x', x); rectEl.setAttribute('y', y);
+        rectEl.setAttribute('width', Math.max(2, w)); rectEl.setAttribute('height', Math.max(2, h));
+        return { x, y, w, h };
+      };
+      const down = (e) => {
+        if (mode !== 'rect') return;
+        startPt = pt(e); active = false;
+        clearTimeout(timer);
+        timer = setTimeout(() => { active = true; ensureAnts(); draw(startPt, startPt); try { navigator.vibrate?.(25); } catch { /* ignore */ } }, 300);
+        if (e.cancelable) e.preventDefault();
+      };
+      const move = (e) => {
+        if (!startPt) return;
+        const p = pt(e);
+        if (!active && Math.hypot(p.x - startPt.x, p.y - startPt.y) > 12) { clearTimeout(timer); return; }
+        if (active) { draw(startPt, p); if (e.cancelable) e.preventDefault(); }
+      };
+      const up = async (e) => {
+        clearTimeout(timer);
+        if (!active || !startPt || !rectEl) { startPt = null; active = false; return; }
+        const p = pt(e);
+        const box = draw(startPt, p);
+        const r = stageRect();
+        const norm = { x: Math.max(0, Math.min(1, box.x / r.width)), y: Math.max(0, Math.min(1, box.y / r.height)), w: Math.max(0.02, Math.min(1, box.w / r.width)), h: Math.max(0.02, Math.min(1, box.h / r.height)) };
+        startPt = null; active = false;
+        if (norm.w < 0.03 || norm.h < 0.03) { svgEl?.remove(); svgEl = null; rectEl = null; return; }
+        // 已有框选图先移除（只保留标记记录），截图按需裁剪
+        svgEl?.remove(); svgEl = null; rectEl = null;
+        const mk = { type: 'rect', rect: norm };
+        const img = stage.querySelector('img.modify-img');
+        if (img) { mk.crop = await cropDataUrl(img, norm); }
+        else if (kind === 'visual' && outputExt(item.filename) === 'svg') {
+          try {
+            const sm = await import('./svg-render.js');
+            const text = stage.dataset.svgText || '';
+            if (text) {
+              const png = await sm.rasterizeSvgString(text, { maxW: 1200 });
+              if (png?.dataUrl) {
+                const im = new Image();
+                await new Promise((res) => { im.onload = res; im.onerror = res; im.src = png.dataUrl; });
+                if (im.naturalWidth) mk.crop = await cropDataUrl(im, norm);
+              }
+            }
+          } catch { /* ignore */ }
+        }
+        if (pendingModifyImages.length < 4 && mk.crop) pendingModifyImages.push(mk.crop);
+        marks.push(mk);
+        repaintMarks();
+        showToast('已标记区域' + (mk.crop ? '（含截图）' : ''));
+      };
+      overlay.addEventListener('touchstart', down, { passive: false });
+      overlay.addEventListener('touchmove', move, { passive: false });
+      overlay.addEventListener('touchend', up);
+      overlay.addEventListener('touchcancel', () => { clearTimeout(timer); startPt = null; active = false; svgEl?.remove(); svgEl = null; rectEl = null; });
+      overlay.addEventListener('contextmenu', (e) => e.preventDefault());
+    };
+
+    try {
+      if (kind === 'pptx' || kind === 'xlsx') {
+        const bin = await DevTools.readBinary({ path: item.path, root: item.root || '' });
+        if (!bin?.ok) throw new Error(bin?.error || '读取失败');
+        const u8 = Uint8Array.from(atob(String(bin.base64 || '').replace(/^data:[^,]*,/, '')), c => c.charCodeAt(0));
+        const op = await import('./office-parse.js');
+        let entries = [];
+        let pageInfo = '';
+        if (kind === 'pptx') {
+          const parsed = op.parsePptx(u8);
+          entries = (parsed.slides || []).map(sl => ({ key: sl.index, title: sl.title || `第 ${sl.index} 页`, text: sl.text || '' }));
+          pageInfo = `${entries.length} 页`;
+        } else {
+          const parsed = await op.parseXlsx(u8, { maxRows: 120 });
+          entries = (parsed.sheets || []).map(sh => ({ key: sh.name, title: sh.name, text: (sh.text || '').slice(0, 4000) }));
+          pageInfo = `${entries.length} 个工作表`;
+        }
+        stage.innerHTML = `<div class="modify-pages">${entries.map(en => `
+          <div class="modify-page" data-page-key="${esc(String(en.key))}">
+            <label class="modify-page-head"><input type="checkbox" class="modify-page-check"><span class="modify-page-no">${kind === 'pptx' ? esc(String(en.key)) : '表'}</span><span class="modify-page-title">${esc(en.title)}</span></label>
+            <details class="modify-pagetext" data-page="${kind === 'pptx' ? esc(String(en.key)) : ''}"><summary>本${kind === 'pptx' ? '页' : '表'}文字（长按可选中标记）</summary><pre>${esc(en.text || '（无可解析文本）')}</pre></details>
+          </div>`).join('')}</div>`;
+        stage.parentElement.querySelector('.modify-mode').hidden = true;
+        stage.querySelectorAll('.modify-page').forEach(row => {
+          row.querySelector('.modify-page-check').addEventListener('change', (e) => {
+            const on = e.target.checked;
+            row.classList.toggle('is-marked', on);
+            if (kind === 'pptx') {
+              const page = Number(row.dataset.pageKey);
+              marks.forEach((mk, i) => { if (mk.type === 'page' && mk.page === page) marks.splice(i, 1); });
+              if (on) marks.push({ type: 'page', page });
+            } else {
+              const sheet = row.dataset.pageKey;
+              for (let i = marks.length - 1; i >= 0; i--) if (marks[i].type === 'sheet' && marks[i].sheet === sheet) marks.splice(i, 1);
+              if (on) marks.push({ type: 'sheet', sheet });
+            }
+            repaintMarks();
+          });
+        });
+        dlg.dataset.pageInfo = pageInfo;
+      } else if (kind === 'image') {
+        const bin = await DevTools.readBinary({ path: item.path, root: item.root || '' });
+        if (!bin?.ok) throw new Error(bin?.error || '读取失败');
+        const ext = outputExt(item.filename);
+        const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : ext === 'bmp' ? 'image/bmp' : 'image/png';
+        const img = document.createElement('img');
+        img.className = 'modify-img';
+        img.src = `data:${mime};base64,${bin.base64}`;
+        img.alt = item.filename;
+        const overlay = document.createElement('div');
+        overlay.className = 'modify-overlay';
+        stage.replaceChildren(img, overlay);
+        bindMarquee(overlay);
+        setMode('rect');
+      } else if (kind === 'visual') {
+        const text = await readOutputText(item);
+        stage.dataset.svgText = outputExt(item.filename) === 'svg' ? text : '';
+        const frame = document.createElement('iframe');
+        frame.className = 'html-fs-frame modify-frame';
+        frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups');
+        frame.setAttribute('referrerpolicy', 'no-referrer');
+        frame.setAttribute('srcdoc', outputPreviewDoc(item, text));
+        const overlay = document.createElement('div');
+        overlay.className = 'modify-overlay';
+        stage.replaceChildren(frame, overlay);
+        bindMarquee(overlay);
+        const ext = outputExt(item.filename);
+        setMode(ext === 'svg' ? 'rect' : 'text');
+        // html 里长按选择文字：等 iframe 加载后监听其 selectionchange
+        frame.addEventListener('load', () => {
+          try {
+            const idoc = frame.contentDocument;
+            if (!idoc) return;
+            idoc.addEventListener('selectionchange', () => {
+              if (mode !== 'text') return;
+              clearTimeout(selTimer); selTimer = setTimeout(() => {
+                const sel = frame.contentWindow.getSelection();
+                const txt = sel ? String(sel.toString()).trim() : '';
+                if (txt && txt.length >= 2 && txt.length <= 400 && txt !== lastSelText) {
+                  lastSelText = txt;
+                  marks.push({ type: 'text', text: txt });
+                  repaintMarks();
+                  showToast('已标记选中文字');
+                  try { sel.removeAllRanges(); } catch { /* ignore */ }
+                }
+              }, 500);
+            });
+          } catch { /* cross-origin: ignore */ }
+        });
+      } else {
+        const text = await readOutputText(item);
+        stage.innerHTML = `<pre class="modify-textpre">${esc(text || '（空文件）')}</pre>`;
+        stage.parentElement.querySelector('.modify-mode').hidden = true;
+        setMode('text');
+      }
+    } catch (err) {
+      stage.innerHTML = `<p class="output-preview-msg">${esc(err?.message || '无法读取该文件')}</p>`;
+    }
+
+    dlg.querySelector('.modify-send').onclick = async () => {
+      const instruction = String(dlg.querySelector('.modify-input').value || '').trim();
+      if (!instruction && !marks.length) { showToast('先做标记或填写修改要求', true); return; }
+      const st = station();
+      const t = st ? current(st) : null;
+      if (!st || !t) { showToast('请先进入一个会话', true); return; }
+      const text = buildModifyRequestText(item, marks, instruction || '请按标记的位置与上下文修改该交付物', { pageInfo: dlg.dataset.pageInfo || '' });
+      // 未随消息发送的截图裁片清空，避免串轮
+      pendingModifyImages = pendingModifyImages.slice(-4);
+      dlg.close();
+      draft(t).text = text;
+      await send(st, t);
+    };
   }
   function bubble(m,canRetry=false) {
     const ai=m.role==='assistant';
@@ -2255,7 +2767,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const url=buildRelayEndpoint(st.baseUrl,'/chat/completions');
     const files=retryId ? [] : d.files.slice();
     const user=retryId ? t.messages[position-1] : {id:uid('m'),role:'user',content:composedText || '请分析这些附件。',defaultPrompt:!composedText,
-      files:files.map(metadata),ts:Date.now()};
+      files:files.map(metadata),images:pendingModifyImages.splice(0,pendingModifyImages.length),ts:Date.now()};
     const reply={id:retryId || uid('m'),role:'assistant',model,effort,content:'',reasoning:'',toolLogs:[],toolCards:[],streaming:true,ts:Date.now()};
     reply.workMode = effMode;
     const turnTraceId = 'chat_' + reply.id;
@@ -3255,7 +3767,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         };
       }
     }
+    // 产出物卡片长按 = 用其他应用打开；点按 = App 内直接渲染打开
+    let delivLpTimer=null, delivLpFired=false;
+    bindOutputLongPress(list, () => { delivLpFired = true; });
     list.onclick=async e=>{
+      if (delivLpFired) { delivLpFired=false; return; }
       const starterBtn=e.target.closest('[data-starter-prompt]');
       if (starterBtn) {
         const promptTxt=starterBtn.dataset.starterPrompt || '';
@@ -3268,7 +3784,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         }
         return;
       }
-      const delivBtn=e.target.closest('[data-preview-work],[data-preview-deliv],[data-open-deliv],[data-share-deliv],[data-open-work],[data-share-work]');
+      const delivBtn=e.target.closest('[data-more],[data-modify-path],[data-view-work],[data-view-deliv],[data-preview-work],[data-preview-deliv],[data-open-deliv],[data-share-deliv],[data-open-work],[data-share-work]');
       if (delivBtn) { await handleOutputAction(delivBtn); return; }
       const schedChip=e.target.closest('[data-open-sched]');
       if (schedChip) {

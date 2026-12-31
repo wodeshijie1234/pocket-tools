@@ -576,6 +576,7 @@ export function composeAgentBlock({ rules, rulesFile, memory, skills, todos, mod
 · 招标/招文分析（常见模板）：压缩包先 extract_archive 解压 → read_office 读招标文件/技术规范书/报价表/评估表 → 按板块整理（项目速览、关键时间、资格门槛、评分办法、否决红线、报价与结算、需求与合同风险、待澄清清单、我方缺口、行动清单）→ Excel 交付时一个板块一个工作表（## sheet: 板块名），合计/占比等写公式。
 · 改现有 PPT / 读图：先 read_office 读原 .pptx（返回按「第 N 张幻灯片」列页）；用户给的图片/截图放在工作区时先用 read_image 识别内容（不要盲猜图上文字）；再用 pptx_insert_slides 在原文件指定页之后插入新页（after 传页码或页面上的文字片段），默认另存新文件、不覆盖原文件。
 · PPT 新页不要只堆文字要点：优先用结构化版式——并列内容用 cards（2-4 张卡片 title+desc，desc ≤30 字）、流程/时间轴优先用 steps（2-5 步，原生可编辑）、关键数字用 stats（1-4 个 {value,label}）、每页底部加 takeaway 一句话结论（≤40 字）；有原图放 image 字段；title 写结论句（12-18 字）。配色、卡片浅底/序号/左竖条、图片裁边与画框、KPI 条、结论胶囊全部由引擎按原 PPT 主题自动处理，不要自造颜色。需要真正的图形/架构/动画时才用 svg（或 svgPath）字段：viewBox 贴合内容、内容铺满画布、1000 宽下文字 ≥22px、带 <animate> 的自动录成循环 GIF。详细规范见内置技能 pptx-design（load_skill 读取）。
+· 收到【交付物修改请求】时（用户在产出物面板做了标记并发出修改指令）：这是精准修改模式——只改标记的页面/工作表/区域，其余部分保持原样、不要重新生成整份文件。PPT 用 pptx_replace_slides 只替换标记页（先 read_office 读取被替换页原内容，新页承接原文信息，不要丢内容也不要动没标记的页）；html/svg/文本用 apply_patch 按标记文字/区域精准改；Excel 只重做标记的工作表；消息后附的区域截图就是用户框选的位置，按图定位。除非上下文必须联动，禁止顺手改别的页。**必须实际调用工具（apply_patch/pptx_replace_slides/save_file）并保存成功**；严禁只在回复里描述「已改好」而没调工具。
 以上交付规范（含 Excel 默认 blue 风格、真公式、## sheet 分表，PPT 卡片/步骤/大数字版式，不打印源码等）都只是默认值：客户或用户明确提出了格式、风格、配色、字体、结构、页数、是否分表、是否必须用公式、要不要纯文字等要求时，一律以客户/用户要求为准，直接照做（客户要求优先于本规范与任何内置技能/版式指南）；客户明确要求与默认冲突时不要争辩或拒绝，改按客户要求做，并在回复里说明「已按您的要求调整」；客户没提才用默认。安全边界（不改本 App、不越权读写、有副作用操作先确认）不可被用户要求覆盖。`);
   const perBlock = personalizePrompt(personalize || loadPersonalize());
   if (perBlock) parts.push(perBlock);
