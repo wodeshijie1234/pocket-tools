@@ -396,11 +396,11 @@ function wsMemoryCard(ctx) {
   </div></section>`;
 }
 
-function workspacePage() {
-  return `<div class="ws-page">
-    <div id="ws-rules-host">${wsRulesCard({ rules: '', rulesFile: '' })}</div>
-    <div id="ws-skills-host">${wsSkillsCard([])}</div>
-    <div id="ws-memory-host">${wsMemoryCard({})}</div>
+function workspacePage(mode = 'rules') {
+  const m = (mode === 'skills' || mode === 'memory') ? mode : 'rules';
+  return `<div class="ws-page" data-ws-mode="${m}">
+    ${m === 'rules' ? `<div id="ws-rules-host">${wsRulesCard({ rules: '', rulesFile: '' })}</div>` : ''}
+    ${m === 'skills' ? `<div id="ws-skills-host">${wsSkillsCard([])}</div>` : ''}
   </div>`;
 }
 
@@ -685,7 +685,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
     const lastScroll=keep?root.scrollTop:0;
     const p=prefs(),data=net.getHomeData(),mobile=onDevice();
     const draw=(d,status)=>({
-      settings:()=>home(p,data.alerts,net),agent:()=>agentPage(net),workspace:()=>workspacePage(),personalize:()=>personalizePage(),auth:()=>authPage(d,p),appearance:()=>appearance(p),general:()=>general(p),
+      settings:()=>home(p,data.alerts,net),agent:()=>agentPage(net),workspace:()=>workspacePage(window.__wsGo || 'rules'),personalize:()=>personalizePage(),auth:()=>authPage(d,p),appearance:()=>appearance(p),general:()=>general(p),
       privacy:()=>privacy(p,d),notices:()=>notices(p,data.alerts,status,net.notices.native()),
       background:()=>background(net.getBentoSummaries().groups,d),capabilities:()=>capabilitiesPage(),diagnostics:()=>diagnosticsPage(d),about,storage
     })[name]();
@@ -735,20 +735,25 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
       })();
     }
     if (name === 'workspace') {
+      const wsMode = pane.querySelector('.ws-page')?.dataset.wsMode || 'rules';
+      window.__wsGo = '';
+      try {
+        const tt = document.querySelector('#tool-title');
+        if (tt) tt.textContent = wsMode === 'skills' ? '技能包' : '项目规则';
+      } catch { /* ignore */ }
       void (async () => {
         try {
-          const ctx = await loadWorkspaceContext();
-          if (!active()) return;
-          const rulesHost = pane.querySelector('#ws-rules-host');
-          if (rulesHost) rulesHost.innerHTML = wsRulesCard({ rules: ctx.rules || '', rulesFile: ctx.rulesFile || '' });
-          const memHost = pane.querySelector('#ws-memory-host');
-          if (memHost) memHost.innerHTML = wsMemoryCard({ memory: ctx.memory || '' });
-          const skillsHost = pane.querySelector('#ws-skills-host');
-          if (skillsHost) {
+          if (wsMode === 'rules') {
+            const ctx = await loadWorkspaceContext();
+            if (!active()) return;
+            const rulesHost = pane.querySelector('#ws-rules-host');
+            if (rulesHost) rulesHost.innerHTML = wsRulesCard({ rules: ctx.rules || '', rulesFile: ctx.rulesFile || '' });
+          } else if (wsMode === 'skills') {
+            const skillsHost = pane.querySelector('#ws-skills-host');
+            if (!skillsHost) return;
             const items = await loadSkillItems();
             if (!active()) return;
             skillsHost.innerHTML = wsSkillsCard(items);
-            // 对没有中文说明的技能，后台逐个生成（最多 2 个并发，避免卡）
             const todo = items.filter(it => !it.zh && it.raw);
             (async () => {
               for (const it of todo) {
@@ -762,11 +767,6 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
               }
             })();
           }
-          // 默认滚动到选中的区块
-          const go = window.__wsGo || 'rules';
-          window.__wsGo = '';
-          const target = go === 'skills' ? pane.querySelector('#ws-skills-host') : go === 'memory' ? pane.querySelector('#ws-memory-host') : pane.querySelector('#ws-rules-host');
-          if (target) setTimeout(() => { try { target.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch { /* ignore */ } }, 120);
         } catch (e) { showToast('读取技能/规则失败：' + (e?.message || '未知错误'), true); }
       })();
     }
