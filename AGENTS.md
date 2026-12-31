@@ -29,8 +29,9 @@
 - 改完提交并推 PR（当前 PR #11，分支 `work/v5.15.1-outputs` → fork2 → cc-catch-org/pocket-tools main），更新验收清单、当日日志、PR 说明。
 - 验证完成后清理测试残留（临时脚本 `_*.js`、设备上本轮解压的临时目录等），不要删用户数据/长期记忆。
 
-## 4. 现有系统内置清单（2026-12-31 更新；新加内置前先核对）
+## 4. 现有系统内置清单（2026-12-31 第二次更新；新加内置前先核对）
 
+- PPT 版式引擎与内置技能：`pptx-edit.js`（统一网格/整体居中/卡片序号圆牌/图片裁边画框/KPI 条/结论胶囊）+ 内置技能 pptx-design v4（`agent-kit.js` BUILTIN_SKILLS，按版本标记自动覆盖更新工作副本）。
 - 系统身份提示：`APP_AGENT_IDENTITY`（`android-ui/src/agent-kit.js`，composeAgentBlock 最前）——手机 App 内 Agent 身份与 6 条手机端准则。
 - 交付规范块：`composeAgentBlock` 内的「交付规范｜系统内置默认」（PPT 先 HTML 再 html_to_pptx；Excel 用 save_file(xlsx) + 真公式 + `## sheet:` 分表 + theme；解压→read_office；不打印源码/CSV；招标分析模板；read_office 大文档 20000 字指引）。
 - 常驻交付工具：write_file / list_files / html_to_pptx / extract_archive / read_office / manage_skill（`tool-policy.js` 不在 DEV 名单即常驻）。

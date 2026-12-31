@@ -248,47 +248,47 @@ description: 手机端 PPT 新页默认设计规范（pptx_insert_slides 的版�
 
 # 手机端 PPT 页设计规范（默认，可按客户要求覆盖）
 
-> **重要：下面全是默认版式，不是硬性限制。** 客户或用户明确提出风格/版式要求（指定配色、字体、商务/科技/简约风、要纯文字要点、每页固定条数、页数、封面样式、参考某页样式等）时，**一律以客户要求为准**，可以完全不用本卡片/步骤版式、改用纯 bullets 或自定结构；客户没提时才按下面默认做。
+> **重要：下面全是默认版式，不是硬性限制。** 客户或用户明确提出风格/版式要求（指定配色、字体、商务/科技/简约风、要纯文字要点、每页固定条数、页数、封面样式、参考某页样式等）时，**一律以客户要求为准**；客户没提时才按下面默认做。
 
-## 原则
-- 每页只讲 1 个观点；标题写成结论句（不是「XX 介绍」），12-18 字内。
-- 不要整页纯 bullets：并列要点用 cards；流程/步骤用 steps；有数字用 stats；每页底部用 takeaway。
-- 每条文字 ≤ 30 字；一张卡片只放一句说明；一页内容块不超过 5 个。
-- 颜色跟原 PPT 走（工具自动取主题 accent）：浅色卡片底、深色标题、灰色描述；不要一页多色、不要花哨渐变。
+## 引擎已经帮你做好的（不要自己再管）
+- 统一网格：标题/副标题/正文/图片/结论条同一条左线；所有内容块整体垂直居中，不会「图钉在顶上、卡片沉到底」。
+- 卡片：浅色卡底 + 主题色左竖条 + 01/02 序号圆牌，颜色全部跟原 PPT 主题 accent1-6，**不要在文字里提颜色要求**。
+- 图片：自动裁掉四周空白；宽幅示意图/小图会自动加浅色画框居中。
+- 大数字：KPI 条（同色数字 + 细分割线）；结论条：浅底圆角 + 「结论」胶囊 + 深蓝文字。
 
 ## 字段怎么选（pptx_insert_slides 的 slides[]）
-- cards：2-4 张并列卡片，每张 {title（≤10字）, desc（≤30字）}。2 张=一行两列；3 张=一行三列；4 张=2×2。适合三大场景 / 四类能力 / 几个模块。
-- steps：2-5 个编号步骤，每步 {title（2-6字）, desc（≤30字）}。适合「怎么落地」「三步走」「实施流程」。
-- stats：顶部 1-4 个大数字，每个 {value, label}（如 ≥99.9% / 1–2 周 / 8 路）。适合亮点指标。
+- cards：2-4 张并列卡片 {title（≤10字）, desc（≤30字、最多 2 行）}。2 张=两列；3 张=三列；4 张=2×2。适合三大场景 / 四类痛点 / 几个模块。
+- steps：2-5 个编号步骤 {title（2-6字）, desc（≤30字）}。**5 步以内的流程/时间轴优先用 steps（原生可编辑），不要画横向时间轴 SVG。**
+- stats：1-4 个大数字 {value, label}（如 ≥96% / 8 路 / 12.5W / 7 天）。适合亮点指标，建议和 cards 搭配（上面数字、下面卡片）。
 - takeaway：底部一句话结论条（≤40 字），建议每页都有。
-- image：把原图/截图放到页顶（先用 read_image 看懂它，再展开写后面的页）。
-- subtitle：标题下一行小字（点题，≤20 字）。
-- bullets：只在无法卡片/步骤化时兜底。
+- image：原图/截图（先用 read_image 看懂它）。
+- subtitle：标题下一行小字（≤20 字）。
+- bullets：只在无法卡片/步骤化时兜底；主项一行一条，「- 」开头会自动变子项缩进。
 
 ## 一页的固定节奏
-标题 → subtitle 小字 →（stats 大数字行）→（image 原图）→（cards 或 steps）→ takeaway 结论条。
+标题（结论句，12-18 字）→ subtitle 小字 →（stats 大数字行）→（image 原图）→（cards 或 steps）→ takeaway 结论条。
+
+## 画图案 / 动画（svg 字段，仅用于真正需要图形的页面）
+能用 cards/steps/stats 表达的就用原生版式；流程图/架构图/数据流/示意或动画才写 SVG：
+- slide.svg = '<svg viewBox="…">…</svg>'（长 SVG 先 write_file 成 .svg 文件用 svgPath 引用）。
+- **画布必须贴合内容**：viewBox 紧贴图形边界，内容铺满画布（四边留白 ≤20）；漏斗要左右对称居中、时间轴左右铺满，不要画完左半边右半空。
+- 字号下限：1000 宽画布里文字 ≥22px；节点 ≤6 个，圆角矩形 + 文字，连线用 path + 箭头。
+- 颜色用原主题色（accent1 主蓝 / accent2 橙…），文字 #1F2937/#4B5563，底色透明。
+- 动画：SMIL（<animate attributeName="stroke-dashoffset" …/> 等），工具自动逐帧录成循环 GIF。
 
 ## 扩写一张图的标准做法（4 页）
-1. 总览页：image=原图 + 3 张 cards（图上每个要点一张）+ takeaway 总结。
-2. 要点拆解页：每个要点一页，用 steps（怎么做，3-4 步）或 cards（3 个支撑点），配 takeaway。
-3. 收尾页：stats（3 个可量化指标）+ cards（部署/接入/合规 2-3 点）+ takeaway。
-
-## 画图案 / 动画（svg 字段）
-页面需要流程、架构、数据流、对比示意时，不要用文字描述，直接在 slide 里写 SVG：
-- slide.svg = '<svg viewBox="0 0 1000 320">…</svg>'（或把长 SVG 先 write_file 写成 .svg 文件，用 svgPath 引用）。
-- 颜色用原 PPT 主题色：accent1（主蓝，如 #4874CB）、accent2 橙、accent3 黄、accent4 绿、accent5 青、accent6 红；文字用 #1F2937/#4B5563；底色透明（页底白）。
-- 尺寸比例约 1000×320～360，四周留 20 边距；节点用圆角矩形 + 文字，连线用 path + 箭头（marker 或三角形），别塞太密（≤6 个节点）。
-- 动画：给流动线/高亮用 SMIL——<animate attributeName="stroke-dashoffset" from="…" to="0" dur="2s" repeatCount="indefinite"/>、<animateTransform attributeName="transform" type="translate" values="…" dur="3s" repeatCount="indefinite"/>（工具会逐帧渲染成循环 GIF）；静态图直接 PNG。
-- 有 svg 时页面版式：标题 → svg 图（页顶通栏）→ cards 或 steps → takeaway。
+1. 总览页：image=原图 + 3 张 cards（图上每个要点一张）+ takeaway。
+2. 要点拆解页：每个要点一页，steps（怎么做）或 cards（支撑点），配 takeaway。
+3. 收尾页：stats（3 个可量化指标）+ cards（2-3 点）+ takeaway。
 
 ## 不要做（默认情况下）
-- 整页文字罗列；一张卡片写两句话以上；标题和正文重复；
-- 同一页超过 5 个块；每页都用同一种版式（按内容换 cards/steps/stats）；
-- 自造与主题不搭的颜色；堆 emoji 当图标。
+- 整页文字罗列；一张卡片写两句以上；标题和正文重复；
+- 同一页超过 5 个块；每页都用同一种版式；
+- 自造与主题不搭的颜色；在 SVG 画布四周留大片空白；用 SVG 画本该用 cards/steps 的东西；堆 emoji 当图标。
 
 （再次强调：以上都是默认值；客户说「就要纯文字」「用红黑配色」「每页 8 条」等，照客户说的做。）
 
-<!-- builtin-skill: pptx-design v3 -->
+<!-- builtin-skill: pptx-design v4 -->
 `
   }
 ];
@@ -575,7 +575,7 @@ export function composeAgentBlock({ rules, rulesFile, memory, skills, todos, mod
 · 文档解析：Word/Excel/PPT/PDF 用 read_office；读大文档时每次把 max_chars 传到 20000 并按 nextStart 连续读完，不要用小段反复读；扫描件 PDF 会自动用视觉模型识图，不要自己 OCR，也不要只读开头就下结论。
 · 招标/招文分析（常见模板）：压缩包先 extract_archive 解压 → read_office 读招标文件/技术规范书/报价表/评估表 → 按板块整理（项目速览、关键时间、资格门槛、评分办法、否决红线、报价与结算、需求与合同风险、待澄清清单、我方缺口、行动清单）→ Excel 交付时一个板块一个工作表（## sheet: 板块名），合计/占比等写公式。
 · 改现有 PPT / 读图：先 read_office 读原 .pptx（返回按「第 N 张幻灯片」列页）；用户给的图片/截图放在工作区时先用 read_image 识别内容（不要盲猜图上文字）；再用 pptx_insert_slides 在原文件指定页之后插入新页（after 传页码或页面上的文字片段），默认另存新文件、不覆盖原文件。
-· PPT 新页不要只堆文字要点：优先用结构化版式——并列内容用 cards（2-4 张卡片 title+desc）、流程用 steps（2-5 步）、关键数字用 stats（1-4 个大数字）、每页底部加 takeaway 一句话结论；有原图放 image 字段；title 写结论句，每条 ≤30 字。配色/字样先定位原 PPT 主题（工具自动读 theme1.xml，卡片/步骤/大数字跟随原主题 accent1-6 多色；不要自造颜色）。需要图案/流程图/架构图/示意或动画时，用 pptx_insert_slides 的 svg（或 svgPath）字段写 SVG——带 <animate>/<animateTransform> 的自动录成 GIF 动图插入，颜色用原主题色（accent1 等），比纯文字直观。详细版式规范见内置技能 pptx-design（可用 load_skill 读取）。
+· PPT 新页不要只堆文字要点：优先用结构化版式——并列内容用 cards（2-4 张卡片 title+desc，desc ≤30 字）、流程/时间轴优先用 steps（2-5 步，原生可编辑）、关键数字用 stats（1-4 个 {value,label}）、每页底部加 takeaway 一句话结论（≤40 字）；有原图放 image 字段；title 写结论句（12-18 字）。配色、卡片浅底/序号/左竖条、图片裁边与画框、KPI 条、结论胶囊全部由引擎按原 PPT 主题自动处理，不要自造颜色。需要真正的图形/架构/动画时才用 svg（或 svgPath）字段：viewBox 贴合内容、内容铺满画布、1000 宽下文字 ≥22px、带 <animate> 的自动录成循环 GIF。详细规范见内置技能 pptx-design（load_skill 读取）。
 以上交付规范（含 Excel 默认 blue 风格、真公式、## sheet 分表，PPT 卡片/步骤/大数字版式，不打印源码等）都只是默认值：客户或用户明确提出了格式、风格、配色、字体、结构、页数、是否分表、是否必须用公式、要不要纯文字等要求时，一律以客户/用户要求为准，直接照做（客户要求优先于本规范与任何内置技能/版式指南）；客户明确要求与默认冲突时不要争辩或拒绝，改按客户要求做，并在回复里说明「已按您的要求调整」；客户没提才用默认。安全边界（不改本 App、不越权读写、有副作用操作先确认）不可被用户要求覆盖。`);
   const perBlock = personalizePrompt(personalize || loadPersonalize());
   if (perBlock) parts.push(perBlock);

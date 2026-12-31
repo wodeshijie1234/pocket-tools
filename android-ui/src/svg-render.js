@@ -4,7 +4,39 @@
 // - svgElementFromString / svgHasAnimation / rasterizeSvgString / recordSvgGifString：字符串入口
 // 说明：依赖浏览器 DOM / canvas / Image（在 App WebView 里运行；Node 仅能测非 DOM 逻辑）。
 
-export async function rasterizeSvg(svgEl, css, maxW = 1400) {
+// 裁掉四周纯透明 / 纯白的空白（SVG 画布经常画得比内容大很多），返回 { dataUrl, w, h, trim }
+function trimEmptyBorder(canvas, ctx) {
+  const w = canvas.width, h = canvas.height;
+  let data;
+  try { data = ctx.getImageData(0, 0, w, h).data; } catch { return null; }
+  let minx = w, miny = h, maxx = -1, maxy = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const a = data[i + 3];
+      if (a < 14) continue;
+      if (data[i] >= 250 && data[i + 1] >= 250 && data[i + 2] >= 250) continue;
+      if (x < minx) minx = x;
+      if (x > maxx) maxx = x;
+      if (y < miny) miny = y;
+      if (y > maxy) maxy = y;
+    }
+  }
+  if (maxx < 0) return null;
+  const pad = 4;
+  const sx = Math.max(0, minx - pad), sy = Math.max(0, miny - pad);
+  const sw = Math.min(w, maxx + 1 + pad) - sx, sh = Math.min(h, maxy + 1 + pad) - sy;
+  if (sw >= w - 2 && sh >= h - 2) return null;
+  if (sw < 8 || sh < 8) return null;
+  const out = document.createElement('canvas');
+  out.width = sw; out.height = sh;
+  const octx = out.getContext('2d');
+  if (!octx) return null;
+  octx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+  return { canvas: out, rect: { sx, sy, sw, sh, w, h } };
+}
+
+export async function rasterizeSvg(svgEl, css, maxW = 1400, opts = {}) {
   const clone = svgEl.cloneNode(true);
   let w = parseFloat(clone.getAttribute('width')) || 0;
   let h = parseFloat(clone.getAttribute('height')) || 0;
@@ -38,6 +70,10 @@ export async function rasterizeSvg(svgEl, css, maxW = 1400) {
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('无法创建画布');
   ctx.drawImage(img, 0, 0, cw, ch);
+  if (opts.trim) {
+    const tr = trimEmptyBorder(canvas, ctx);
+    if (tr) return { dataUrl: tr.canvas.toDataURL('image/png'), w: tr.canvas.width, h: tr.canvas.height, trim: tr.rect };
+  }
   return { dataUrl: canvas.toDataURL('image/png'), w: cw, h: ch };
 }
 
@@ -276,7 +312,8 @@ export async function rasterizeSvgString(svgText, opts = {}) {
     st.textContent = 'svg{background:#' + bg + '}';
     el.insertBefore(st, el.firstChild);
   }
-  return rasterizeSvg(el, css, opts.maxW || 1400);
+  // 插进 PPT 的示意图默认裁掉四周空白（让内容在页面上真正放大）；opts.trim=false 可关闭
+  return rasterizeSvg(el, css, opts.maxW || 1400, { trim: opts.trim !== false });
 }
 
 export async function recordSvgGifString(svgText, opts = {}) {

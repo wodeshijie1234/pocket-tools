@@ -158,16 +158,17 @@ function pX(runs, opts = {}) {
   return `<a:p>${pPr}${inner || `<a:endParaRPr lang="zh-CN" altLang="en-US" sz="${sz}" dirty="0"/>`}</a:p>`;
 }
 
-function shapeX(id, box, { geom = 'rect', fill = '', adj = null, lIns = 0, tIns = 0, rIns = 0, bIns = 0, anchor = 't', paras = '' } = {}) {
+function shapeX(id, box, { geom = 'rect', fill = '', adj = null, line = '', lIns = 0, tIns = 0, rIns = 0, bIns = 0, anchor = 't', paras = '' } = {}) {
   let prst;
   if (geom === 'roundRect' && adj != null) prst = `<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${adj}"/></a:avLst></a:prstGeom>`;
   else if (geom === 'roundRect') prst = `<a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>`;
   else if (geom === 'ellipse') prst = `<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>`;
   else prst = `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>`;
   const fillXml = fill ? `<a:solidFill><a:srgbClr val="${fill}"/></a:solidFill>` : '<a:noFill/>';
+  const lineXml = line ? `<a:ln w="9525"><a:solidFill><a:srgbClr val="${line}"/></a:solidFill></a:ln>` : '';
   const boxPr = `<a:xfrm><a:off x="${Math.round(box.x)}" y="${Math.round(box.y)}"/><a:ext cx="${Math.round(box.w)}" cy="${Math.round(box.h)}"/></a:xfrm>`;
   return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Shape ${id}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>`
-    + `<p:spPr>${boxPr}${prst}${fillXml}</p:spPr>`
+    + `<p:spPr>${boxPr}${prst}${fillXml}${lineXml}</p:spPr>`
     + `<p:txBody><a:bodyPr wrap="square" lIns="${lIns}" tIns="${tIns}" rIns="${rIns}" bIns="${bIns}" anchor="${anchor}"/><a:lstStyle/>${paras || '<a:p><a:endParaRPr lang="zh-CN" altLang="en-US"/></a:p>'}</p:txBody></p:sp>`;
 }
 
@@ -222,9 +223,42 @@ function wrapLineCount(text, widthEmu, sz) {
  * 页面布局（统一算一次：OOXML 与 canvas 预览都用同一份几何，保证「预览 = 实际版式」）。
  * 关键改进：卡片按内容自适应高度并垂直居中、字随卡片宽度放大；图片尽量放大；步骤/统计同样自适应。
  */
+// ===== 版式网格（EMU）=====
+// 标题沿用原版式占位符；副标题/图片/卡片/数字/要点/结论条共用同一条左线与同一套垂直节奏。
+const GRID_LEFT = 627057;
+const GRID_W = 10937886;          // SLIDE_W - 2 * GRID_LEFT
+const SUB_Y = 828000;
+const ZONE_TOP = 1265000;         // 有副标题时的内容区上沿
+const ZONE_TOP_NOSUB = 980000;    // 无副标题
+const TAKE_H = 540000;
+const TAKE_Y = 5540000;           // 结论条上沿（离底 0.86"，不压背景装饰）
+const TAKE_GAP = 195000;          // 内容区与结论条间距
+const ZONE_BOTTOM_NOTK = 5900000; // 无结论条时内容区下沿
+const STACK_GAP = 235000;         // 内容块之间的固定间距
+
+function roundAdj(box, radius) {
+  const m = Math.max(1, Math.min(box.w || 1, box.h || 1));
+  return Math.max(0, Math.min(50000, Math.round((radius / m) * 100000)));
+}
+
+function shiftItem(it, dy) {
+  if (!dy) return it;
+  if (it.box) it.box = { ...it.box, y: it.box.y + dy };
+  if (it.circle) it.circle = { ...it.circle, y: it.circle.y + dy };
+  if (it.chip) it.chip = { ...it.chip, y: it.chip.y + dy };
+  if (it.txt) it.txt = { ...it.txt, y: it.txt.y + dy };
+  return it;
+}
+
+/**
+ * 页面布局（OOXML 与 canvas 预览共用同一份几何，保证「预览 = 实际版式」）。
+ * 2.0：统一网格左线；所有内容块先按自然高度排成一个整体栈，再整体垂直居中（块间固定间距）；
+ *      卡片/步骤/要点按可用空间自适应字号与高度，不再出现「图片钉顶、卡片钉底」的两头空。
+ */
 function computeLayout(slide, theme) {
   const accent = theme.accent || '4472C4';
   const accentList = (Array.isArray(theme.accents) && theme.accents.length) ? theme.accents : [accent];
+  const accentAt = (i) => accentList[i % accentList.length] || accent;
   const items = [];
   const title = String(slide.title || '').trim() || '新幻灯片';
   const sub = String(slide.subtitle || '').trim();
@@ -236,105 +270,204 @@ function computeLayout(slide, theme) {
   const bullets = rawBullets.map(b => String(b == null ? '' : b).replace(/\r\n?/g, '\n').trim()).filter(Boolean);
 
   items.push({ t: 'title', text: title });
-  if (sub) items.push({ t: 'sub', text: sub, box: { x: 922855, y: 840000, w: 10330000, h: 360000 } });
+  if (sub) items.push({ t: 'sub', text: sub, box: { x: GRID_LEFT, y: SUB_Y, w: GRID_W, h: 380000 } });
 
-  let top = sub ? 1280000 : 1000000;
-  const takeH = 560000;
-  const takeY = SLIDE_H - takeH - 220000;
-  const bottom = takeaway ? (takeY - 130000) : (SLIDE_H - 260000);
+  const zoneTop = sub ? ZONE_TOP : ZONE_TOP_NOSUB;
+  const zoneBottom = takeaway ? (TAKE_Y - TAKE_GAP) : ZONE_BOTTOM_NOTK;
+  const zoneH = Math.max(1200000, zoneBottom - zoneTop);
+  const blocks = [];
 
-  // 图片：优先尽量放大（宽 100%），剩余高度给卡片/步骤
+  // 图片：宽幅示意图放浅色画框（流程图/时间轴不再「一条细图飘着」）；有文字时让出高度给文字块
   const img = slide._image;
   if (img && (img.rid || img.bytes)) {
-    const hasText = cards.length || steps.length || bullets.length;
-    const iw = img.w > 0 ? img.w : (img.nw || 1600);
-    const ih = img.h > 0 ? img.h : (img.nh || 900);
-    const availH = bottom - top;
-    const maxH = hasText ? Math.max(1100000, Math.floor(availH * 0.50)) : (availH - 80000);
-    const boxW = 10937886;
-    const scale = Math.min(boxW / iw, maxH / ih);
-    const cx = Math.max(400000, Math.round(iw * scale));
-    const cy = Math.max(220000, Math.round(ih * scale));
-    const px = 627057 + Math.round((boxW - cx) / 2);
-    const py = top + 20000;
-    items.push({ t: 'img', box: { x: px, y: py, w: cx, h: cy }, img });
-    top = py + cy + 110000;
+    const iw0 = img.w > 0 ? img.w : (img.nw || 1600);
+    const ih0 = img.h > 0 ? img.h : (img.nh || 900);
+    const aspect = Math.max(0.15, iw0 / ih0);
+    const hasText = Boolean(cards.length || steps.length || stats.length || bullets.length);
+    if (!hasText && aspect >= 2.2) {
+      const padX = 300000, padY = 250000;
+      const ih = Math.max(300000, Math.min(Math.round((GRID_W - padX * 2) / aspect), Math.round(zoneH * 0.8) - padY * 2));
+      const iw = Math.round(ih * aspect);
+      const panelH = ih + padY * 2;
+      blocks.push({ h: panelH, items: [
+        { t: 'panel', box: { x: GRID_LEFT, y: 0, w: GRID_W, h: panelH }, fill: mixHex(accent, 0.955), line: mixHex(accent, 0.865), adj: roundAdj({ w: GRID_W, h: panelH }, 130000) },
+        { t: 'img', box: { x: GRID_LEFT + Math.round((GRID_W - iw) / 2), y: padY, w: iw, h: ih }, img }
+      ] });
+    } else {
+      const cap = hasText ? Math.floor(zoneH * 0.5) : Math.floor(zoneH * 0.96);
+      const ih = Math.max(250000, Math.min(cap, Math.round(GRID_W / aspect)));
+      const iw = Math.round(ih * aspect);
+      const box = { x: GRID_LEFT + Math.round((GRID_W - iw) / 2), y: 0, w: iw, h: ih };
+      if (hasText && iw < GRID_W * 0.62) {
+        // 图文混排时小图（如 16:9 照片）加浅色画框，避免孤零零飘着
+        const pw = iw + 560000, ph = ih + 460000;
+        blocks.push({ h: ph, items: [
+          { t: 'panel', box: { x: GRID_LEFT + Math.round((GRID_W - pw) / 2), y: 0, w: pw, h: ph }, fill: mixHex(accent, 0.955), line: mixHex(accent, 0.865), adj: roundAdj({ w: pw, h: ph }, 120000) },
+          { t: 'img', box: { x: box.x, y: 230000, w: iw, h: ih }, img }
+        ] });
+      } else {
+        blocks.push({ h: ih, items: [{ t: 'img', box, img }] });
+      }
+    }
   }
 
-  // 大数字
+  // 大数字：KPI 条（数字同色、列间细分割线），不再蓝/橙/黄各一色
   if (stats.length) {
-    const n = stats.length, gap = 140000;
-    const w = Math.floor((10937886 - gap * (n - 1)) / n);
-    const h = 780000;
-    stats.forEach((st, i) => items.push({ t: 'stat', box: { x: 627057 + i * (w + gap), y: top, w, h }, value: st.value, label: st.label, color: accentList[i % accentList.length] || accent }));
-    top += h + 110000;
+    const n = stats.length, gapS = 220000;
+    const w = Math.floor((GRID_W - gapS * (n - 1)) / n);
+    const h = 980000;
+    const arr = [];
+    stats.forEach((st, i) => {
+      arr.push({ t: 'stat', box: { x: GRID_LEFT + i * (w + gapS), y: 0, w, h }, value: st.value, label: st.label, color: accent });
+      if (i < n - 1) arr.push({ t: 'sep', box: { x: GRID_LEFT + (i + 1) * (w + gapS) - 6350, y: 170000, w: 12700, h: h - 340000 }, color: 'E3E9F2' });
+    });
+    blocks.push({ h, items: arr });
   }
 
-  const left = 627057, cwAll = 10937886;
-  const avail = Math.max(300000, bottom - top);
+  // 图片/数字块占掉的高度先扣掉，剩下的才是给卡片/步骤/要点用的（防止内容叠到结论条上）
+  const priorH = blocks.reduce((n, b) => n + b.h, 0);
+  const remain = Math.max(1100000, zoneH - priorH - STACK_GAP * blocks.length);
 
   if (cards.length) {
+    // 2 张=一行两列；3 张=一行三列；4 张=2×2（统一浅底卡 + 左侧主题色竖条 + 01/02 序号圆牌）
     const n = cards.length;
     const cols = n <= 2 ? n : (n === 3 ? 3 : 2);
     const rows = Math.ceil(n / cols);
-    const gap = 150000;
-    const cw = Math.floor((cwAll - gap * (cols - 1)) / cols);
-    const tSize = cols <= 2 ? 1900 : 1600;
-    const dSize = cols <= 2 ? 1300 : 1100;
-    const padL = 150000, padR = 140000, padT = 115000, padB = 95000;
+    const gap = cols <= 1 ? 0 : 175000;
+    const cw = Math.floor((GRID_W - gap * (cols - 1)) / cols);
+    const tSize = cols <= 2 ? 2200 : (cols === 3 ? 1900 : 1700);
+    const dSize = cols <= 2 ? 1500 : (cols === 3 ? 1350 : 1250);
+    const padL = 205000, padR = 165000, padT = 130000;
     const textW = cw - padL - padR;
-    const lineT = Math.round(tSize * 1.5 * 127), lineD = Math.round(dSize * 1.5 * 127), gapTD = Math.round(400 * 127);
-    const rowH = [];
-    let totalH = gap * (rows - 1);
-    for (let r = 0; r < rows; r++) {
-      let need = 560000;
-      for (let c = 0; c < cols; c++) {
-        const idx = r * cols + c; if (idx >= n) break;
-        const cd = cards[idx];
-        const tl = wrapLineCount(cd.title, textW, tSize);
-        const dl = cd.desc ? wrapLineCount(cd.desc, textW, dSize) : 0;
-        const h = padT + padB + tl * lineT + (dl ? gapTD + dl * lineD : 0);
-        if (h > need) need = h;
-      }
-      rowH.push(need);
-      totalH += need;
+    const lineT = Math.round(tSize * 1.42 * 127), lineD = Math.round(dSize * 1.5 * 127);
+    const badgeD = 350000, gapBT = 140000, gapTD = 60000;
+    let maxNat = 560000;
+    for (const cd of cards) {
+      const tl = wrapLineCount(cd.title, textW, tSize);
+      const dl = cd.desc ? wrapLineCount(cd.desc, textW, dSize) : 0;
+      const h = padT * 2 + badgeD + gapBT + tl * lineT + (dl ? gapTD + dl * lineD : 0);
+      if (h > maxNat) maxNat = h;
     }
-    if (totalH > avail) {
-      const k = avail / totalH;
-      for (let r = 0; r < rows; r++) rowH[r] = Math.max(400000, Math.floor(rowH[r] * k));
-      totalH = rowH.reduce((a, b) => a + b, 0) + gap * (rows - 1);
-    }
-    const y0 = top + Math.max(0, Math.floor((avail - totalH) / 2));
+    const gapV = 175000;
+    const perRow = Math.floor((remain - gapV * (rows - 1)) / rows);
+    let rowH;
+    if (rows === 1) rowH = Math.min(Math.max(maxNat, Math.floor(remain * 0.42)), Math.floor(maxNat * 1.45), Math.floor(remain * 0.70));
+    else rowH = Math.min(Math.max(maxNat, Math.floor(remain * 0.44)), Math.floor(maxNat * 1.55));
+    rowH = Math.max(560000, Math.min(rowH, perRow));
+    // 卡片高度永远容得下内容（宁可通过整体居中吸收余量，也不让文字压出卡片）
+    rowH = Math.max(rowH, Math.min(maxNat, perRow));
+    const totalH = rowH * rows + gapV * (rows - 1);
+    const arr = [];
     cards.forEach((cd, i) => {
       const r = Math.floor(i / cols), c = i % cols;
-      const x = left + c * (cw + gap);
-      let y = y0;
-      for (let j = 0; j < r; j++) y += rowH[j] + gap;
-      items.push({ t: 'card', box: { x, y, w: cw, h: rowH[r] }, fill: mixHex(accentList[i % accentList.length] || accent, 0.92),
-        title: cd.title, desc: cd.desc, tSize, dSize, padL, padR, padT, padB, textW });
+      const box = { x: GRID_LEFT + c * (cw + gap), y: r * (rowH + gapV), w: cw, h: rowH };
+      arr.push({ t: 'cardbg', box, fill: mixHex(accent, 0.958), line: mixHex(accent, 0.87), adj: roundAdj(box, 115000) });
+      arr.push({ t: 'spine', box: { x: box.x + 86000, y: box.y + 150000, w: 56000, h: Math.max(140000, rowH - 300000) }, color: accentAt(i) });
+      const tl = wrapLineCount(cd.title, textW, tSize);
+      const dl = cd.desc ? wrapLineCount(cd.desc, textW, dSize) : 0;
+      const titleH = tl * lineT;
+      const descH = dl ? gapTD + dl * lineD : 0;
+      const contentH2 = badgeD + gapBT + titleH + descH;
+      const topPad = Math.max(padT, Math.round((rowH - contentH2) * 0.5));
+      const bx = box.x + padL, by = box.y + topPad;
+      arr.push({ t: 'badge', box: { x: bx, y: by, w: badgeD, h: badgeD }, fill: accentAt(i), num: String(i + 1).padStart(2, '0') });
+      arr.push({ t: 'ctext', box: { x: bx, y: by + badgeD + gapBT, w: textW, h: titleH + descH + 80000 },
+        title: cd.title, desc: cd.desc, tSize, dSize, lineT, lineD, gapTD });
     });
+    blocks.push({ h: totalH, items: arr });
   } else if (steps.length) {
     const n = steps.length;
-    const rowH = Math.min(1050000, Math.floor(avail / n));
-    const startY = top + Math.max(0, Math.floor((avail - rowH * n) / 2));
-    const d = 420000;
-    const tSize = 1700, dSize = 1200;
+    const d = 440000;
+    const tSize = 1800, dSize = 1300;
+    const lineT = Math.round(tSize * 1.4 * 127), lineD = Math.round(dSize * 1.5 * 127);
+    const textX0 = GRID_LEFT + 40000 + d + 190000;
+    const textW = GRID_LEFT + GRID_W - textX0;
+    let natRow = 560000;
+    for (const st of steps) {
+      const tl = wrapLineCount(st.title, textW, tSize);
+      const dl = st.desc ? wrapLineCount(st.desc, textW, dSize) : 0;
+      const h = 140000 + tl * lineT + (dl ? 70000 + dl * lineD : 0);
+      if (h > natRow) natRow = h;
+    }
+    let rowH = Math.min(Math.max(natRow, Math.floor(remain / n)), 1120000);
+    if (rowH * n > remain) rowH = Math.max(420000, Math.floor(remain / n));
+    const totalH = rowH * n;
+    const arr = [];
+    if (n > 1) arr.push({ t: 'vline', box: { x: Math.round(GRID_LEFT + 40000 + d / 2 - 18000), y: Math.round(rowH / 2), w: 36000, h: Math.round(rowH * (n - 1)) }, color: mixHex(accent, 0.74) });
     steps.forEach((st, i) => {
-      const rowTop = startY + i * rowH;
-      const cir = { x: left + 40000, y: rowTop + Math.floor((rowH - d) / 2), w: d, h: d };
-      const tx = left + 40000 + d + 180000;
-      items.push({ t: 'step', circle: cir, fill: accentList[i % accentList.length] || accent, num: String(i + 1),
-        box: { x: tx, y: rowTop + 20000, w: left + cwAll - tx, h: rowH - 40000 }, title: st.title, desc: st.desc, tSize, dSize });
+      const cy = i * rowH;
+      arr.push({ t: 'step', circle: { x: GRID_LEFT + 40000, y: Math.round(cy + (rowH - d) / 2), w: d, h: d }, fill: accentAt(i), num: String(i + 1),
+        box: { x: textX0, y: cy, w: textW, h: rowH }, title: st.title, desc: st.desc, tSize, dSize });
     });
+    blocks.push({ h: totalH, items: arr });
   } else if (bullets.length) {
-    const flat = bullets.reduce((n, b) => n + Math.max(1, Math.ceil(b.length / 38)), 0);
-    const size = flat > 14 ? 1300 : flat > 10 ? 1400 : flat > 7 ? 1500 : 1600;
-    items.push({ t: 'bul', box: { x: 922855, y: top, w: 10330000, h: Math.max(400000, avail) }, bullets, size });
+    // 要点：清单行（主题色圆点 + 大字 + 行间均匀分布），不再整页左上角小字
+    const dotX = GRID_LEFT + 45000;
+    const textX = GRID_LEFT + 295000;
+    const textW0 = GRID_LEFT + GRID_W - textX;
+    const sizes = [1900, 1800, 1700, 1600, 1500, 1400, 1300, 1200];
+    const build = (sz) => {
+      const rows = [];
+      for (const b of bullets) {
+        for (const raw of String(b).split('\n')) {
+          const t = raw.trim();
+          if (!t) continue;
+          const isSub = /^[-–—•·]\s+/.test(t);
+          const txt = isSub ? t.replace(/^[-–—•·]\s+/, '') : t;
+          const size = isSub ? Math.max(1200, sz - 200) : sz;
+          const indent = isSub ? 320000 : 0;
+          const lines = wrapLineCount(txt, textW0 - indent - 80000, size);
+          const h = Math.round(lines * size * 1.5 * 127 + 80000);
+          rows.push({ txt, sub: isSub, size, indent, lines, h });
+        }
+      }
+      let h = 0;
+      for (const r of rows) h += r.h;
+      return { rows, h };
+    };
+    let pick = null;
+    for (const sz of sizes) {
+      const b = build(sz);
+      if (b.h <= remain * 0.92) { pick = b; break; }
+    }
+    if (!pick) pick = build(sizes[sizes.length - 1]);
+    const nRows = Math.max(1, pick.rows.length);
+    const extra = Math.max(0, Math.min(420000, Math.floor((remain * 0.94 - pick.h) / nRows)));
+    const totalH = pick.h + extra * (nRows - 1);
+    const arr = [];
+    let y = 0;
+    for (const r of pick.rows) {
+      const lineH = Math.round(r.size * 1.5 * 127);
+      const ds = r.sub ? 76000 : 112000;
+      arr.push({ t: 'dot', box: { x: dotX + 22000 + r.indent, y: Math.round(y + (lineH - ds) / 2), w: ds, h: ds }, color: r.sub ? mixHex(accent, 0.42) : accent });
+      arr.push({ t: 'btext', box: { x: textX + r.indent, y, w: textW0 - r.indent - 40000, h: r.h - 20000 }, text: r.txt, size: r.size, color: r.sub ? '4B5563' : '1F2937' });
+      y += r.h + extra;
+    }
+    blocks.push({ h: totalH, items: arr });
   }
 
+  // 所有内容块作为整体垂直居中（略偏上，视觉重心更稳）
+  let contentH = 0;
+  blocks.forEach((b, i) => { contentH += b.h + (i ? STACK_GAP : 0); });
+  let y0 = zoneTop + Math.round((zoneH - contentH) * (blocks.length > 1 ? 0.5 : 0.46));
+  if (contentH > zoneH) y0 = zoneTop;
+  let y = y0;
+  for (const b of blocks) {
+    for (const it of b.items) items.push(shiftItem(it, y));
+    y += b.h + STACK_GAP;
+  }
+
+  // 结论条：浅底圆角 + 实心「结论」胶囊 + 深蓝加粗文字
   if (takeaway) {
-    items.push({ t: 'take', box: { x: left, y: takeY, w: cwAll, h: takeH }, text: takeaway,
-      fill: mixHex(accent, 0.90), bar: { x: left + 50000, y: takeY + 90000, w: 70000, h: takeH - 180000 }, barColor: accent });
+    const chipW = 780000, chipH = 340000;
+    const chip = { x: GRID_LEFT + 105000, y: TAKE_Y + Math.round((TAKE_H - chipH) / 2), w: chipW, h: chipH };
+    const tx = chip.x + chipW + 150000;
+    items.push({
+      t: 'take', text: takeaway, box: { x: GRID_LEFT, y: TAKE_Y, w: GRID_W, h: TAKE_H },
+      fill: mixHex(accent, 0.905), line: mixHex(accent, 0.815), adj: roundAdj({ w: GRID_W, h: TAKE_H }, 120000),
+      chip, chipFill: accent, chipLabel: '结论',
+      txt: { x: tx, y: TAKE_Y, w: GRID_LEFT + GRID_W - tx - 110000, h: TAKE_H }
+    });
   }
   return { accent, accentList, bg: theme.bg || 'FFFFFF', items };
 }
@@ -349,40 +482,46 @@ function xmlFromLayout(layout) {
         + `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="zh-CN" altLang="en-US"/><a:t>${escXml(it.text)}</a:t></a:r></a:p></p:txBody></p:sp>`);
       id++;
     } else if (it.t === 'sub') {
-      items.push(shapeX(id++, it.box, { paras: pX(runX(it.text, 1350, layout.accent, true), { sz: 1350 }) }));
+      items.push(shapeX(id++, it.box, { paras: pX(runX(it.text, 1400, layout.accent, true), { sz: 1400 }) }));
+    } else if (it.t === 'panel') {
+      items.push(shapeX(id++, it.box, { geom: 'roundRect', adj: it.adj, fill: it.fill, line: it.line }));
     } else if (it.t === 'img') {
       const img = it.img;
       items.push(`<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="Picture ${id}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>`
         + `<p:blipFill><a:blip r:embed="${escXml(img.rid)}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>`
-        + `<p:spPr><a:xfrm><a:off x="${it.box.x}" y="${it.box.y}"/><a:ext cx="${it.box.w}" cy="${it.box.h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`);
+        + `<p:spPr><a:xfrm><a:off x="${Math.round(it.box.x)}" y="${Math.round(it.box.y)}"/><a:ext cx="${Math.round(it.box.w)}" cy="${Math.round(it.box.h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`);
       id++;
     } else if (it.t === 'stat') {
-      const paras = pX(runX(it.value, 2800, it.color, true), { sz: 2800 })
-        + (it.label ? pX(runX(it.label, 1050, '4B5563', false), { sz: 1050, spaceBefore: 200 }) : '');
+      const paras = pX(runX(it.value, 3400, it.color, true), { sz: 3400 })
+        + (it.label ? pX(runX(it.label, 1150, '6B7280', false), { sz: 1150, spaceBefore: 100 }) : '');
       items.push(shapeX(id++, it.box, { paras }));
-    } else if (it.t === 'card') {
-      const paras = pX(runX(it.title, it.tSize, '1F2937', true), { sz: it.tSize, spaceAfter: it.desc ? 400 : 0 })
+    } else if (it.t === 'sep') {
+      items.push(shapeX(id++, it.box, { fill: it.color }));
+    } else if (it.t === 'cardbg') {
+      items.push(shapeX(id++, it.box, { geom: 'roundRect', adj: it.adj, fill: it.fill, line: it.line }));
+    } else if (it.t === 'spine') {
+      items.push(shapeX(id++, it.box, { geom: 'roundRect', adj: 50000, fill: it.color }));
+    } else if (it.t === 'badge') {
+      items.push(shapeX(id++, it.box, { geom: 'ellipse', fill: it.fill, anchor: 'ctr', lIns: 0, rIns: 0, tIns: 0, bIns: 0, paras: pX(runX(it.num, 1150, 'FFFFFF', true), { algn: 'ctr', sz: 1150 }) }));
+    } else if (it.t === 'ctext') {
+      const paras = pX(runX(it.title, it.tSize, '111827', true), { sz: it.tSize, spaceAfter: it.desc ? 300 : 0 })
         + (it.desc ? pX(runX(it.desc, it.dSize, '4B5563', false), { sz: it.dSize }) : '');
-      items.push(shapeX(id++, it.box, { geom: 'roundRect', adj: 5200, fill: it.fill, lIns: it.padL, tIns: it.padT, rIns: it.padR, bIns: it.padB, anchor: 'ctr', paras }));
+      items.push(shapeX(id++, it.box, { anchor: 't', paras }));
+    } else if (it.t === 'vline') {
+      items.push(shapeX(id++, it.box, { fill: it.color }));
     } else if (it.t === 'step') {
-      items.push(shapeX(id++, it.circle, { geom: 'ellipse', fill: it.fill, anchor: 'ctr', paras: pX(runX(it.num, 1400, 'FFFFFF', true), { algn: 'ctr', sz: 1400 }) }));
-      const paras = pX(runX(it.title, it.tSize, '1F2937', true), { sz: it.tSize })
-        + (it.desc ? pX(runX(it.desc, it.dSize, '4B5563', false), { sz: it.dSize, spaceBefore: 200 }) : '');
+      items.push(shapeX(id++, it.circle, { geom: 'ellipse', fill: it.fill, anchor: 'ctr', paras: pX(runX(it.num, 1500, 'FFFFFF', true), { algn: 'ctr', sz: 1500 }) }));
+      const paras = pX(runX(it.title, it.tSize, '111827', true), { sz: it.tSize })
+        + (it.desc ? pX(runX(it.desc, it.dSize, '4B5563', false), { sz: it.dSize, spaceBefore: 150 }) : '');
       items.push(shapeX(id++, it.box, { anchor: 'ctr', paras }));
-    } else if (it.t === 'bul') {
-      const paras = [];
-      for (const b of it.bullets) {
-        for (const line of String(b).split('\n').map(x => x.trim()).filter(Boolean)) {
-          const isSub = /^[-–—•·]\s+/.test(line);
-          const text = isSub ? line.replace(/^[-–—•·]\s+/, '') : line;
-          paras.push(paraXml(text, { sz: it.size, bold: false, color: '262626', bullet: true, level: isSub ? 1 : 0 }));
-        }
-      }
-      items.push(spXml(id++, it.box, { anchor: 't' }, paras.join('')));
+    } else if (it.t === 'dot') {
+      items.push(shapeX(id++, it.box, { geom: 'ellipse', fill: it.color }));
+    } else if (it.t === 'btext') {
+      items.push(shapeX(id++, it.box, { anchor: 't', paras: pX(runX(it.text, it.size, it.color, false), { sz: it.size }) }));
     } else if (it.t === 'take') {
-      items.push(shapeX(id++, it.box, { geom: 'roundRect', adj: 8000, fill: it.fill, lIns: 240000, tIns: 0, rIns: 150000, bIns: 0, anchor: 'ctr',
-        paras: pX(runX(it.text, 1250, '1E3A8A', true), { sz: 1250 }) }));
-      items.push(shapeX(id++, it.bar, { fill: it.barColor }));
+      items.push(shapeX(id++, it.box, { geom: 'roundRect', adj: it.adj, fill: it.fill, line: it.line }));
+      items.push(shapeX(id++, it.chip, { geom: 'roundRect', adj: roundAdj(it.chip, 90000), fill: it.chipFill, anchor: 'ctr', lIns: 0, rIns: 0, tIns: 0, bIns: 0, paras: pX(runX(it.chipLabel, 1100, 'FFFFFF', true), { algn: 'ctr', sz: 1100 }) }));
+      items.push(shapeX(id++, it.txt, { anchor: 'ctr', paras: pX(runX(it.text, 1300, '1E3A8A', true), { sz: 1300 }) }));
     }
   }
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n`
@@ -393,6 +532,7 @@ function xmlFromLayout(layout) {
     + items.join('')
     + `</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`;
 }
+
 
 function buildSlideXml(slide, theme) {
   return xmlFromLayout(computeLayout(slide, theme));
@@ -613,6 +753,7 @@ export async function renderSlidePreviews(slideSpecs, theme, opts = {}) {
     ctx.fillStyle = '#' + (layout.bg || 'FFFFFF');
     ctx.fillRect(0, 0, W, H);
     ctx.textBaseline = 'alphabetic';
+    ctx.textAlign = 'left';
     const fontOf = (sz, bold) => (bold ? '700 ' : '400 ') + fpx(sz) + 'px "Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif';
     const wrap = (text, maxPx, sz, bold) => {
       ctx.font = fontOf(sz, bold);
@@ -627,7 +768,7 @@ export async function renderSlidePreviews(slideSpecs, theme, opts = {}) {
       }
       return lines.length ? lines : [''];
     };
-    const rr = (x, y, w, h, r) => {
+    const rrPath = (x, y, w, h, r) => {
       const rad = Math.max(0, Math.min(r, w / 2, h / 2));
       ctx.beginPath();
       ctx.moveTo(x + rad, y);
@@ -637,6 +778,11 @@ export async function renderSlidePreviews(slideSpecs, theme, opts = {}) {
       ctx.arcTo(x, y, x + w, y, rad);
       ctx.closePath();
     };
+    const rrFill = (x, y, w, h, rad, fill, stroke) => {
+      rrPath(x, y, w, h, rad);
+      if (fill) { ctx.fillStyle = '#' + fill; ctx.fill(); }
+      if (stroke) { ctx.lineWidth = 1; ctx.strokeStyle = '#' + stroke; ctx.stroke(); }
+    };
     for (const it of layout.items) {
       if (it.t === 'title') {
         ctx.fillStyle = '#1F2937'; ctx.font = fontOf(2600, true);
@@ -644,76 +790,96 @@ export async function renderSlidePreviews(slideSpecs, theme, opts = {}) {
         let ty = (330802 + 330000) * k;
         for (const ln of lines) { ctx.fillText(ln, 627057 * k, ty); ty += fpx(2600) * 1.25; }
       } else if (it.t === 'sub') {
-        ctx.fillStyle = '#' + layout.accent; ctx.font = fontOf(1350, true);
-        const lines = wrap(it.text, it.box.w * k, 1350, true);
-        let ty = it.box.y * k + fpx(1350) * 0.9;
-        for (const ln of lines) { ctx.fillText(ln, it.box.x * k, ty); ty += fpx(1350) * 1.3; }
+        ctx.fillStyle = '#' + layout.accent; ctx.font = fontOf(1400, true);
+        const lines = wrap(it.text, it.box.w * k, 1400, true);
+        let ty = it.box.y * k + fpx(1400) * 0.95;
+        for (const ln of lines) { ctx.fillText(ln, it.box.x * k, ty); ty += fpx(1400) * 1.3; }
+      } else if (it.t === 'panel') {
+        rrFill(it.box.x * k, it.box.y * k, it.box.w * k, it.box.h * k, it.adj / 100000 * it.box.h * k, it.fill, it.line);
       } else if (it.t === 'img') {
         const im = await loadImg(it.img);
         if (im) { try { ctx.drawImage(im, it.box.x * k, it.box.y * k, it.box.w * k, it.box.h * k); } catch { /* ignore */ } }
       } else if (it.t === 'stat') {
-        ctx.fillStyle = '#' + it.color; ctx.font = fontOf(2800, true);
-        ctx.fillText(it.value, it.box.x * k, it.box.y * k + fpx(2800) * 0.95);
-        if (it.label) { ctx.fillStyle = '#4B5563'; ctx.font = fontOf(1050, false); ctx.fillText(it.label, it.box.x * k, it.box.y * k + fpx(2800) * 1.3 + fpx(1050) * 0.9); }
-      } else if (it.t === 'card') {
-        const x = it.box.x * k, y = it.box.y * k, w = it.box.w * k, h = it.box.h * k;
-        ctx.fillStyle = '#' + it.fill; rr(x, y, w, h, 10); ctx.fill();
-        const padL = it.padL * k, tw = it.textW * k;
+        const x = it.box.x * k, y = it.box.y * k;
+        ctx.fillStyle = '#' + it.color; ctx.font = fontOf(3400, true);
+        ctx.fillText(it.value, x, y + fpx(3400) * 0.86);
+        if (it.label) {
+          ctx.fillStyle = '#6B7280'; ctx.font = fontOf(1150, false);
+          ctx.fillText(it.label, x, y + fpx(3400) * 1.18 + fpx(100) + fpx(1150) * 0.86);
+        }
+      } else if (it.t === 'sep') {
+        ctx.fillStyle = '#' + it.color; ctx.fillRect(it.box.x * k, it.box.y * k, Math.max(1, it.box.w * k), it.box.h * k);
+      } else if (it.t === 'cardbg') {
+        rrFill(it.box.x * k, it.box.y * k, it.box.w * k, it.box.h * k, it.adj / 100000 * Math.min(it.box.w, it.box.h) * k, it.fill, it.line);
+      } else if (it.t === 'spine') {
+        rrFill(it.box.x * k, it.box.y * k, it.box.w * k, it.box.h * k, it.box.w * k / 2, it.color, null);
+      } else if (it.t === 'badge') {
+        const bx = it.box.x * k, by = it.box.y * k, bd = it.box.w * k;
+        ctx.fillStyle = '#' + it.fill;
+        ctx.beginPath(); ctx.arc(bx + bd / 2, by + bd / 2, bd / 2, 0, 6.2832); ctx.fill();
+        ctx.fillStyle = '#FFFFFF'; ctx.font = fontOf(1150, true); ctx.textAlign = 'center';
+        ctx.fillText(it.num, bx + bd / 2, by + bd / 2 + fpx(1150) * 0.36);
+        ctx.textAlign = 'left';
+      } else if (it.t === 'ctext') {
+        const x = it.box.x * k, tw = it.box.w * k;
         const tl = wrap(it.title, tw, it.tSize, true);
         const dl = it.desc ? wrap(it.desc, tw, it.dSize, false) : [];
-        const lhT = fpx(it.tSize) * 1.42, lhD = fpx(it.dSize) * 1.42;
-        const gapTD = dl.length ? fpx(400) * 1.2 : 0;
-        const total = tl.length * lhT + gapTD + dl.length * lhD;
-        let ty = y + (h - total) / 2 + fpx(it.tSize) * 0.88;
-        ctx.fillStyle = '#1F2937'; ctx.font = fontOf(it.tSize, true);
-        for (const ln of tl) { ctx.fillText(ln, x + padL, ty); ty += lhT; }
+        const lhT = it.lineT * k, lhD = it.lineD * k, gTD = it.gapTD * k;
+        let ty = it.box.y * k + fpx(it.tSize) * 0.9;
+        ctx.fillStyle = '#111827'; ctx.font = fontOf(it.tSize, true);
+        for (const ln of tl) { ctx.fillText(ln, x, ty); ty += lhT; }
         if (dl.length) {
-          ty += gapTD - lhT * 0.12;
+          ty = it.box.y * k + tl.length * lhT + gTD + fpx(it.dSize) * 0.9;
           ctx.fillStyle = '#4B5563'; ctx.font = fontOf(it.dSize, false);
-          for (const ln of dl) { ctx.fillText(ln, x + padL, ty); ty += lhD; }
+          for (const ln of dl) { ctx.fillText(ln, x, ty); ty += lhD; }
         }
+      } else if (it.t === 'vline') {
+        ctx.fillStyle = '#' + it.color; ctx.fillRect(it.box.x * k, it.box.y * k, Math.max(1, it.box.w * k), it.box.h * k);
       } else if (it.t === 'step') {
         const c = it.circle;
+        const cx = (c.x + c.w / 2) * k, cy = (c.y + c.h / 2) * k;
         ctx.fillStyle = '#' + it.fill;
-        ctx.beginPath(); ctx.arc((c.x + c.w / 2) * k, (c.y + c.h / 2) * k, (c.w / 2) * k, 0, 6.2832); ctx.fill();
-        ctx.fillStyle = '#FFFFFF'; ctx.font = fontOf(1400, true); ctx.textAlign = 'center';
-        ctx.fillText(it.num, (c.x + c.w / 2) * k, (c.y + c.h / 2) * k + fpx(1400) * 0.34);
+        ctx.beginPath(); ctx.arc(cx, cy, (c.w / 2) * k, 0, 6.2832); ctx.fill();
+        ctx.fillStyle = '#FFFFFF'; ctx.font = fontOf(1500, true); ctx.textAlign = 'center';
+        ctx.fillText(it.num, cx, cy + fpx(1500) * 0.36);
         ctx.textAlign = 'left';
         const x = it.box.x * k, w = it.box.w * k;
         const tl = wrap(it.title, w, it.tSize, true);
         const dl = it.desc ? wrap(it.desc, w, it.dSize, false) : [];
-        const lhT = fpx(it.tSize) * 1.42, lhD = fpx(it.dSize) * 1.42, gapTD = dl.length ? fpx(200) * 1.2 : 0;
-        const total = tl.length * lhT + gapTD + dl.length * lhD;
-        let ty = it.box.y * k + (it.box.h * k - total) / 2 + fpx(it.tSize) * 0.88;
-        ctx.fillStyle = '#1F2937'; ctx.font = fontOf(it.tSize, true);
+        const lhT = fpx(it.tSize) * 1.42, lhD = fpx(it.dSize) * 1.45, gTD = dl.length ? fpx(150) * 1.2 + fpx(150) : 0;
+        const total = tl.length * lhT + gTD + dl.length * lhD;
+        let ty = it.box.y * k + (it.box.h * k - total) / 2 + fpx(it.tSize) * 0.9;
+        ctx.fillStyle = '#111827'; ctx.font = fontOf(it.tSize, true);
         for (const ln of tl) { ctx.fillText(ln, x, ty); ty += lhT; }
         if (dl.length) {
-          ty += gapTD - lhT * 0.12;
+          ty = it.box.y * k + (it.box.h * k - total) / 2 + tl.length * lhT + gTD + fpx(it.dSize) * 0.9;
           ctx.fillStyle = '#4B5563'; ctx.font = fontOf(it.dSize, false);
           for (const ln of dl) { ctx.fillText(ln, x, ty); ty += lhD; }
         }
-      } else if (it.t === 'bul') {
-        ctx.fillStyle = '#262626'; ctx.font = fontOf(it.size, false);
+      } else if (it.t === 'dot') {
+        ctx.fillStyle = '#' + it.color;
+        ctx.beginPath(); ctx.arc((it.box.x + it.box.w / 2) * k, (it.box.y + it.box.h / 2) * k, (it.box.w / 2) * k, 0, 6.2832); ctx.fill();
+      } else if (it.t === 'btext') {
+        ctx.fillStyle = '#' + it.color; ctx.font = fontOf(it.size, false);
         const x = it.box.x * k, w = it.box.w * k;
-        let ty = it.box.y * k + fpx(it.size) * 0.95;
-        for (const b of it.bullets) {
-          for (const raw of String(b).split(NL)) {
-            const isSub = /^[-–—•·][ \t]+/.test(raw.trim());
-            const txt = raw.trim().replace(/^[-–—•·][ \t]+/, '');
-            const mark = isSub ? '    – ' : '• ';
-            const lines = wrap(mark + txt, w, it.size, false);
-            for (const ln of lines) { ctx.fillText(ln, x, ty); ty += fpx(it.size) * 1.42; }
-          }
-        }
+        const lines = wrap(it.text, w, it.size, false);
+        const lh = fpx(it.size) * 1.5;
+        let ty = it.box.y * k + fpx(it.size) * 1.02;
+        for (const ln of lines) { ctx.fillText(ln, x, ty); ty += lh; }
       } else if (it.t === 'take') {
         const x = it.box.x * k, y = it.box.y * k, w = it.box.w * k, h = it.box.h * k;
-        ctx.fillStyle = '#' + it.fill; rr(x, y, w, h, 8); ctx.fill();
-        ctx.fillStyle = '#' + it.barColor; ctx.fillRect(it.bar.x * k, it.bar.y * k, it.bar.w * k, it.bar.h * k);
-        const lines = wrap(it.text, w - 390000 * k, 1250, true);
-        const lh = fpx(1250) * 1.35;
-        let ty = y + (h - lines.length * lh) / 2 + fpx(1250) * 0.9;
-        ctx.fillStyle = '#1E3A8A'; ctx.font = fontOf(1250, true);
-        for (const ln of lines) { ctx.fillText(ln, x + 240000 * k, ty); ty += lh; }
+        rrFill(x, y, w, h, it.adj / 100000 * it.box.h * k, it.fill, it.line);
+        const cx = it.chip.x * k, cy = it.chip.y * k, cw = it.chip.w * k, ch = it.chip.h * k;
+        rrFill(cx, cy, cw, ch, 90000 / Math.min(it.chip.w, it.chip.h) * ch, it.chipFill, null);
+        ctx.fillStyle = '#FFFFFF'; ctx.font = fontOf(1100, true); ctx.textAlign = 'center';
+        ctx.fillText(it.chipLabel, cx + cw / 2, cy + ch / 2 + fpx(1100) * 0.36);
+        ctx.textAlign = 'left';
+        const tw = it.txt.w * k;
+        const lines = wrap(it.text, tw, 1300, true);
+        const lh = fpx(1300) * 1.32;
+        let ty = it.txt.y * k + (it.txt.h * k - lines.length * lh) / 2 + fpx(1300) * 0.9;
+        ctx.fillStyle = '#1E3A8A'; ctx.font = fontOf(1300, true);
+        for (const ln of lines) { ctx.fillText(ln, it.txt.x * k, ty); ty += lh; }
       }
     }
     let dataUrl = '';
