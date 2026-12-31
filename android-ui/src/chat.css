@@ -857,3 +857,56 @@ body > .more-pop .more-pop-item:active{background:var(--raise)}
 /* 任务详情：当前页居中弹窗（覆盖 html-fullscreen-modal 的全屏规则） */
 dialog.sched-detail-modal{width:min(92vw,500px);max-width:92vw;height:auto;max-height:78dvh;border-radius:20px;border:1px solid #dbe3f0;box-shadow:0 18px 48px rgba(15,23,42,.28);overflow:hidden;padding:0;margin:auto;inset:0}
 dialog.sched-detail-modal .html-fs-head{border-radius:20px 20px 0 0}
+
+/* 定时任务详情弹窗：紧凑布局（去顶部大留白 / 合并信息行 / 时间选择器收纳进弹窗） */
+dialog.sched-detail-modal .html-fs-head{padding:9px 12px;border-radius:20px 20px 0 0}
+dialog.sched-detail-modal .html-fs-head strong{font-size:15px}
+.sched-detail-body{padding:8px 10px 10px}
+.sched-detail-meta{margin-bottom:7px}
+.sched-meta-line{display:flex;flex-wrap:wrap;align-items:center;gap:3px 5px;background:#fff;border:1px solid #e5ebf5;border-radius:10px;padding:6px 9px;font-size:11.5px;color:#64748b;line-height:1.5}
+.sched-meta-line b{color:#111827;font-size:12.5px;font-weight:700}
+.sched-meta-line b.sched-meta-rep{font-weight:700;white-space:normal;word-break:break-word}
+.sched-meta-line i{font-style:normal;color:#cbd5e1;margin:0 1px}
+.sched-detail-form{padding:8px 9px}
+.sched-detail-form .sched-field{margin-bottom:7px}
+.sched-detail-form .sched-field>span{font-size:11.5px;margin-bottom:1px}
+.sched-detail-form textarea.edit-goal{min-height:42px;padding:6px 8px;font-size:13px;line-height:1.45}
+.sched-when-box{background:#f8fafc;border:1px solid #e5ebf5;border-radius:10px;padding:7px 9px}
+.sched-when-val{display:block;font-size:14px;color:#0f172a;margin-bottom:6px}
+.sched-when-chips{display:flex;flex-wrap:wrap;gap:6px}
+.sched-custom-btn{border-color:#c9dbfa !important;color:#2b5fb8 !important;background:#eef4ff !important}
+.sched-detail-modal .sched-seg button{min-height:28px;font-size:12px}
+.sched-detail-foot{padding:7px 10px calc(7px + env(safe-area-inset-bottom)) !important}
+.sched-detail-foot .glass-btn,.sched-detail-foot .accent-sm{min-height:32px;padding:0 11px;font-size:12.5px}
+.sched-detail-foot .sched-del{font-size:12px;padding:4px 2px}
+.sched-detail-modal .sched-run-log{margin:0 0 7px;padding:5px 8px;font-size:11px}
+/* 自定义时间弹窗 */
+dialog.sched-time-modal{width:min(92vw,420px);max-width:92vw;height:auto;max-height:84dvh;border-radius:18px;border:1px solid #dbe3f0;box-shadow:0 18px 48px rgba(15,23,42,.28);overflow:hidden;padding:0;margin:auto;inset:0}
+dialog.sched-time-modal .html-fs-head{padding:9px 12px}
+dialog.sched-time-modal .sched-time-body{flex:1;min-height:0;overflow:auto;padding:8px 10px;background:#fff}
+dialog.sched-time-modal .sched-quick-row{display:none}
+dialog.sched-time-modal .sched-seg button{min-height:28px}
+dialog.sched-time-modal::backdrop{background:rgba(15,23,42,.42);backdrop-filter:blur(2px)}
+
+/* 覆盖旧的三格样式：合并信息行横向排列、可换行（重复频率完整可见） */
+.sched-detail-meta>.sched-meta-line{flex:1 1 100%;display:flex !important;flex-direction:row !important;flex-wrap:wrap;align-items:center;justify-content:flex-start !important;gap:3px 6px;background:#fff;border:1px solid #e5ebf5;border-radius:10px;padding:7px 9px;font-size:11.5px;color:#64748b;line-height:1.55;min-width:0}
+.sched-detail-meta>.sched-meta-line b{color:#111827;font-size:12.5px;font-weight:700;white-space:normal;word-break:break-word}
+.sched-detail-meta>.sched-meta-line i{font-style:normal;color:#cbd5e1;margin:0 1px}
+
+/* 星期选择：7 等分一行放下，整体更紧凑 */
+.sched-weekdays{display:grid !important;grid-template-columns:repeat(7,1fr);gap:4px}
+.sched-weekdays .sched-wd{min-height:28px;padding:0;font-size:12px;border-radius:8px;display:flex;align-items:center;justify-content:center}
+.sched-detail-form .sched-field{margin-bottom:6px !important}
+.sched-detail-body{padding:7px 9px 8px !important}
+.sched-detail-form{padding:7px 8px !important}
+.sched-detail-form textarea.edit-goal{min-height:36px !important;height:36px}
+dialog.sched-detail-modal{max-height:88dvh !important}
+.sched-repeat-extra{padding:0 0 4px !important}
+
+/* 时间选择弹窗按内容自适应高度（不撑满） */
+dialog.sched-time-modal{display:flex;flex-direction:column;height:auto !important;min-height:0}
+dialog.sched-time-modal .sched-time-body{flex:none !important;overflow:visible}
+
+/* 两个弹窗按内容自适应高度并真正居中（inset:0 会把 height:auto 拉满，改为居中定位） */
+dialog.sched-detail-modal,dialog.sched-time-modal{inset:auto !important;position:fixed;left:50% !important;top:50% !important;transform:translate(-50%,-50%);margin:0 !important;height:auto !important;max-height:86dvh !important}
+dialog.sched-time-modal{max-height:78dvh !important}

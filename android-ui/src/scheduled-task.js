@@ -191,6 +191,20 @@ function isoDowJs(ts) {
   return g === 0 ? 7 : g;
 }
 
+function fmtFull(ts) {
+  const d = new Date(Number(ts) || Date.now());
+  const time = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  const tm = new Date(now.getTime() + 24 * 3600 * 1000);
+  const tomorrow = d.toDateString() === tm.toDateString();
+  return `${sameDay ? '今天' : todayOrDate(d, tomorrow)} ${time}`;
+}
+function todayOrDate(d, tomorrow) {
+  if (tomorrow) return '明天';
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
 function repeatLabel(t) {
   const r = String(t?.repeat || 'once');
   if (r === 'daily') return '每天';
@@ -211,8 +225,9 @@ function repeatLabel(t) {
 function taskFormHtml(task, prefix) {
   const rawTs = Number(task?.triggerAt) || 0;
   const isPast = rawTs > 0 && rawTs <= Date.now() + 60000;
-  // 旧任务的触发时间已过时，时间选择器默认落在「现在 +10 分钟」，避免保存被「必须晚于现在」拦住
-  const base = new Date(rawTs > Date.now() + 60000 ? rawTs : (Date.now() + 10 * 60 * 1000));
+  // 旧任务的触发时间已过时，默认落在「现在 +10 分钟」，避免保存被「必须晚于现在」拦住
+  const ts0 = rawTs > Date.now() + 60000 ? rawTs : (Date.now() + 10 * 60 * 1000);
+  const base = new Date(ts0);
   const repeat = ['daily', 'workdays', 'weekly', 'monthly'].includes(String(task?.repeat || '')) ? task.repeat : 'once';
   const wdRaw = String(task?.weekdays || '').split(',').map(Number).filter(n => n >= 1 && n <= 7);
   const wd = wdRaw.length ? wdRaw : [isoDowJs(base.getTime())];
@@ -220,17 +235,28 @@ function taskFormHtml(task, prefix) {
   return `
     ${isPast ? '<p class="sched-past-note">原定时间已过，时间选择器已默认调到「现在 +10 分钟」，请确认新的触发时间后再保存。</p>' : ''}
     <label class="sched-field"><span>到点做什么（目标）</span>
-      <textarea class="edit-goal" rows="3" placeholder="例如：打开淘票票看今晚电影场次（留空则为纯提醒）">${esc(task?.goal || '')}</textarea>
+      <textarea class="edit-goal" rows="2" placeholder="例如：打开淘票票看今晚电影场次（留空则为纯提醒）">${esc(task?.goal || '')}</textarea>
     </label>
-    <div class="sched-field"><span>触发时间（上下滑动滚轮选日期与时刻）</span>
-      ${buildWheelHtml(prefix, base)}
+    <div class="sched-field">
+      <span>触发时间</span>
+      <div class="sched-when-box">
+        <b class="sched-when-val" data-when-label>${esc(fmtFull(ts0))}</b>
+        <div class="sched-when-chips">
+          <button type="button" class="sched-qchip" data-qadd="5">5分钟后</button>
+          <button type="button" class="sched-qchip" data-qadd="30">30分钟后</button>
+          <button type="button" class="sched-qchip" data-qadd="60">1小时后</button>
+          <button type="button" class="sched-qchip" data-qtom="8">明天 08:00</button>
+          <button type="button" class="sched-qchip sched-custom-btn" data-custom-time>自定义…</button>
+        </div>
+      </div>
+      <input type="hidden" class="sched-when-ts" value="${ts0}">
     </div>
     <div class="sched-field"><span>重复频率</span>
       ${segHtml('repeat', REPEAT_OPTS, repeat)}
     </div>
     <div class="sched-repeat-extra" data-repeat-weekly ${repeat === 'weekly' ? '' : 'hidden'}>
       <span class="sched-sub-lbl">每周哪几天（可多选）</span>
-      <div class="sched-weekdays">${WD_NAMES.map((nm, i) => `<button type="button" class="sched-wd${wd.includes(i + 1) ? ' is-on' : ''}" data-weekday="${i + 1}">周${nm}</button>`).join('')}</div>
+      <div class="sched-weekdays">${WD_NAMES.map((nm, i) => `<button type="button" class="sched-wd${wd.includes(i + 1) ? ' is-on' : ''}" data-weekday="${i + 1}" aria-label="周${nm}" title="周${nm}">${nm}</button>`).join('')}</div>
     </div>
     <div class="sched-repeat-extra" data-repeat-monthly ${repeat === 'monthly' ? '' : 'hidden'}>
       <span class="sched-sub-lbl">每月几号（遇小月按当月最后一天）</span>
@@ -249,9 +275,57 @@ function syncRepeatGroups(scope) {
   for (const el of scope.querySelectorAll('[data-repeat-monthly]')) el.hidden = r !== 'monthly';
 }
 
+function setFormTrigger(scope, ts) {
+  const inp = scope.querySelector('.sched-when-ts');
+  const lbl = scope.querySelector('[data-when-label]');
+  if (inp) inp.value = String(ts);
+  if (lbl) lbl.textContent = fmtFull(ts);
+}
+
+// 自定义时间弹窗（滚轮选择）
+function openTimePopup(scope) {
+  const tsNow = Number(scope.querySelector('.sched-when-ts')?.value || (Date.now() + 600000));
+  const dlg = document.createElement('dialog');
+  dlg.className = 'html-fullscreen-modal sched-time-modal';
+  dlg.innerHTML = `<header class="html-fs-head"><strong>选择触发时间</strong>
+      <div class="html-fs-acts"><button type="button" class="html-fs-close">关闭</button></div></header>
+    <div class="sched-time-body">${buildWheelHtml('pick', new Date(tsNow))}</div>
+    <footer class="sched-detail-foot">
+      <button type="button" class="glass-btn" data-time-cancel>取消</button>
+      <button type="button" class="accent-sm" data-time-ok>确定</button>
+    </footer>`;
+  document.body.appendChild(dlg);
+  if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+  const close = () => { dlg.close(); dlg.remove(); };
+  dlg.querySelector('.html-fs-close').onclick = close;
+  dlg.onclick = (e) => { if (e.target === dlg) close(); };
+  const wheel = dlg.querySelector('.sched-wheel-wrap');
+  bindWheel(wheel);
+  dlg.querySelector('[data-time-cancel]').onclick = close;
+  dlg.querySelector('[data-time-ok]').onclick = () => {
+    const ts = readWheelTs(wheel);
+    if (!ts || ts <= Date.now()) { showToastSafe('触发时间必须晚于现在'); return; }
+    setFormTrigger(scope, ts);
+    close();
+  };
+}
+let _showToastSafe = null;
+function showToastSafe(msg) { try { if (typeof _showToastSafe === 'function') _showToastSafe(msg, true); } catch { /* ignore */ } }
+
 function bindTaskForm(scope) {
   if (!scope) return;
-  for (const w of scope.querySelectorAll('.sched-wheel-wrap')) bindWheel(w);
+  for (const b of scope.querySelectorAll('.sched-qchip[data-qadd]')) {
+    b.onclick = () => setFormTrigger(scope, Date.now() + Number(b.dataset.qadd || 5) * 60000);
+  }
+  for (const b of scope.querySelectorAll('.sched-qchip[data-qtom]')) {
+    b.onclick = () => {
+      const d = new Date(Date.now() + 24 * 3600 * 1000);
+      d.setHours(Number(b.dataset.qtom || 8), 0, 0, 0);
+      setFormTrigger(scope, d.getTime());
+    };
+  }
+  const customBtn = scope.querySelector('[data-custom-time]');
+  if (customBtn) customBtn.onclick = () => openTimePopup(scope);
   for (const grp of scope.querySelectorAll('.sched-seg')) {
     grp.onclick = (e) => {
       const btn = e.target.closest('[data-seg-opt]');
@@ -267,7 +341,7 @@ function bindTaskForm(scope) {
 
 function readTaskForm(scope) {
   const goal = scope.querySelector('.edit-goal')?.value.trim() || '';
-  const triggerAt = readWheelTs(scope.querySelector('.sched-wheel-wrap'));
+  const triggerAt = Number(scope.querySelector('.sched-when-ts')?.value || 0);
   const type = scope.querySelector('[data-seg-group="type"]')?.dataset.segVal || 'agent';
   const repeat = scope.querySelector('[data-seg-group="repeat"]')?.dataset.segVal || 'once';
   let weekdays = '', monthday = 0;
@@ -282,6 +356,7 @@ function readTaskForm(scope) {
 }
 
 export function createScheduledTaskController({ showToast }) {
+  _showToastSafe = showToast;
   const state = { tasks: [], rootEl: null, pageOpen: false };
 
   async function refresh() {
@@ -398,11 +473,11 @@ export function createScheduledTaskController({ showToast }) {
     dlg.innerHTML = `<header class="html-fs-head"><strong>${t ? '定时任务详情' : '新建定时任务'}</strong>
         <div class="html-fs-acts"><button type="button" class="html-fs-close">关闭</button></div></header>
       <div class="sched-detail-body">
-        ${t ? `<div class="sched-detail-meta">
-          <div><span>下次触发</span><b>${esc(fmtTime(t.triggerAt))}</b></div>
-          <div><span>重复</span><b>${esc(repeatLabel(t))}</b></div>
-          <div><span>状态</span><b>${esc(statusText(t))}</b></div>
-        </div>` : ''}
+        ${t ? `<div class="sched-detail-meta"><div class="sched-meta-line">
+          <span>下次触发</span><b>${esc(fmtTime(t.triggerAt))}</b>
+          <i>·</i><span>重复</span><b class="sched-meta-rep">${esc(repeatLabel(t))}</b>
+          <i>·</i><span>状态</span><b>${esc(statusText(t))}</b>
+        </div></div>` : ''}
         ${t && info.hasRunInfo ? `<div class="sched-run-log ${info.isFail ? 'is-err' : 'is-ok'}">
           <div class="sched-run-summary">${info.isFail ? '⚠' : '✓'} ${esc(info.summaryTxt)}${esc(info.runAtTxt)}${esc(info.durTxt)}</div>
           ${info.logs.length ? `<details class="sched-log-details"><summary>执行日志（${info.logs.length} 条）</summary><pre>${esc(info.logs.join('\n'))}</pre></details>` : ''}
