@@ -3,7 +3,8 @@ import {createElement,ChevronRight,Palette,Bell,BatteryCharging,ShieldCheck,Data
   Check,ArrowUpFromLine,ArrowDownToLine,Trash2,MessagesSquare,Clapperboard,Activity,CalendarDays,Trophy,LockKeyhole,
   RefreshCw,Sparkles,FileText,Cpu,FolderOpen,UserRound} from 'lucide';
 import {choices,prefs,setPref,onDevice,Device} from './system-preferences.js';
-import {WORK_MODES,workMode,setWorkMode,loadWorkspaceContext,loadPersonalize,savePersonalize,writeMemory,REPLY_STYLES} from './agent-kit.js';
+import {WORK_MODES,workMode,setWorkMode,loadWorkspaceContext,loadPersonalize,savePersonalize,writeMemory,REPLY_STYLES,readSkill,readWorkspaceFile,DevTools} from './agent-kit.js';
+import {listInstalledSkills,removeSkill} from './skill-market.js';
 import {listProjects,removeProject,storageStatus,openAllFilesSettings,importWorkspace,exportWorkspace} from './projects.js';
 import {clearRecentTools} from './tool-usage.js';
 import {librarySummary} from './library.js';
@@ -108,7 +109,7 @@ function displayVoiceLevel(pane,level) {
   for(const b of pane.querySelectorAll('[data-voice-level]')) b.setAttribute('aria-pressed',String(Number(b.dataset.voiceLevel)===level));
 }
 
-export const settingsTitles={settings:'设置',agent:'Agent 中心',personalize:'个性化',auth:'系统与授权管理',appearance:'外观与偏好',notices:'通知管理',background:'后台与巡检',
+export const settingsTitles={settings:'设置',agent:'Agent 中心',workspace:'技能、规则与记忆',personalize:'个性化',auth:'系统与授权管理',appearance:'外观与偏好',notices:'通知管理',background:'后台与巡检',
   privacy:'隐私与安全',storage:'存储与备份',capabilities:'Agent 能力与反馈',diagnostics:'日志诊断',general:'通用设置',about:'关于与更新'};
 const version=APP_VERSION;
 const icon=shape=>createElement(shape,{'aria-hidden':'true','stroke-width':1.7}).outerHTML;
@@ -346,16 +347,112 @@ function agentPage(net) {
       </div>`),
     // 技能、规则与记忆
     section('技能、规则与记忆',
-      `<div class="agent-ws">` +
-        `<div class="sys-item agent-ws-row" id="agent-ws-rules">${glyph(FileText,'blue')}<span class="sys-label"><strong>项目规则</strong><small>AGENTS.md / CLAUDE.md</small></span><span class="sys-value">读取中…</span></div>` +
-        `<div class="sys-item agent-ws-row" id="agent-ws-skills">${glyph(Sparkles,'violet')}<span class="sys-label"><strong>技能包</strong><small>skills/</small></span><span class="sys-value">读取中…</span></div>` +
-        `<div class="sys-item agent-ws-row" id="agent-ws-memory">${glyph(Database,'teal')}<span class="sys-label"><strong>长期记忆</strong><small>MEMORY.md</small></span><span class="sys-value">读取中…</span></div>` +
-      `</div><p class="sys-note agent-ws-note">工作副本 skills/ 目录下的说明文件<span class="agent-ws-help">${help('workspace')}</span></p>`),
+      `<button type="button" class="sys-item agent-ws-row" data-sys="open-workspace" data-ws-go="rules">${glyph(FileText,'blue')}<span class="sys-label"><strong>项目规则</strong><small>AGENTS.md / CLAUDE.md</small></span><span class="sys-value" id="agent-ws-rules">读取中…</span>${icon(ChevronRight)}</button>` +
+      `<button type="button" class="sys-item agent-ws-row" data-sys="open-workspace" data-ws-go="skills">${glyph(Sparkles,'violet')}<span class="sys-label"><strong>技能包</strong><small>skills/</small></span><span class="sys-value" id="agent-ws-skills">读取中…</span>${icon(ChevronRight)}</button>` +
+      `<button type="button" class="sys-item agent-ws-row" data-sys="goto-memory">${glyph(Database,'teal')}<span class="sys-label"><strong>长期记忆</strong><small>MEMORY.md</small></span><span class="sys-value" id="agent-ws-memory">读取中…</span>${icon(ChevronRight)}</button>` +
+      `<p class="sys-note agent-ws-note">点开可查看、编辑或删除<span class="agent-ws-help">${help('workspace')}</span></p>`),
     // 能力与反馈
     section('能力与反馈',
       row('Agent 能力清单与反馈', `已实现 ${stats.ready} 项`, 'navigate', '', ShieldCheck, 'blue', 'data-q-tool="capabilities"'))
   ].join('');
 }
+// ============================================================
+// Agent 中心 → 「技能、规则与记忆」子页面
+// ============================================================
+function _miniEsc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+function wsRulesCard(ctx) {
+  return `<section class="sys-section"><h3 class="chengkong-section">项目规则</h3><div class="chengkong-group ws-card">
+    <div class="ws-meta"><span>${ctx.rulesFile ? _miniEsc(ctx.rulesFile) : '未设置'}</span><span>${ctx.rules ? ctx.rules.split('\n').length + ' 行' : ''}</span></div>
+    <textarea id="ws-rules-text" class="ws-textarea" rows="8" placeholder="这里可以写项目规则（会写进工作副本的 AGENTS.md）">${_miniEsc(ctx.rules || '')}</textarea>
+    <div class="ws-actions"><button type="button" class="sys-hero-btn is-primary" data-ws="save-rules">保存规则</button></div>
+  </div></section>`;
+}
+
+function wsSkillItem(it) {
+  const desc = it.description || '（无说明）';
+  const short = desc.length > 46 ? desc.slice(0, 46) + '…' : desc;
+  return `<details class="ck detail-item skill-item" data-skill-dir="${_miniEsc(it.dir)}">
+    <summary><span class="ck-main"><strong>${_miniEsc(it.name)}</strong><small>${_miniEsc(short)}</small></span>${icon(ChevronRight)}</summary>
+    <div class="ck-body">
+      <div class="skill-sec"><span class="skill-sec-t">中文说明</span><p class="skill-zh" data-skill-zh>${_miniEsc(it.zh || '')}</p></div>
+      <div class="skill-sec"><span class="skill-sec-t">原 skill 提示词</span><pre class="skill-raw">${_miniEsc(it.raw && it.raw.length > 4000 ? it.raw.slice(0, 4000) + '\n…（已截断）' : (it.raw || ''))}</pre></div>
+      <div class="skill-ops"><button type="button" class="ws-btn" data-ws="skill-zh" data-dir="${_miniEsc(it.dir)}">生成中文说明</button><button type="button" class="ws-btn is-danger" data-ws="skill-del" data-dir="${_miniEsc(it.dir)}">删除技能</button></div>
+    </div>
+  </details>`;
+}
+
+function wsSkillsCard(items) {
+  if (!items.length) return `<section class="sys-section"><h3 class="chengkong-section">技能包</h3><div class="chengkong-group ws-card"><p class="sys-note">还没有技能包。到对话里说「找个技能装上」即可。</p></div></section>`;
+  return `<section class="sys-section"><h3 class="chengkong-section">技能包（${items.length}）</h3>${items.map(wsSkillItem).join('')}</section>`;
+}
+
+function wsMemoryCard(ctx) {
+  const n = (ctx.memory || '').split('\n').filter(l => /^- \[/.test(l.trim())).length;
+  return `<section class="sys-section"><h3 class="chengkong-section">长期记忆</h3><div class="chengkong-group ws-card">
+    <p class="ws-meta"><span>共 ${n} 条记忆</span></p>
+    <p class="sys-note">长期记忆在「个性化 → 长期记忆」里查看或编辑。</p>
+    <div class="ws-actions"><button type="button" class="sys-hero-btn is-primary" data-ws="goto-memory">打开长期记忆</button></div>
+  </div></section>`;
+}
+
+function workspacePage() {
+  return `<div class="ws-page">
+    <div id="ws-rules-host">${wsRulesCard({ rules: '', rulesFile: '' })}</div>
+    <div id="ws-skills-host">${wsSkillsCard([])}</div>
+    <div id="ws-memory-host">${wsMemoryCard({})}</div>
+  </div>`;
+}
+
+const SKILL_ZH_KEY = 'pocket.skill.zh.v1';
+function readSkillZh() { try { return JSON.parse(localStorage.getItem(SKILL_ZH_KEY) || '{}') || {}; } catch { return {}; } }
+function saveSkillZh(map) { try { localStorage.setItem(SKILL_ZH_KEY, JSON.stringify(map)); } catch {} }
+
+async function genSkillZh(name, raw) {
+  const cache = readSkillZh();
+  const key = `${name}@${raw.length}`;
+  if (cache[key]?.zh) return cache[key].zh;
+  try {
+    const relay = JSON.parse(localStorage.getItem('frame_relay_v1') || 'null');
+    const stations = Array.isArray(relay?.stations) ? relay.stations : [];
+    const st = stations.find(s => s.id === relay?.activeStationId) || stations[0];
+    const base = String(st?.baseUrl || '').replace(/\/+$/, '');
+    if (!base || !st?.apiKey) return '';
+    const endpoint = /\/v\d+(?:beta)?(?:\/openai)?$/i.test(base) ? base + '/chat/completions' : base + '/v1/chat/completions';
+    const res = await probeHttp({
+      url: endpoint, method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + st.apiKey },
+      body: JSON.stringify({
+        model: st.activeModel, temperature: 0.2, max_tokens: 600, stream: false,
+        messages: [
+          { role: 'system', content: '你是中文技术编辑。用 2-4 句简洁中文说明这个技能是干什么的、什么时候用、需要什么环境或前提；不要逐句翻译，不要 markdown 标题，不要英文长句。' },
+          { role: 'user', content: `技能名称：${name}\n原文：\n${String(raw || '').slice(0, 3000)}` }
+        ]
+      }),
+      timeoutMs: 45000, maxBodyBytes: 512 * 1024
+    });
+    if (!res?.ok) return '';
+    const j = JSON.parse(res.body || '{}');
+    const zh = String(j?.choices?.[0]?.message?.content || '').trim();
+    if (zh) { cache[key] = { zh, at: Date.now() }; saveSkillZh(cache); }
+    return zh;
+  } catch { return ''; }
+}
+
+async function loadSkillItems() {
+  const installed = await listInstalledSkills();
+  const out = [];
+  for (const it of installed) {
+    if (it.scope === 'project') continue;
+    const raw = await readWorkspaceFile(it.path);
+    const sk = raw ? await readSkill(it.path) : null;
+    const desc = sk?.description || '';
+    const zh = (readSkillZh()[`${it.name}@${raw.length}`] || {}).zh || '';
+    out.push({ dir: it.name, name: sk?.name || it.name, description: desc, raw, zh });
+  }
+  return out;
+}
+
 function authPage(st, p) {
   const s = st || {};
   const pref = p || prefs();
@@ -588,7 +685,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
     const lastScroll=keep?root.scrollTop:0;
     const p=prefs(),data=net.getHomeData(),mobile=onDevice();
     const draw=(d,status)=>({
-      settings:()=>home(p,data.alerts,net),agent:()=>agentPage(net),personalize:()=>personalizePage(),auth:()=>authPage(d,p),appearance:()=>appearance(p),general:()=>general(p),
+      settings:()=>home(p,data.alerts,net),agent:()=>agentPage(net),workspace:()=>workspacePage(),personalize:()=>personalizePage(),auth:()=>authPage(d,p),appearance:()=>appearance(p),general:()=>general(p),
       privacy:()=>privacy(p,d),notices:()=>notices(p,data.alerts,status,net.notices.native()),
       background:()=>background(net.getBentoSummaries().groups,d),capabilities:()=>capabilitiesPage(),diagnostics:()=>diagnosticsPage(d),about,storage
     })[name]();
@@ -623,7 +720,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
         try {
           const ctx = await loadWorkspaceContext();
           if (!active()) return;
-          const setVal = (sel, text, meta='') => { const el = pane.querySelector(sel + ' .sys-value'); if (el) el.textContent = text; if (meta) { const row = pane.querySelector(sel); if (row) row.title = meta; } };
+          const setVal = (id, text, meta='') => { const el = pane.querySelector('#' + id.replace(/^#/, '')) || pane.querySelector(id + ' .sys-value'); if (el) el.textContent = text; if (meta) { const row = el?.closest('[data-ws-go]') || el?.closest('button'); if (row) row.title = meta; } };
           setVal('#agent-ws-rules', ctx.rulesFile ? `已加载 ${ctx.rules.split('\n').length} 行` : '未设置', ctx.rulesFile || '');
           const skillNames = ctx.skills.map(s => s.name).filter(Boolean);
           setVal('#agent-ws-skills', skillNames.length ? `${skillNames.length} 个` : '暂无', skillNames.join('、'));
@@ -637,9 +734,56 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
         }
       })();
     }
+    if (name === 'workspace') {
+      void (async () => {
+        try {
+          const ctx = await loadWorkspaceContext();
+          if (!active()) return;
+          const rulesHost = pane.querySelector('#ws-rules-host');
+          if (rulesHost) rulesHost.innerHTML = wsRulesCard({ rules: ctx.rules || '', rulesFile: ctx.rulesFile || '' });
+          const memHost = pane.querySelector('#ws-memory-host');
+          if (memHost) memHost.innerHTML = wsMemoryCard({ memory: ctx.memory || '' });
+          const skillsHost = pane.querySelector('#ws-skills-host');
+          if (skillsHost) {
+            const items = await loadSkillItems();
+            if (!active()) return;
+            skillsHost.innerHTML = wsSkillsCard(items);
+            // 对没有中文说明的技能，后台逐个生成（最多 2 个并发，避免卡）
+            const todo = items.filter(it => !it.zh && it.raw);
+            (async () => {
+              for (const it of todo) {
+                if (!active()) break;
+                const zh = await genSkillZh(it.name, it.raw);
+                if (!active()) break;
+                if (zh) {
+                  const el = pane.querySelector(`.skill-item[data-skill-dir="${CSS.escape(it.dir)}"] [data-skill-zh]`);
+                  if (el) el.textContent = zh;
+                }
+              }
+            })();
+          }
+          // 默认滚动到选中的区块
+          const go = window.__wsGo || 'rules';
+          window.__wsGo = '';
+          const target = go === 'skills' ? pane.querySelector('#ws-skills-host') : go === 'memory' ? pane.querySelector('#ws-memory-host') : pane.querySelector('#ws-rules-host');
+          if (target) setTimeout(() => { try { target.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch { /* ignore */ } }, 120);
+        } catch (e) { showToast('读取技能/规则失败：' + (e?.message || '未知错误'), true); }
+      })();
+    }
     if (name === 'personalize') {
       // 回复风格下拉改用应用内统一的选择弹窗（与大模型/对话服务里的下拉同款），不用系统原生单选框
       bindChoices(pane);
+      // 从「技能、规则与记忆 → 长期记忆」跳过来时，定位到长期记忆并高亮
+      if (window.__pendingPersFocus === 'memory') {
+        window.__pendingPersFocus = '';
+        setTimeout(() => {
+          const card = pane.querySelector('[data-pers-card="memory"]');
+          if (!card) return;
+          try { card.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch { /* ignore */ }
+          card.classList.add('ws-flash');
+          setTimeout(() => card.classList.remove('ws-flash'), 1800);
+        }, 200);
+      }
       void (async () => {
         const memEl = pane.querySelector('#pers-memory');
         try {
@@ -1028,6 +1172,44 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
         showVoiceHelpDialog(button.dataset.sysHelp);
         return;
       }
+      // 「技能、规则与记忆」子页面的操作按钮（data-ws=…）
+      if (button.dataset.ws) {
+        const wsAct = button.dataset.ws;
+        const dir = button.dataset.dir || '';
+        if (wsAct === 'save-rules') {
+          const ta = pane.querySelector('#ws-rules-text');
+          if (!ta) return;
+          const val = String(ta.value || '').replace(/\r\n/g, '\n');
+          try {
+            const r = await DevTools.writeFile({ path: 'AGENTS.md', content: val, overwrite: true });
+            if (!r?.ok) { showToast('保存失败：' + (r?.error || '未知错误'), true); return; }
+            showToast('项目规则已保存到工作副本 AGENTS.md');
+          } catch (e) { showToast('保存失败：' + (e?.message || '未知错误'), true); }
+          return;
+        }
+        if (wsAct === 'skill-del') {
+          if (!dir) return;
+          if (!await confirmAction('删除这个技能？', dir, '会删除工作副本 skills/' + dir + '/SKILL.md（删除前自动备份），删掉后「可用技能」里不再出现。', '删除')) return;
+          const r = await removeSkill(dir);
+          if (!r?.ok) { showToast(r?.error || '删除失败', true); return; }
+          showToast('已删除技能：' + dir);
+          redraw();
+          return;
+        }
+        if (wsAct === 'skill-zh') {
+          if (!dir) return;
+          const raw = await readWorkspaceFile('skills/' + dir + '/SKILL.md');
+          if (!raw) { showToast('读取技能原文失败', true); return; }
+          const zh = await genSkillZh(dir, raw);
+          if (!zh) { showToast('生成中文说明失败（请检查站点模型是否可用）', true); return; }
+          const el = pane.querySelector('.skill-item[data-skill-dir="' + CSS.escape(dir) + '"] [data-skill-zh]');
+          if (el) el.textContent = zh;
+          showToast('已生成中文说明');
+          return;
+        }
+        if (wsAct === 'goto-memory') { window.__pendingPersFocus = 'memory'; navigate('personalize', button); return; }
+        return;
+      }
       const {sys:action,switch:key,prefChoice,value,qTool}=button.dataset;
       button.disabled=true;
       try{
@@ -1138,6 +1320,22 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
         }
         switch(action) {
           case 'navigate': navigate(qTool,button);break;
+          case 'open-workspace': {
+            window.__wsGo = button.dataset.wsGo || 'rules';
+            navigate('workspace', button);
+            break;
+          }
+          case 'goto-memory': {
+            // 跳到「个性化」，定位到长期记忆
+            window.__pendingPersFocus = 'memory';
+            navigate('personalize', button);
+            break;
+          }
+          case 'agent-goto-memory': {
+            window.__pendingPersFocus = 'memory';
+            navigate('personalize', button);
+            break;
+          }
           case 'agent-open-allfiles': await openAllFilesSettings();break;
           case 'agent-dev-import': {
             const r = await importWorkspace();

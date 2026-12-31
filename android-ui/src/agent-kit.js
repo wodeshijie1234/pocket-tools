@@ -170,7 +170,16 @@ async function listSkillFiles(root = '') {
   } catch { return []; }
 }
 
-async function readSkill(rel, root = '') {
+
+// 读取工作副本/项目根里的文件原文（不剥行号、不解析），供设置页编辑规则、查看 SKILL.md 用
+export async function readWorkspaceFile(path, root = '') {
+  try {
+    const r = await DevTools.readFile({ path, start: 1, limit: 240, ...(root ? { root } : {}) });
+    if (!r?.ok) return '';
+    return stripLineNumbers(r.text || '');
+  } catch { return ''; }
+}
+export async function readSkill(rel, root = '') {
   const text = await readWorkspaceText(rel, 240, root);
   if (!text.trim()) return null;
   const { meta, body } = parseFrontmatter(text);
