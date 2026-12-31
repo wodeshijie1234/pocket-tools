@@ -1862,7 +1862,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     pop.innerHTML = `${isWork ? `<button type="button" class="more-pop-item" data-mp="modify">${icon(Pencil)}<span>修改</span></button>` : ''}`
       + `<button type="button" class="more-pop-item" data-mp="open">${icon(Folder)}<span>用其他应用打开</span></button>`
       + `<button type="button" class="more-pop-item" data-mp="share">${icon(Share2)}<span>分享</span></button>`;
-    document.body.appendChild(pop);
+    // 若触发按钮在 modal dialog（top layer）里，菜单必须挂进同一个 dialog，否则会被盖住点不到
+    const popHost = anchorEl.closest('dialog[open]') || document.body;
+    popHost.appendChild(pop);
     pop.style.position = 'fixed';
     pop.style.visibility = 'hidden';
     const ar = anchorEl.getBoundingClientRect();
@@ -1913,6 +1915,329 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   }
 
   // App 内直接渲染打开（点按卡片）：html/svg/md/txt 系、office 三件套（docx 渲染正文、xlsx 渲染表格、pptx 按页文本）、pdf 逐页渲染、图片
+  // ===== PPTX 真版式渲染辅助：canvas 形状层（母版+版式+本页）+ HTML 文本层（可长按选中/复制）=====
+  function pptxPageDom(page) {
+    // 固定按页面原始像素宽排版（字号 10-30px，避开 Android WebView 最小字号 ~9px 的限制），
+    // 再用 CSS transform 等比缩放到容器宽度：视觉与 PowerPoint 一致，文字仍可长按选中/复制。
+    const PX_W = Math.max(1000, page.width || 1200);
+    const ratio = (page.height || Math.round(PX_W * 9 / 16)) / (page.width || 1200);
+    const PX_H = Math.round(PX_W * ratio);
+    const frame = document.createElement('div');
+    frame.className = 'pptp-frame';
+    const el = document.createElement('div');
+    el.className = 'pptp-page';
+    el.dataset.page = String(page.index);
+    el.style.width = PX_W + 'px';
+    el.style.height = PX_H + 'px';
+    const base = document.createElement('img');
+    base.className = 'pptp-base'; base.draggable = false; base.alt = `第 ${page.index} 页`; base.src = page.shapes || '';
+    el.appendChild(base);
+    const layer = document.createElement('div');
+    layer.className = 'pptp-texts';
+    const scale = PX_W / (page.width || 1200);
+    for (const tb of page.texts || []) {
+      const box = document.createElement('div');
+      box.className = 'pptp-tb';
+      box.style.left = ((tb.x + tb.ix) * 100) + '%';
+      box.style.top = ((tb.y + tb.iy) * 100) + '%';
+      box.style.width = (tb.iw * 100) + '%';
+      box.style.height = (tb.ih * 100) + '%';
+      box.style.justifyContent = tb.anchor === 'ctr' ? 'center' : (tb.anchor === 'b' ? 'flex-end' : 'flex-start');
+      for (const p of tb.paras || []) {
+        const pd = document.createElement('div');
+        pd.className = 'pptp-p';
+        pd.style.textAlign = p.algn === 'ctr' ? 'center' : (p.algn === 'r' ? 'right' : 'left');
+        if (p.lh) pd.style.lineHeight = String(p.lh);
+        if (p.sb) pd.style.marginTop = Math.max(0, p.sb * scale).toFixed(2) + 'px';
+        if (p.bullet) { const b = document.createElement('span'); b.textContent = p.bullet + ' '; pd.appendChild(b); }
+        for (const r of p.runs || []) {
+          if (r.br || r.t === '\n') { pd.appendChild(document.createElement('br')); continue; }
+          const sp = document.createElement('span');
+          sp.textContent = r.t;
+          if (r.px) sp.style.fontSize = Math.max(10, r.px * scale).toFixed(2) + 'px';
+          if (r.b) sp.style.fontWeight = '700';
+          if (r.c) sp.style.color = '#' + r.c;
+          pd.appendChild(sp);
+        }
+        box.appendChild(pd);
+      }
+      layer.appendChild(box);
+    }
+    el.appendChild(layer);
+    frame.appendChild(el);
+    const update = () => {
+      const w = frame.clientWidth; if (!(w > 0)) return;
+      const k = w / PX_W;
+      el.style.transform = `scale(${k})`;
+      frame.style.height = Math.round(PX_H * k) + 'px';
+    };
+    if (window.ResizeObserver) { try { const ro = new ResizeObserver(update); ro.observe(frame); } catch { requestAnimationFrame(update); } } else requestAnimationFrame(update);
+    requestAnimationFrame(update);
+    update();
+    return frame;
+  }
+
+  function mountPptxPages(res) {
+    const wrap = document.createElement('div');
+    wrap.className = 'viewer-scroll viewer-pptx';
+    for (const pg of (res.pages || [])) {
+      const sec = document.createElement('div');
+      sec.className = 'pptp-pagewrap';
+      const no = document.createElement('div');
+      no.className = 'pptp-pageno';
+      no.textContent = `第 ${pg.index} 页`;
+      sec.appendChild(no);
+      sec.appendChild(pptxPageDom(pg));
+      wrap.appendChild(sec);
+    }
+    return wrap;
+  }
+
+  // 在 canvas 上叠加标记（矩形框/整页框/说明条）
+  function paintMarkOverlay(ctx, W, H, marks) {
+    const labels = [];
+    for (const mk of (marks || [])) {
+      if (mk.type === 'rect' && mk.rect) {
+        const x = mk.rect.x * W, y = mk.rect.y * H, w = mk.rect.w * W, h = mk.rect.h * H;
+        ctx.fillStyle = 'rgba(43,110,240,0.16)'; ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = '#2b6ef0'; ctx.lineWidth = 3; ctx.setLineDash([8, 5]);
+        ctx.strokeRect(Math.max(1, x), Math.max(1, y), Math.max(1, w), Math.max(1, h)); ctx.setLineDash([]);
+        labels.push(`框选(${Math.round(mk.rect.x * 100)}%,${Math.round(mk.rect.y * 100)}% ${Math.round(mk.rect.w * 100)}%×${Math.round(mk.rect.h * 100)}%)`);
+      } else if (mk.type === 'page') {
+        ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 5; ctx.strokeRect(3, 3, W - 6, H - 6);
+        labels.push('整页修改');
+      } else if (mk.type === 'text') {
+        labels.push(`选中「${String(mk.text || '').replace(/\s+/g, ' ').slice(0, 18)}」`);
+      }
+    }
+    if (labels.length) {
+      const fs = Math.max(12, Math.round(W / 40));
+      ctx.font = `700 ${fs}px "Noto Sans SC","Microsoft YaHei",sans-serif`;
+      const txt = '标记：' + labels.join('；');
+      const tw = Math.min(W - 16, ctx.measureText(txt).width + 20);
+      const by = H - fs * 2.1;
+      ctx.fillStyle = 'rgba(17,24,39,0.86)'; ctx.fillRect(8, by, tw, fs * 1.75);
+      ctx.fillStyle = '#fff'; ctx.fillText(txt, 16, by + fs * 1.15, tw - 12);
+    }
+  }
+  function loadImageUrl(url) {
+    return new Promise((resolve) => { const im = new Image(); im.onload = () => resolve(im); im.onerror = () => resolve(null); im.src = url; });
+  }
+  // pptx 页面截图（含近似文字 + 标记叠加），供修改请求携带「当前修改页面的标记截图」
+  async function snapshotPptxPage(page, marks) {
+    const W = page.width || 1000, H = page.height || Math.round(W * 9 / 16);
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const ctx = c.getContext('2d');
+    if (!ctx) return '';
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+    if (page.shapes) { const im = await loadImageUrl(page.shapes); if (im) { try { ctx.drawImage(im, 0, 0, W, H); } catch { /* ignore */ } } }
+    // 近似文字（供模型/用户辨识页面，位置与页面文本层一致）
+    for (const tb of page.texts || []) {
+      const bx = (tb.x + tb.ix) * W, by = (tb.y + tb.iy) * H, bw = Math.max(8, tb.iw * W), bh = tb.ih * H;
+      const lines = [];
+      for (const p of tb.paras || []) {
+        const segs = [];
+        for (const r of p.runs || []) { if (!r.t) continue; segs.push({ t: r.t, px: Math.max(8, r.px || 11), b: r.b, color: r.c ? '#' + r.c : '#111827' }); }
+        if (!segs.length) continue;
+        const fs = segs[0].px;
+        const fontFor = (sg) => `${sg.b ? '700' : '400'} ${sg.px}px "Noto Sans SC","Microsoft YaHei",sans-serif`;
+        ctx.font = fontFor(segs[0]);
+        let line = '', cur = segs[0];
+        for (const sg of segs) {
+          for (const ch of String(sg.t)) {
+            ctx.font = fontFor(sg);
+            if (line && ctx.measureText(line + ch).width > bw) { lines.push({ text: line, font: fontFor(cur), color: cur.color, px: cur.px }); line = ch; cur = sg; }
+            else { if (!line) cur = sg; line += ch; }
+          }
+        }
+        if (line) lines.push({ text: line, font: fontFor(cur), color: cur.color, px: cur.px });
+      }
+      if (!lines.length) continue;
+      const total = lines.reduce((n, ln) => n + ln.px * 1.2, 0);
+      let ty = tb.anchor === 'ctr' ? by + (bh - total) / 2 : (tb.anchor === 'b' ? by + bh - total : by);
+      const algn = tb.paras?.[0]?.algn || 'l';
+      for (const ln of lines) {
+        ctx.font = ln.font; ctx.fillStyle = ln.color;
+        const wpx = ctx.measureText(ln.text).width;
+        const tx = algn === 'ctr' ? bx + Math.max(0, (bw - wpx) / 2) : (algn === 'r' ? bx + Math.max(0, bw - wpx) : bx);
+        ctx.fillText(ln.text, tx, ty + ln.px * 0.95, bw);
+        ty += ln.px * 1.2;
+      }
+    }
+    paintMarkOverlay(ctx, W, H, marks);
+    try { return c.toDataURL('image/jpeg', 0.82); } catch { return ''; }
+  }
+  // 位图（图片/SVG 栅格）截图 + 标记叠加
+  async function snapshotRaster(img, marks) {
+    if (!img || !img.naturalWidth) return '';
+    const W = Math.min(1280, img.naturalWidth), H = Math.round(W * img.naturalHeight / img.naturalWidth);
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const ctx = c.getContext('2d');
+    if (!ctx) return '';
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+    try { ctx.drawImage(img, 0, 0, W, H); } catch { /* ignore */ }
+    paintMarkOverlay(ctx, W, H, marks);
+    try { return c.toDataURL('image/jpeg', 0.82); } catch { return ''; }
+  }
+  // 手势：长按(320ms)不放 → 保持原生选字/复制；长按后拖动 → 蚂蚁线框选
+  function bindHostMarquee(host, antsHost, onRect, opts = {}) {
+    let timer = null, start = null, active = false, svgEl = null, rectEl = null;
+    const frameOf = opts.frame || (() => antsHost.getBoundingClientRect());
+    const clientOf = (e) => { const t = e.touches ? (e.touches[0] || e.changedTouches?.[0]) : e; return { x: t.clientX, y: t.clientY }; };
+    const local = (p) => { const ar = antsHost.getBoundingClientRect(); return { x: p.x - ar.left, y: p.y - ar.top }; };
+    const ensure = () => {
+      if (svgEl) return;
+      svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svgEl.setAttribute('class', 'modify-ants');
+      rectEl = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      rectEl.setAttribute('fill', 'rgba(59,130,246,0.12)');
+      svgEl.appendChild(rectEl);
+      antsHost.appendChild(svgEl);
+    };
+    const draw = (a, b) => {
+      const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y), w = Math.abs(b.x - a.x), h = Math.abs(b.y - a.y);
+      rectEl.setAttribute('x', x); rectEl.setAttribute('y', y); rectEl.setAttribute('width', Math.max(2, w)); rectEl.setAttribute('height', Math.max(2, h));
+      return { x, y, w, h };
+    };
+    const cleanup = () => { clearTimeout(timer); start = null; active = false; if (svgEl) { svgEl.remove(); svgEl = null; rectEl = null; } };
+    const down = (e) => {
+      if (e.touches && e.touches.length > 1) { cleanup(); return; }
+      start = clientOf(e); active = false;
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (!start) return; active = true; ensure(); draw(local(start), local(start)); try { navigator.vibrate?.(25); } catch { /* ignore */ } }, 320);
+    };
+    const move = (e) => {
+      if (!start) return;
+      const p = clientOf(e);
+      if (!active) {
+        if (Math.hypot(p.x - start.x, p.y - start.y) > 12) { clearTimeout(timer); start = null; }
+        return;
+      }
+      draw(local(start), local(p));
+      if (e.cancelable) e.preventDefault();
+    };
+    const up = (e) => {
+      clearTimeout(timer);
+      if (!active || !start || !rectEl) { start = null; active = false; return; }
+      const p = clientOf(e);
+      const fr = frameOf();
+      const a = local(start), b = local(p);
+      const box = draw(a, b);
+      cleanup();
+      if (fr.width < 4 || fr.height < 4) return;
+      // 归一化：相对于坐标框（fr 为 client 坐标）
+      const ar = antsHost.getBoundingClientRect();
+      const norm = {
+        x: Math.max(0, Math.min(1, (box.x + ar.left - fr.left) / fr.width)),
+        y: Math.max(0, Math.min(1, (box.y + ar.top - fr.top) / fr.height)),
+        w: Math.max(0.02, Math.min(1, box.w / fr.width)),
+        h: Math.max(0.02, Math.min(1, box.h / fr.height))
+      };
+      if (norm.w < 0.03 || norm.h < 0.03) return;
+      onRect(norm);
+    };
+    host.addEventListener('touchstart', down, { passive: true });
+    host.addEventListener('touchmove', move, { passive: false });
+    host.addEventListener('touchend', up);
+    host.addEventListener('touchcancel', cleanup);
+    host.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  // iframe 内的同一套手势（html/svg 预览）：监听 iframe 文档，蚂蚁线画在父层 overlay
+  function bindIframeMarquee(frame, overlay, onRect) {
+    let timer = null, start = null, active = false, svgEl = null, rectEl = null;
+    const cleanup = () => { clearTimeout(timer); start = null; active = false; if (svgEl) { svgEl.remove(); svgEl = null; rectEl = null; } };
+    const ensure = () => {
+      if (svgEl) return;
+      svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svgEl.setAttribute('class', 'modify-ants');
+      rectEl = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      rectEl.setAttribute('fill', 'rgba(59,130,246,0.12)');
+      svgEl.appendChild(rectEl);
+      overlay.appendChild(svgEl);
+    };
+    const local = (p) => { const fr = frame.getBoundingClientRect(); return { x: p.clientX - fr.left, y: p.clientY - fr.top }; };
+    const draw = (a, b) => {
+      const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y), w = Math.abs(b.x - a.x), h = Math.abs(b.y - a.y);
+      rectEl.setAttribute('x', x); rectEl.setAttribute('y', y); rectEl.setAttribute('width', Math.max(2, w)); rectEl.setAttribute('height', Math.max(2, h));
+      return { x, y, w, h };
+    };
+    const bind = (idoc) => {
+      idoc.addEventListener('touchstart', (e) => {
+        if (e.touches && e.touches.length > 1) { cleanup(); return; }
+        const t = e.touches[0]; start = { clientX: t.clientX, clientY: t.clientY }; active = false;
+        clearTimeout(timer);
+        timer = setTimeout(() => { if (!start) return; active = true; ensure(); draw(local(start), local(start)); try { navigator.vibrate?.(25); } catch { /* ignore */ } }, 320);
+      }, { passive: true });
+      idoc.addEventListener('touchmove', (e) => {
+        if (!start) return;
+        const t = e.touches[0]; const p = { clientX: t.clientX, clientY: t.clientY };
+        if (!active) {
+          if (Math.hypot(p.clientX - start.clientX, p.clientY - start.clientY) > 12) { clearTimeout(timer); start = null; }
+          return;
+        }
+        draw(local(start), local(p));
+        if (e.cancelable) e.preventDefault();
+      }, { passive: false });
+      idoc.addEventListener('touchend', (e) => {
+        clearTimeout(timer);
+        if (!active || !start || !rectEl) { start = null; active = false; return; }
+        const t = (e.changedTouches && e.changedTouches[0]) || start;
+        const p = { clientX: t.clientX, clientY: t.clientY };
+        const fr = frame.getBoundingClientRect();
+        const box = draw(local(start), local(p));
+        cleanup();
+        const norm = {
+          x: Math.max(0, Math.min(1, box.x / fr.width)), y: Math.max(0, Math.min(1, box.y / fr.height)),
+          w: Math.max(0.02, Math.min(1, box.w / fr.width)), h: Math.max(0.02, Math.min(1, box.h / fr.height))
+        };
+        if (norm.w < 0.03 || norm.h < 0.03) return;
+        onRect(norm);
+      });
+      idoc.addEventListener('touchcancel', cleanup);
+    };
+    try { if (frame.contentDocument) bind(frame.contentDocument); } catch { /* ignore */ }
+    frame.addEventListener('load', () => { try { if (frame.contentDocument) bind(frame.contentDocument); } catch { /* ignore */ } });
+  }
+
+  function containRect(img) {
+    const r = img.getBoundingClientRect();
+    const nw = img.naturalWidth || r.width, nh = img.naturalHeight || r.height;
+    if (!nw || !nh || !r.width) return { left: r.left, top: r.top, width: r.width, height: r.height };
+    const s = Math.min(r.width / nw, r.height / nh);
+    const w = nw * s, h = nh * s;
+    return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, width: w, height: h };
+  }
+
+  // 生成「当前修改页面的标记截图」（随修改请求一起发给模型，也在会话里展示）
+  async function buildModifySnapshots(ctxInfo, marks) {
+    const out = [];
+    if (ctxInfo.kind === 'pptx') {
+      const pages = ctxInfo.pptxPages || [];
+      const pageSet = [];
+      const firstPage = pages[0] ? pages[0].index : 0;
+      for (const mk of marks) {
+        const pg = mk.page || firstPage;
+        if (pg && !pageSet.includes(pg)) pageSet.push(pg);
+      }
+      if (!pageSet.length && firstPage) pageSet.push(firstPage);
+      for (const pg of pageSet.slice(0, 4)) {
+        const page = pages.find(p => p.index === pg);
+        if (!page) continue;
+        const u = await snapshotPptxPage(page, marks.filter(mk => (mk.page || firstPage) === pg));
+        if (u) out.push(u);
+      }
+    } else if (ctxInfo.kind === 'image' && ctxInfo.imgEl) {
+      const u = await snapshotRaster(ctxInfo.imgEl, marks);
+      if (u) out.push(u);
+    } else if (ctxInfo.kind === 'visual' && ctxInfo.svgDataUrl) {
+      const im = await loadImageUrl(ctxInfo.svgDataUrl);
+      const u = im ? await snapshotRaster(im, marks) : '';
+      if (u) out.push(u);
+    }
+    return out.filter(Boolean).slice(0, 6);
+  }
+
   async function openOutputViewer(item) {
     const ext = outputExt(item.filename || item.path);
     const dlg = document.createElement('dialog');
@@ -1992,10 +2317,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         body.replaceChildren(frameDoc(xlsxSheetsDoc(r.sheets || [])));
       } else if (ext === 'pptx' || ext === 'pptm') {
         const u8 = await readBin();
-        const op = await import('./office-parse.js');
-        const r = op.parsePptx(u8);
-        if (!r?.ok) throw new Error('解析失败');
-        body.replaceChildren(frameDoc(pptxPagesDoc(r.slides || [])));
+        const pv = await import('./pptx-viewer.js');
+        const res = await pv.renderPptxPages(u8, { width: 1200 });
+        if (!res?.pages?.length) throw new Error('渲染失败');
+        body.replaceChildren(mountPptxPages(res));
       } else if (OUTPUT_PREVIEWABLE.has(ext)) {
         const text = await readOutputText(item);
         body.replaceChildren(frameDoc(outputPreviewDoc(item, text)));
@@ -2083,13 +2408,14 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const kind = modifyKindOf(item.filename);
     const lines = ['【交付物修改请求】', `- 文件：${item.path || item.filename}（${MODIFY_KIND_LABEL[kind] || kind}${meta?.pageInfo ? '，' + meta.pageInfo : ''}）`];
     for (const mk of marks) {
-      if (mk.type === 'page') lines.push(`- 标记：第 ${mk.page} 页（整页要改，页内现有内容见此前 read_office 信息/下方描述）`);
+      if (mk.type === 'page') lines.push(`- 标记：第 ${mk.page} 页（整页要改，页内现有内容参照截图与此前 read_office 信息）`);
       else if (mk.type === 'sheet') lines.push(`- 标记：工作表「${mk.sheet}」（只改这张表）`);
       else if (mk.type === 'rect') {
         const r = mk.rect || {};
-        lines.push(`- 标记：${mk.page ? `第 ${mk.page} 页 ` : '页面'}区域框选（左上 ${Math.round(r.x * 100)}%,${Math.round(r.y * 100)}%；宽 ${Math.round(r.w * 100)}%、高 ${Math.round(r.h * 100)}%）${mk.crop ? '，该区域截图附在本消息后' : ''}`);
+        lines.push(`- 标记：${mk.page ? `第 ${mk.page} 页 ` : '页面'}区域框选（左上 ${Math.round(r.x * 100)}%,${Math.round(r.y * 100)}%；宽 ${Math.round(r.w * 100)}%、高 ${Math.round(r.h * 100)}%）`);
       } else if (mk.type === 'text') lines.push(`- 标记：${mk.page ? `第 ${mk.page} 页 ` : ''}选中文字「${String(mk.text || '').slice(0, 120)}」`);
     }
+    if (meta?.snapCount) lines.push(`- 附图：本消息后附 ${meta.snapCount} 张「当前修改页面的标记截图」（蓝框=框选区域，红框=整页修改），按图定位标记位置。`);
     lines.push(`- 修改指令：${instruction}`);
     lines.push('- 执行要求：必须实际调用工具完成修改并保存成功，才算完成——严禁只在回复里描述改动而不调用工具；工具没执行成功不得声称已改好。PPT 用 pptx_replace_slides 只替换标记页（承接该页原有内容）；html/svg/文本必须调用 apply_patch 精准修改标记处；Excel 用 save_file 只重做标记的工作表。除标记处外其余部分保持原样、不要重新生成整份文件；除非内容上下文必须联动，不要动没有标记的页。改完保存（覆盖需 overwrite:true 或另存），最后用一两句话向用户汇报改动，不要在回复里贴整份源码或 diff 全文。');
     return lines.join('\n');
@@ -2118,10 +2444,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         <div class="html-fs-acts"><button type="button" class="html-fs-close" aria-label="关闭修改">关闭</button></div></header>
       <div class="modify-body">
         <div class="modify-stage-wrap">
-          <div class="modify-mode" hidden>
-            <button type="button" class="is-on" data-mmode="rect">框选区域</button>
-            <button type="button" data-mmode="text">选择文字</button>
-          </div>
+          <p class="modify-hint">点页签「整页修改」标记整页；长按文字可选中（可复制）并标记；长按后拖动可拉蚂蚁线框选区域。</p>
           <div class="modify-stage"><p class="output-preview-msg">加载中…</p></div>
         </div>
         <div class="modify-marks"><p class="modify-marks-empty">还没有标记。长按拖动画框，或长按选择文字；也可以直接在下方写修改要求。</p></div>
@@ -2132,7 +2455,6 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       </footer>`;
     const stage = dlg.querySelector('.modify-stage');
     const marksEl = dlg.querySelector('.modify-marks');
-    const modeEl = dlg.querySelector('.modify-mode');
     dlg.querySelector('.html-fs-close').onclick = () => dlg.close();
     dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
     dlg.onclose = () => { cleanupSelection(); dlg.remove(); };
@@ -2140,22 +2462,20 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
 
     const marks = [];
-    const repaintMarks = () => { marksEl.innerHTML = renderMarksList(marks); };
+    const ctxInfo = { kind, pptxPages: null, imgEl: null, svgDataUrl: '' };
+    const repaintMarks = () => {
+      marksEl.innerHTML = renderMarksList(marks);
+      stage.querySelectorAll('.modify-pptp-card').forEach(card => {
+        const page = Number(card.dataset.page);
+        card.classList.toggle('is-marked', marks.some(mk => (mk.type === 'page' || mk.type === 'rect' || mk.type === 'text') && mk.page === page));
+      });
+    };
     marksEl.onclick = (e) => {
       const del = e.target.closest('[data-mark-del]');
       if (del) { marks.splice(Number(del.dataset.markDel), 1); repaintMarks(); }
     };
 
-    let mode = 'rect';
-    const setMode = (m) => {
-      mode = m;
-      modeEl.querySelectorAll('[data-mmode]').forEach(b => b.classList.toggle('is-on', b.dataset.mmode === m));
-      const overlay = stage.querySelector('.modify-overlay');
-      if (overlay) overlay.style.pointerEvents = m === 'rect' ? 'auto' : 'none';
-    };
-    modeEl.onclick = (e) => { const b = e.target.closest('[data-mmode]'); if (b) setMode(b.dataset.mmode); };
-
-    // 选文字：主文档 selectionchange（pptx 页文本 / xlsx 表文本 / 纯文本 pre 都在主文档里）
+    // 选文字：主文档 selectionchange（pptx 页文本层 / xlsx 表文本 / 纯文本 pre）
     let selTimer = null, lastSelText = '';
     const onSelection = () => {
       const sel = window.getSelection();
@@ -2163,133 +2483,79 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       if (!txt || txt === lastSelText || txt.length < 2 || txt.length > 400) return;
       const node = sel.anchorNode;
       if (!node || !dlg.contains(node.nodeType === 1 ? node : node.parentNode)) return;
-      const pageBox = node.nodeType === 1 ? node : node.parentNode;
-      const host = pageBox && pageBox.closest ? pageBox.closest('.modify-pagetext') : null;
+      const el = node.nodeType === 1 ? node : node.parentNode;
+      const host = el && el.closest ? el.closest('.modify-pptp-card, .modify-pagetext') : null;
       const page = host ? Number(host.dataset.page || 0) : 0;
       lastSelText = txt;
       marks.push({ type: 'text', text: txt, page: page > 0 ? page : undefined });
       repaintMarks();
       try { sel.removeAllRanges(); } catch { /* ignore */ }
-      showToast('已标记选中文字');
+      showToast('已标记选中文字（可长按复制）');
     };
     const scheduleSel = () => { clearTimeout(selTimer); selTimer = setTimeout(onSelection, 500); };
     document.addEventListener('selectionchange', scheduleSel);
     const cleanupSelection = () => { document.removeEventListener('selectionchange', scheduleSel); clearTimeout(selTimer); };
 
-    // 蚂蚁线框选：长按 300ms 拖动画框（overlay 盖在预览上）
-    const bindMarquee = (overlay) => {
-      let timer = null, startPt = null, active = false, rectEl = null, svgEl = null;
-      const stageRect = () => overlay.getBoundingClientRect();
-      const pt = (e) => { const r = stageRect(); const t = e.touches ? e.touches[0] : e; return { x: t.clientX - r.left, y: t.clientY - r.top, r }; };
-      const ensureAnts = () => {
-        if (svgEl) return;
-        svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svgEl.setAttribute('class', 'modify-ants');
-        rectEl = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-        rectEl.setAttribute('fill', 'rgba(59,130,246,0.10)');
-        svgEl.appendChild(rectEl);
-        overlay.appendChild(svgEl);
-      };
-      const draw = (p0, p1) => {
-        const x = Math.min(p0.x, p1.x), y = Math.min(p0.y, p1.y);
-        const w = Math.abs(p1.x - p0.x), h = Math.abs(p1.y - p0.y);
-        rectEl.setAttribute('x', x); rectEl.setAttribute('y', y);
-        rectEl.setAttribute('width', Math.max(2, w)); rectEl.setAttribute('height', Math.max(2, h));
-        return { x, y, w, h };
-      };
-      const down = (e) => {
-        if (mode !== 'rect') return;
-        startPt = pt(e); active = false;
-        clearTimeout(timer);
-        timer = setTimeout(() => { active = true; ensureAnts(); draw(startPt, startPt); try { navigator.vibrate?.(25); } catch { /* ignore */ } }, 300);
-        if (e.cancelable) e.preventDefault();
-      };
-      const move = (e) => {
-        if (!startPt) return;
-        const p = pt(e);
-        if (!active && Math.hypot(p.x - startPt.x, p.y - startPt.y) > 12) { clearTimeout(timer); return; }
-        if (active) { draw(startPt, p); if (e.cancelable) e.preventDefault(); }
-      };
-      const up = async (e) => {
-        clearTimeout(timer);
-        if (!active || !startPt || !rectEl) { startPt = null; active = false; return; }
-        const p = pt(e);
-        const box = draw(startPt, p);
-        const r = stageRect();
-        const norm = { x: Math.max(0, Math.min(1, box.x / r.width)), y: Math.max(0, Math.min(1, box.y / r.height)), w: Math.max(0.02, Math.min(1, box.w / r.width)), h: Math.max(0.02, Math.min(1, box.h / r.height)) };
-        startPt = null; active = false;
-        if (norm.w < 0.03 || norm.h < 0.03) { svgEl?.remove(); svgEl = null; rectEl = null; return; }
-        // 已有框选图先移除（只保留标记记录），截图按需裁剪
-        svgEl?.remove(); svgEl = null; rectEl = null;
-        const mk = { type: 'rect', rect: norm };
-        const img = stage.querySelector('img.modify-img');
-        if (img) { mk.crop = await cropDataUrl(img, norm); }
-        else if (kind === 'visual' && outputExt(item.filename) === 'svg') {
-          try {
-            const sm = await import('./svg-render.js');
-            const text = stage.dataset.svgText || '';
-            if (text) {
-              const png = await sm.rasterizeSvgString(text, { maxW: 1200 });
-              if (png?.dataUrl) {
-                const im = new Image();
-                await new Promise((res) => { im.onload = res; im.onerror = res; im.src = png.dataUrl; });
-                if (im.naturalWidth) mk.crop = await cropDataUrl(im, norm);
-              }
-            }
-          } catch { /* ignore */ }
-        }
-        if (pendingModifyImages.length < 4 && mk.crop) pendingModifyImages.push(mk.crop);
-        marks.push(mk);
-        repaintMarks();
-        showToast('已标记区域' + (mk.crop ? '（含截图）' : ''));
-      };
-      overlay.addEventListener('touchstart', down, { passive: false });
-      overlay.addEventListener('touchmove', move, { passive: false });
-      overlay.addEventListener('touchend', up);
-      overlay.addEventListener('touchcancel', () => { clearTimeout(timer); startPt = null; active = false; svgEl?.remove(); svgEl = null; rectEl = null; });
-      overlay.addEventListener('contextmenu', (e) => e.preventDefault());
-    };
-
     try {
-      if (kind === 'pptx' || kind === 'xlsx') {
+      if (kind === 'pptx') {
         const bin = await DevTools.readBinary({ path: item.path, root: item.root || '' });
         if (!bin?.ok) throw new Error(bin?.error || '读取失败');
-        const u8 = Uint8Array.from(atob(String(bin.base64 || '').replace(/^data:[^,]*,/, '')), c => c.charCodeAt(0));
-        const op = await import('./office-parse.js');
-        let entries = [];
-        let pageInfo = '';
-        if (kind === 'pptx') {
-          const parsed = op.parsePptx(u8);
-          entries = (parsed.slides || []).map(sl => ({ key: sl.index, title: sl.title || `第 ${sl.index} 页`, text: sl.text || '' }));
-          pageInfo = `${entries.length} 页`;
-        } else {
-          const parsed = await op.parseXlsx(u8, { maxRows: 120 });
-          entries = (parsed.sheets || []).map(sh => ({ key: sh.name, title: sh.name, text: (sh.text || '').slice(0, 4000) }));
-          pageInfo = `${entries.length} 个工作表`;
+        const u8 = b64ToU8Local(bin.base64);
+        const pv = await import('./pptx-viewer.js');
+        const res = await pv.renderPptxPages(u8, { width: 1200 });
+        if (!res?.pages?.length) throw new Error('渲染失败');
+        ctxInfo.pptxPages = res.pages;
+        stage.innerHTML = `<div class="modify-pptx">${res.pages.map(pg => `
+          <section class="modify-pptp-card" data-page="${pg.index}">
+            <div class="modify-pptp-bar"><span class="modify-pptp-no">第 ${pg.index} 页</span><button type="button" class="modify-page-chip" data-page-chip="${pg.index}">整页修改</button></div>
+            <div class="modify-pptp-host"></div>
+          </section>`).join('')}</div>`;
+        for (const pg of res.pages) {
+          const card = stage.querySelector(`.modify-pptp-card[data-page="${pg.index}"]`);
+          const host = card.querySelector('.modify-pptp-host');
+          host.appendChild(pptxPageDom(pg));
+          const ants = document.createElement('div');
+          ants.className = 'modify-ants-wrap';
+          host.appendChild(ants);
+          bindHostMarquee(host, ants, (norm) => {
+            marks.push({ type: 'rect', page: pg.index, rect: norm });
+            repaintMarks();
+            showToast(`已标记第 ${pg.index} 页区域`);
+          });
         }
+        stage.querySelectorAll('[data-page-chip]').forEach(btn => {
+          btn.onclick = (e) => {
+            e.preventDefault(); e.stopPropagation();
+            const page = Number(btn.dataset.pageChip);
+            const idx = marks.findIndex(mk => mk.type === 'page' && mk.page === page);
+            if (idx >= 0) marks.splice(idx, 1); else marks.push({ type: 'page', page });
+            repaintMarks();
+          };
+        });
+        dlg.dataset.pageInfo = `${res.pages.length} 页`;
+      } else if (kind === 'xlsx') {
+        const bin = await DevTools.readBinary({ path: item.path, root: item.root || '' });
+        if (!bin?.ok) throw new Error(bin?.error || '读取失败');
+        const u8 = b64ToU8Local(bin.base64);
+        const op = await import('./office-parse.js');
+        const parsed = await op.parseXlsx(u8, { maxRows: 120 });
+        const entries = (parsed.sheets || []).map(sh => ({ key: sh.name, title: sh.name, text: (sh.text || '').slice(0, 4000) }));
         stage.innerHTML = `<div class="modify-pages">${entries.map(en => `
           <div class="modify-page" data-page-key="${esc(String(en.key))}">
-            <label class="modify-page-head"><input type="checkbox" class="modify-page-check"><span class="modify-page-no">${kind === 'pptx' ? esc(String(en.key)) : '表'}</span><span class="modify-page-title">${esc(en.title)}</span></label>
-            <details class="modify-pagetext" data-page="${kind === 'pptx' ? esc(String(en.key)) : ''}"><summary>本${kind === 'pptx' ? '页' : '表'}文字（长按可选中标记）</summary><pre>${esc(en.text || '（无可解析文本）')}</pre></details>
+            <label class="modify-page-head"><input type="checkbox" class="modify-page-check"><span class="modify-page-no">表</span><span class="modify-page-title">${esc(en.title)}</span></label>
+            <details class="modify-pagetext" data-sheet="${esc(String(en.key))}"><summary>本表文字（长按可选中标记）</summary><pre>${esc(en.text || '（无可解析文本）')}</pre></details>
           </div>`).join('')}</div>`;
-        stage.parentElement.querySelector('.modify-mode').hidden = true;
         stage.querySelectorAll('.modify-page').forEach(row => {
           row.querySelector('.modify-page-check').addEventListener('change', (e) => {
             const on = e.target.checked;
             row.classList.toggle('is-marked', on);
-            if (kind === 'pptx') {
-              const page = Number(row.dataset.pageKey);
-              marks.forEach((mk, i) => { if (mk.type === 'page' && mk.page === page) marks.splice(i, 1); });
-              if (on) marks.push({ type: 'page', page });
-            } else {
-              const sheet = row.dataset.pageKey;
-              for (let i = marks.length - 1; i >= 0; i--) if (marks[i].type === 'sheet' && marks[i].sheet === sheet) marks.splice(i, 1);
-              if (on) marks.push({ type: 'sheet', sheet });
-            }
+            const sheet = row.dataset.pageKey;
+            for (let i = marks.length - 1; i >= 0; i--) if (marks[i].type === 'sheet' && marks[i].sheet === sheet) marks.splice(i, 1);
+            if (on) marks.push({ type: 'sheet', sheet });
             repaintMarks();
           });
         });
-        dlg.dataset.pageInfo = pageInfo;
+        dlg.dataset.pageInfo = `${entries.length} 个工作表`;
       } else if (kind === 'image') {
         const bin = await DevTools.readBinary({ path: item.path, root: item.root || '' });
         if (!bin?.ok) throw new Error(bin?.error || '读取失败');
@@ -2297,42 +2563,54 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : ext === 'bmp' ? 'image/bmp' : 'image/png';
         const img = document.createElement('img');
         img.className = 'modify-img';
+        img.draggable = false;
         img.src = `data:${mime};base64,${bin.base64}`;
         img.alt = item.filename;
-        const overlay = document.createElement('div');
-        overlay.className = 'modify-overlay';
-        stage.replaceChildren(img, overlay);
-        bindMarquee(overlay);
-        setMode('rect');
+        const ants = document.createElement('div');
+        ants.className = 'modify-ants-wrap';
+        stage.replaceChildren(img, ants);
+        ctxInfo.imgEl = img;
+        bindHostMarquee(stage, ants, (norm) => {
+          marks.push({ type: 'rect', rect: norm });
+          repaintMarks();
+          showToast('已标记区域');
+        }, { frame: () => containRect(img) });
       } else if (kind === 'visual') {
         const text = await readOutputText(item);
-        stage.dataset.svgText = outputExt(item.filename) === 'svg' ? text : '';
+        const ext = outputExt(item.filename);
+        if (ext === 'svg') {
+          try {
+            const sm = await import('./svg-render.js');
+            const png = await sm.rasterizeSvgString(text, { maxW: 1200 });
+            if (png?.dataUrl) ctxInfo.svgDataUrl = png.dataUrl;
+          } catch { /* ignore */ }
+        }
         const frame = document.createElement('iframe');
         frame.className = 'html-fs-frame modify-frame';
         frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups');
         frame.setAttribute('referrerpolicy', 'no-referrer');
         frame.setAttribute('srcdoc', outputPreviewDoc(item, text));
         const overlay = document.createElement('div');
-        overlay.className = 'modify-overlay';
+        overlay.className = 'modify-ants-wrap';
         stage.replaceChildren(frame, overlay);
-        bindMarquee(overlay);
-        const ext = outputExt(item.filename);
-        setMode(ext === 'svg' ? 'rect' : 'text');
-        // html 里长按选择文字：等 iframe 加载后监听其 selectionchange
+        bindIframeMarquee(frame, overlay, (norm) => {
+          marks.push({ type: 'rect', rect: norm });
+          repaintMarks();
+          showToast('已标记区域');
+        });
         frame.addEventListener('load', () => {
           try {
             const idoc = frame.contentDocument;
             if (!idoc) return;
             idoc.addEventListener('selectionchange', () => {
-              if (mode !== 'text') return;
               clearTimeout(selTimer); selTimer = setTimeout(() => {
                 const sel = frame.contentWindow.getSelection();
                 const txt = sel ? String(sel.toString()).trim() : '';
                 if (txt && txt.length >= 2 && txt.length <= 400 && txt !== lastSelText) {
                   lastSelText = txt;
-                  marks.push({ type: 'text', text: txt });
+                  marks.push({ type: 'text', text: txt, page: undefined });
                   repaintMarks();
-                  showToast('已标记选中文字');
+                  showToast('已标记选中文字（可长按复制）');
                   try { sel.removeAllRanges(); } catch { /* ignore */ }
                 }
               }, 500);
@@ -2342,22 +2620,24 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       } else {
         const text = await readOutputText(item);
         stage.innerHTML = `<pre class="modify-textpre">${esc(text || '（空文件）')}</pre>`;
-        stage.parentElement.querySelector('.modify-mode').hidden = true;
-        setMode('text');
       }
     } catch (err) {
       stage.innerHTML = `<p class="output-preview-msg">${esc(err?.message || '无法读取该文件')}</p>`;
     }
 
     dlg.querySelector('.modify-send').onclick = async () => {
+      const btn = dlg.querySelector('.modify-send');
+      if (btn.dataset.busy === '1') return;
       const instruction = String(dlg.querySelector('.modify-input').value || '').trim();
       if (!instruction && !marks.length) { showToast('先做标记或填写修改要求', true); return; }
       const st = station();
       const t = st ? current(st) : null;
       if (!st || !t) { showToast('请先进入一个会话', true); return; }
-      const text = buildModifyRequestText(item, marks, instruction || '请按标记的位置与上下文修改该交付物', { pageInfo: dlg.dataset.pageInfo || '' });
-      // 未随消息发送的截图裁片清空，避免串轮
-      pendingModifyImages = pendingModifyImages.slice(-4);
+      btn.dataset.busy = '1'; btn.textContent = '生成截图…';
+      let snaps = [];
+      try { snaps = await buildModifySnapshots(ctxInfo, marks); } catch { snaps = []; }
+      const text = buildModifyRequestText(item, marks, instruction || '请按标记的位置与上下文修改该交付物', { pageInfo: dlg.dataset.pageInfo || '', snapCount: snaps.length });
+      pendingModifyImages = snaps;
       dlg.close();
       draft(t).text = text;
       await send(st, t);
@@ -2386,6 +2666,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       ${ai?`<details class="chat-reasoning" ${m.reasoning?'':'hidden'}><summary>推理内容</summary><pre>${esc(m.reasoning)}</pre></details>`:''}
       ${ai?`<div class="chat-tool-slot">${renderProcessDrawer(m)}${renderToolCards(m.toolCards)}</div>`:''}
       ${m.files?.length?`<div class="chat-attachments">${chips(m.files)}</div>`:''}
+      ${!ai && Array.isArray(m.images) && m.images.length ? `<div class="chat-user-imgs">${m.images.map((u, i) => `<img src="${esc(u)}" alt="标记截图 ${i + 1}">`).join('')}</div>` : ''}
       <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content, { streaming: !!m.streaming }) : esc(m.streaming?streamingPlaceholder:'')) : renderUserText(m.content || '')}</div>
       ${ai ? renderSavedFileCards(m) : ''}
       ${failure?`<div class="chat-failure">${esc(failure)}</div>`:''}
@@ -2892,6 +3173,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         : enabledToolSchemas.concat(effMode === 'ask' ? [] : mcpTools);
       const MAX_TOOL_ROUNDS = 16;
       let placeholderNudged = false;
+      // 交付物修改请求轮：必须真正调用写入工具，否则自动补一轮强制校验
+      const isModifyTurn = /^【交付物修改请求】/.test(String(user.content || ''));
+      const MODIFY_WRITE_TOOLS = ['apply_patch', 'write_file', 'pptx_replace_slides', 'pptx_insert_slides', 'save_file', 'html_to_pptx'];
+      let modifyWriteTried = false, modifyNudged = false;
 
       for (let round = 0; round <= MAX_TOOL_ROUNDS + 1; round++) {
         if (!active() || run.cancelled) break;
@@ -2997,6 +3282,13 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             if (stripped !== cleanedText) cleanedText = stripped;
           }
           if (cleanedText !== (result.text || '')) { reply.content = cleanedText; result.text = cleanedText; }
+        }
+        // 修改请求催办：改文件的轮次里模型没调用任何写入工具就想收工（只描述不改）→ 强制补一轮真正执行
+        if (isModifyTurn && !toolCalls.length && allowToolsThisRound && effMode === 'craft' && !modifyNudged && !modifyWriteTried) {
+          modifyNudged = true;
+          loopMessages.push({ role: 'user', content: '（系统校验）这一轮你没有调用任何修改/写入工具，交付物文件当前没有被改动——只描述不算完成。请立刻调用工具真正完成修改：PPT 用 pptx_replace_slides（replaces:[{page, title, ...}]，只替换标记页）；html/svg/文本/代码用 apply_patch（edits 或 patch）；Excel 用 save_file（filename 同名 + overwrite:true）。工具返回成功后再向用户汇报。' });
+          reply.content = '';
+          continue;
         }
         // 占位符催办：模型写了「[已调用工具]」占位却没有真正调用工具 → 追问一次让它直接调用
         if (!toolCalls.length && allowToolsThisRound && effMode === 'craft' && !placeholderNudged && hadPlaceholder) {
@@ -3208,6 +3500,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             if (execRes.result.id) logEntry.taskId = String(execRes.result.id);
             if (execRes.result.goal) logEntry.taskGoal = String(execRes.result.goal);
           }
+          if (execRes?.ok && MODIFY_WRITE_TOOLS.includes(fnName)) modifyWriteTried = true;
           if (execRes?.card) reply.toolCards.push(execRes.card);
           if (Array.isArray(execRes?.result?.process) && execRes.result.process.length) {
             reply.process = [...(reply.process || []), ...execRes.result.process];

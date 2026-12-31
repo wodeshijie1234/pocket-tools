@@ -2844,7 +2844,11 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
         const r = await DevTools.applyPatch({ edits: args.edits, patch: args.patch, ...R });
         if (!r?.ok) return { ok: false, summary: `修改失败（未写入任何文件）：${r?.error || '未知错误'}`, result: r || { ok: false, error: 'apply_patch failed' } };
         const changed = (r.files || []).map(f => `${f.path}×${f.changes}`).join('、');
-        return { ok: true, summary: `已修改 ${r.files?.length || 0} 个文件：${changed}`, result: r };
+        // 修改完把文件作为产出物卡片带回到会话底部（可点开/修改）
+        const firstFile = Array.isArray(r.files) && r.files[0] ? String(r.files[0].path || '').replace(/\\/g, '/') : '';
+        const outRes = { ok: true, summary: `已修改 ${r.files?.length || 0} 个文件：${changed}`, result: r };
+        if (firstFile) outRes.card = { kind: 'workfile', filename: firstFile.split('/').pop() || firstFile, path: firstFile, root: root || '', bytes: 0 };
+        return outRes;
       }
       case 'write_file': {
         const r = await DevTools.writeFile({ path: args.path, content: args.content, overwrite: !!args.overwrite, ...R });
