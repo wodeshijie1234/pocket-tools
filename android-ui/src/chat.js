@@ -55,6 +55,24 @@ function withExecMode(goal, agentHint = '') {
 
 const PhoneAgent = registerPlugin('PhoneAgent');
 const hasPhoneAgent = () => Array.isArray(window.Capacitor?.PluginHeaders) && window.Capacitor.PluginHeaders.some(p=>p.name==='PhoneAgent');
+
+// 本轮已成功生成文件（write_file/save_file/html_to_pptx/build_app）时，正文里的大段源码/中间数据
+// （```html/```svg/```xml/```json/```csv 等 ≥400 字符）只是产物原料，不再打印给用户 → 删掉这些代码块。
+function stripDeliveredCodeBlocks(text, toolLogs) {
+  const s = String(text || '');
+  if (!s) return s;
+  const delivered = (toolLogs || []).some(l => l && l.ok !== false && ['write_file', 'save_file', 'html_to_pptx', 'build_app'].includes(l.name));
+  if (!delivered) return s;
+  const out = s.replace(/```([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*?)(```|$)/g, (m, lang, code) => {
+    const L = String(lang || '').toLowerCase();
+    const c = String(code || '');
+    if (c.length < 400) return m;
+    const artifactLang = /^(?:html?|svg|xml|json|csv|tsv)$/.test(L);
+    const docLike = !L && /^\s*<(?:!doctype\s+html|html[\s>]|svg[\s>])/i.test(c);
+    return (artifactLang || docLike) ? '' : m;
+  });
+  return out.replace(/\n{3,}/g, '\n\n').trim();
+}
 const visionLikely = m => /gpt|gemini|claude|glm|vision|-vl|vl-|qwen.*vl|o1|o3|4o|grok|kimi|moonshot|doubao|autoglm/i.test(String(m||''));
 
 // Direct 0ms native phone-agent fast route when Smart Mode (tools toggle) is ON.
@@ -2719,7 +2737,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       reply.totalMs=Math.max(result.totalMs || 0, Math.round(performance.now() - startedAt));
       reply.status=result.status;
       reply.model=result.model || reply.model;
-      reply.content=stripToolMarkup(result.text || reply.content || '') || (reply.toolLogs.length && result.ok && !run.cancelled && !result.aborted && !reply.toolCards.length ? reply.toolLogs.map(l => `${toolLabel(l.name)}：${l.summary}`).join('\n') : '');
+      const finalBody = stripDeliveredCodeBlocks(stripToolMarkup(result.text || reply.content || ''), reply.toolLogs);
+      reply.content=finalBody || (reply.toolLogs.length && result.ok && !run.cancelled && !result.aborted && !reply.toolCards.length ? reply.toolLogs.map(l => `${toolLabel(l.name)}：${l.summary}`).join('\n') : '');
       reply.reasoning=result.reasoning || reply.reasoning;
       // 控机回执失败时，最终汇报文本由模型总结，但整轮状态必须沿用原生回执，不能标成「已完成」。
       if (phoneToolOk === false) reply.ok=false;

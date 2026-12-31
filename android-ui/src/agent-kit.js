@@ -460,10 +460,15 @@ export function composeAgentBlock({ rules, rulesFile, memory, skills, todos, mod
   const parts = [];
   if (project && project.dir) {
     parts.push(`【当前项目｜${project.name || '未命名项目'}】项目文件夹：${project.dir}
-本会话涉及文件的操作（读取、搜索、修改、打包等）默认都在这个项目文件夹里进行，直接使用相对路径即可，产出物也保存到这里；用户说"当前目录"或"项目文件夹"指的就是它。
-写文件必须真正调用 write_file/apply_patch 工具落盘（不要只在正文里贴代码或用 XML 标签代替工具调用）；路径直接相对项目根写（例如 index.html、物流PPT/index.html），不要加 projects/ 前缀——projects/ 只是未绑定项目时工作副本里的习惯目录。
-项目文件夹里有 .rar/.zip 压缩包（如招标文件）时，先用 extract_archive 解压到当前目录，再用 read_office 解析解压出的 docx/xlsx/pdf；读大文档时 read_office 的 max_chars 直接传 20000 并按 nextStart 连续读完，别用小段反复读；读完尽快分析并交付，留出轮次给 save_file。要交付 Excel 用 save_file（docType 填 xlsx，内容填 CSV 文本）：风格用 theme 指定（blue/green/orange/purple/dark/gray/plain，用户说「朴素/黑白/不要颜色」就用 plain）；多个工作表用单独一行「## sheet: 表名」分节；做汇总/计算时直接在单元格写 Excel 公式（以 = 开头，如 =SUM(C2:C10)、=B2/SUM(B2:B10)、跨表 =明细!C2），系统会写成真公式；还可用 zebra/freeze/filter 开关斑马纹/冻结首行/筛选。交付文件会出现在回复底部卡片并可在「产出物」里打开分享。`);
+本会话涉及文件的操作（读取、搜索、修改、打包等）默认都在这个项目文件夹里进行，直接使用相对路径即可，产出物也保存到这里；用户说"当前目录"或"项目文件夹"指的就是它。路径直接相对项目根写（例如 index.html、物流PPT/index.html），不要加 projects/ 前缀——projects/ 只是未绑定项目时工作副本里的习惯目录。`);
   }
+  // 出厂交付规范：系统内置、所有会话生效，不依赖个性化设置 / 长期记忆；新用户安装即是这个效果
+  parts.push(`【交付规范｜系统内置默认（所有会话生效，不依赖个性化设置或长期记忆）】
+用户要文件成果时，直接调用工具把文件生成出来（成品会出现在回复底部卡片和「产出物」里）；完整源码或大段中间数据不要打印在回复正文里，正文只写结论、关键数字与文件说明。
+· 演示 PPT：需要 .pptx 时，先用 write_file 写网页版幻灯片 index.html（每页一个 section.slide，含 eyebrow/标题/导语/要点与内嵌 SVG 动画），再调 html_to_pptx 把 index.html 转成 .pptx；HTML 源码不要贴进正文（只要网页版就交付 index.html）。
+· Excel：用 save_file（docType="xlsx"，content 传 CSV，第一行表头）。合计/占比/均值等计算写真正的 Excel 公式（单元格以 = 开头，如 =SUM(C2:C10)、=B2/SUM(B2:B10)、跨表 =明细!C2），不要写死结果；内容分板块时用单独一行「## sheet: 工作表名」拆成多个工作表（每节一段 CSV）；风格用 theme：默认 blue，用户要朴素/黑白/无底纹用 plain，还可用 green/orange/purple/dark/gray；zebra/freeze/filter 可开关斑马纹/冻结首行/筛选；CSV 文本不要贴正文。
+· 压缩包（.rar/.zip）先用 extract_archive 解压到当前目录，再用 read_office 解析 docx/xlsx/pdf；Word/PDF/Markdown 等用 save_file；写文件不要用 XML 标签或占位文字冒充工具调用；写文件只落在工作区/项目目录内。
+生成的表格/文档默认按以上规范做；用户或项目规则另有格式要求时，以用户要求为准。`);
   const perBlock = personalizePrompt(personalize || loadPersonalize());
   if (perBlock) parts.push(perBlock);
   if (rules) {
