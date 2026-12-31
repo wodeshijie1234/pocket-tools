@@ -546,7 +546,7 @@ export const CHAT_TOOL_SCHEMAS = [
     type: 'function',
     function: {
       name: 'pptx_insert_slides',
-      description: '在现有 .pptx 的指定位置插入新幻灯片并另存为新文件：完整保留原文件的全部页面、母版/版式/主题/图片与样式，新页沿用原版式（标题占位符 + 要点文本可编辑，可选把指定图片放进新页）。用于「在原 PPT 上扩写几页 / 补充内容 / 新增页」。先 read_office 读原 .pptx 拿到每页序号，再调用本工具；默认另存「原名_扩展版.pptx」，不要覆盖原文件。',
+      description: '在现有 .pptx 的指定位置插入新幻灯片并另存为新文件：完整保留原文件的全部页面、母版/版式/主题/图片与样式；先定位原 PPT 的样式（工具自动读取 theme1.xml：标题/卡片/步骤/大数字/takeaway 颜色跟随原主题 accent1-6 多色，字体沿用原版式），新页支持结构化版式（cards / steps / stats / takeaway）与 SVG 图案/动画（svg 字段，带 SMIL 动画自动转 GIF 插入）、原图（image）。用于「在原 PPT 上扩写几页 / 补充内容 / 新增页」。先 read_office 读原 .pptx 拿到每页序号，再调用本工具；默认另存「原名_扩展版.pptx」，不要覆盖原文件。',
       parameters: {
         type: 'object',
         properties: {
@@ -567,7 +567,9 @@ export const CHAT_TOOL_SCHEMAS = [
                 steps: { type: 'array', description: '编号步骤/流程（圆形序号+标题+说明），2-5 步；适合实施步骤、行动路径', items: { type: 'object', properties: { title: { type: 'string', description: '步骤名，2-6 字' }, desc: { type: 'string', description: '一句说明，≤30 字' } }, required: ['title'] } },
                 stats: { type: 'array', description: '页面顶部大数字指标，1-4 个（如 ≥99.9%、1–2 周、8 路）', items: { type: 'object', properties: { value: { type: 'string', description: '数字/指标值' }, label: { type: 'string', description: '指标说明' } }, required: ['value'] } },
                 takeaway: { type: 'string', description: '页面底部一句话结论条（建议每页都有，≤40 字）' },
-                image: { type: 'string', description: '可选：把工作区里某张图片放到该页上方（填图片相对路径）' }
+                image: { type: 'string', description: '可选：把工作区里某张图片放到该页上方（填图片相对路径）' },
+                svg: { type: 'string', description: '可选：用 SVG 源码在本页画图案/图解/动画（<svg viewBox="0 0 1000 360">…</svg>；带 <animate>/<animateTransform> 时自动录成 GIF 动图）。系统按原 PPT 主题色把它渲染成图片放到页面顶部。适合画流程图/架构图/数据流向/对比示意，比堆文字直观得多。' },
+                svgPath: { type: 'string', description: '可选：工作区 .svg 文件路径（与 svg 二选一；SVG 很长时先 write_file 写成文件再引用）。' }
               },
               required: ['title']
             }
@@ -2839,15 +2841,39 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
           const one = { title: String(s.title || '').trim(), subtitle: String(s.subtitle || '').trim(), bullets: Array.isArray(s.bullets) ? s.bullets.map(String) : (Array.isArray(s.paragraphs) ? s.paragraphs.map(String) : []),
             cards: Array.isArray(s.cards) ? s.cards : [], steps: Array.isArray(s.steps) ? s.steps : [], stats: Array.isArray(s.stats) ? s.stats : [],
             takeaway: String(s.takeaway || s.conclusion || '').trim() };
-          const imgRel = String(s.image || '').trim().replace(/\\/g, '/');
-          if (imgRel) {
-            if (!/\.(png|jpe?g|gif|webp)$/i.test(imgRel)) imgErr.push(`${imgRel}（不支持的图片格式）`);
-            else {
-              const ir = await DevTools.readBinary({ path: imgRel, ...R });
-              if (ir?.ok && ir.base64) {
-                const ext = (imgRel.match(/\.([a-z0-9]+)$/i) || [])[1].toLowerCase();
-                one._image = { bytes: b64ToU8(ir.base64), ext };
-              } else imgErr.push(`${imgRel}（${ir?.error || '读取失败'}）`);
+          // SVG 图案/动画：按原 PPT 主题色渲染成图片（带动画转 GIF）放到本页顶部
+          let svgText = String(s.svg || s.diagram || s.svg_code || '').trim();
+          const svgPathRel = String(s.svgPath || s.svg_path || s.svgFile || '').trim().replace(/\\/g, '/');
+          if (!svgText && svgPathRel) {
+            const sr = await DevTools.readWorkspaceText({ path: svgPathRel, ...R });
+            if (sr?.ok) svgText = String(sr.text || '').trim();
+            else imgErr.push(`${svgPathRel}（${sr?.error || '读取失败'}）`);
+          }
+          if (svgText) {
+            try {
+              const sm = await import('./svg-render.js');
+              let imgObj = null;
+              if (sm.svgHasAnimation(svgText)) {
+                const g = await sm.recordSvgGifString(svgText, { maxW: 640, fps: 8, durCap: 3.2, colors: 128, bg: 'FFFFFF' });
+                if (g && g.dataUrl) imgObj = { bytes: b64ToU8(String(g.dataUrl).split(',')[1] || ''), ext: 'gif' };
+              }
+              if (!imgObj) {
+                const png = await sm.rasterizeSvgString(svgText, { maxW: 1400 });
+                if (png && png.dataUrl) imgObj = { bytes: b64ToU8(String(png.dataUrl).split(',')[1] || ''), ext: 'png' };
+              }
+              if (imgObj) one._image = imgObj;
+            } catch (err) { imgErr.push(`SVG 渲染失败：${err?.message || err}`); }
+          } else {
+            const imgRel = String(s.image || '').trim().replace(/\\/g, '/');
+            if (imgRel) {
+              if (!/\.(png|jpe?g|gif|webp)$/i.test(imgRel)) imgErr.push(`${imgRel}（不支持的图片格式）`);
+              else {
+                const ir = await DevTools.readBinary({ path: imgRel, ...R });
+                if (ir?.ok && ir.base64) {
+                  const ext = (imgRel.match(/\.([a-z0-9]+)$/i) || [])[1].toLowerCase();
+                  one._image = { bytes: b64ToU8(ir.base64), ext };
+                } else imgErr.push(`${imgRel}（${ir?.error || '读取失败'}）`);
+              }
             }
           }
           slides.push(one);

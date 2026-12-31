@@ -8,8 +8,11 @@ import java.util.*;
 
 /** Only complete snapshots become visible. Never delete the live tree during a restore. */
 final class ProjectSnapshots {
-    private static final int MAX_FILES = 500, MAX_DIRS = 1000, KEEP = 20;
-    private static final long MAX_BYTES = 16L * 1024 * 1024;
+    private static final int MAX_FILES = 1500, MAX_DIRS = 2000, KEEP = 20;
+    // 项目目录可能包含多个大文件（如 9MB 的 pptx），16MB 上限会把常见项目卡死：提高到 96MB，
+    // 同时用总占用上限控制磁盘：最多保留 20 个，且总量（不足 3 个时至少保留 3 个）不超过 512MB。
+    private static final long MAX_BYTES = 96L * 1024 * 1024;
+    private static final long MAX_TOTAL_BYTES = 512L * 1024 * 1024;
     private final File root, store;
     private final String project;
 
@@ -68,9 +71,9 @@ final class ProjectSnapshots {
                 return;
             }
             if (!src.isFile() || ++files > MAX_FILES)
-                throw new IOException("文件不可读或超过 500 个，无法完整复制");
+                throw new IOException("文件不可读或超过 1500 个，无法完整复制");
             long size = src.length();
-            if (size > MAX_BYTES - bytes) throw new IOException("项目超过 16 MB，无法完整复制");
+            if (size > MAX_BYTES - bytes) throw new IOException("项目超过 96 MB，无法完整复制");
             digest.update((byte)'F');
             digest.update(Long.toString(size).getBytes(StandardCharsets.US_ASCII));
             digest.update((byte)0);
@@ -122,9 +125,25 @@ final class ProjectSnapshots {
             }
             Files.move(temp.toPath(), new File(store, id).toPath(), StandardCopyOption.ATOMIC_MOVE);
             File[] all = folders();
-            for (int i = KEEP; i < all.length; i++) cleanup(all[i]);
+            long total = 0;
+            int kept = 0;
+            for (File dir : all) {
+                long sz = dirSize(dir);
+                if (kept >= KEEP || (kept >= 3 && total + sz > MAX_TOTAL_BYTES)) { cleanup(dir); continue; }
+                total += sz;
+                kept++;
+            }
             return new Snapshot(id, label, now, copy.bytes, copy.files, hash);
         } finally { cleanup(temp); }
+    }
+
+    private static long dirSize(File file) {
+        if (file == null) return 0;
+        if (file.isFile()) return file.length();
+        long n = 0;
+        File[] kids = file.isDirectory() ? file.listFiles() : null;
+        if (kids != null) for (File k : kids) n += dirSize(k);
+        return n;
     }
 
     private Snapshot read(File dir) throws Exception {

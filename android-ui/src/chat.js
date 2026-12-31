@@ -2647,13 +2647,20 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             const cp = await run.wait(createCheckpoint(String(instruction || '').slice(0, 40) || '编辑前', activeProject?.dir || ''));
             logEntry.checkpointing = false;
             if (!cp?.ok) {
-              logEntry.state = 'done';
-              logEntry.ok = false;
-              logEntry.summary = '未修改文件：' + (cp?.error || '无法创建完整检查点');
-              throw new Error(logEntry.summary);
+              const cpErr = String(cp?.error || '无法创建完整检查点');
+              // 项目过大/文件过多导致无法完整快照时，不阻断写入（只跳过回退检查点并提示）
+              const skipForSize = /超过|过多|无法完整复制|too (?:large|many)|snapshot/i.test(cpErr);
+              if (!skipForSize) {
+                logEntry.state = 'done';
+                logEntry.ok = false;
+                logEntry.summary = '未修改文件：' + cpErr;
+                throw new Error(logEntry.summary);
+              }
+              logEntry.checkpointSkipped = true;
+            } else {
+              reply.checkpointId = cp.id;
+              logEntry.checkpointId = cp.id;
             }
-            reply.checkpointId = cp.id;
-            logEntry.checkpointId = cp.id;
           }
           if (!active()) return;
           const execution = executeChatTool(fnName, fnArgs, toolRequest, hook);
@@ -2666,6 +2673,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           logEntry.ok = Boolean(execRes?.ok);
           logEntry.execMs = Math.max(0, Math.round(performance.now() - execStart));
           logEntry.summary = execRes?.summary || (execRes?.ok ? '已完成' : '失败');
+          if (logEntry.checkpointSkipped) logEntry.summary += '（项目过大，未创建回退检查点）';
           try {
             if (fnName === 'screencap') {
               // 截屏：会话里只留路径与尺寸摘要，不保存图片内容

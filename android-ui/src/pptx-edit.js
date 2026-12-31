@@ -196,7 +196,8 @@ function normStats(arr) {
   }).filter(Boolean).slice(0, 4);
 }
 
-function buildSlideXml(slide, { accent }) {
+function buildSlideXml(slide, { accent, accents }) {
+  const accentList = (Array.isArray(accents) && accents.length) ? accents : [accent];
   const title = String(slide.title || '').trim() || '新幻灯片';
   const sub = String(slide.subtitle || '').trim();
   const cards = normPairs(slide.cards);
@@ -207,7 +208,6 @@ function buildSlideXml(slide, { accent }) {
     : (Array.isArray(slide.paragraphs) ? slide.paragraphs : []);
   const bullets = rawBullets.map(b => String(b == null ? '' : b).replace(/\r\n?/g, '\n').trim()).filter(Boolean);
   const textColor = '262626';
-  const cardBg = mixHex(accent, 0.92);
   const items = [];
   let id = 2;
 
@@ -253,7 +253,7 @@ function buildSlideXml(slide, { accent }) {
     const h = 780000;
     stats.forEach((st, i) => {
       const x = 627057 + i * (w + gap);
-      const paras = pX(runX(st.value, 2800, accent, true), { sz: 2800 })
+      const paras = pX(runX(st.value, 2800, accentList[i % accentList.length] || accent, true), { sz: 2800 })
         + pX(runX(st.label || '', 1050, '4B5563', false), { sz: 1050, spaceBefore: 200 });
       items.push(shapeX(id++, { x, y: top, w, h }, { paras }));
     });
@@ -280,7 +280,7 @@ function buildSlideXml(slide, { accent }) {
       const paras = pX(runX(c.title, tsz, '1F2937', true), { sz: tsz, spaceAfter: c.desc ? 500 : 0 })
         + (c.desc ? pX(runX(c.desc, dsz, '4B5563', false), { sz: dsz }) : '');
       items.push(shapeX(id++, { x, y, w: cw, h: Math.max(420000, ch) },
-        { geom: 'roundRect', adj: 5200, fill: cardBg, lIns: 150000, tIns: 115000, rIns: 130000, bIns: 80000, anchor: 't', paras }));
+        { geom: 'roundRect', adj: 5200, fill: mixHex(accentList[i % accentList.length] || accent, 0.92), lIns: 150000, tIns: 115000, rIns: 130000, bIns: 80000, anchor: 't', paras }));
     });
   } else if (steps.length) {
     const n = Math.min(5, steps.length);
@@ -291,7 +291,7 @@ function buildSlideXml(slide, { accent }) {
       const cy = top + i * rowH;
       const circleY = cy + Math.max(0, Math.floor((Math.min(rowH, 760000) - d) / 2));
       items.push(shapeX(id++, { x: contentLeft, y: circleY, w: d, h: d },
-        { geom: 'ellipse', fill: accent, lIns: 0, tIns: 0, rIns: 0, bIns: 0, anchor: 'ctr',
+        { geom: 'ellipse', fill: accentList[i % accentList.length] || accent, lIns: 0, tIns: 0, rIns: 0, bIns: 0, anchor: 'ctr',
           paras: pX(runX(String(i + 1), 1300, 'FFFFFF', true), { algn: 'ctr', sz: 1300 }) }));
       const tx = contentLeft + d + 180000;
       const tw = contentW - d - 180000;
@@ -339,6 +339,29 @@ function buildSlideXml(slide, { accent }) {
  *   after: 页码（1 起，插到该页之后）/ 页面上出现的文字片段 / 省略或 'end' 表示追加到末尾
  * @returns {{ bytes: Uint8Array, inserted: number, total: number, insertAt: number, matched: string, accent: string }}
  */
+function parseThemeXml(xml) {
+  const colors = {};
+  const src = String(xml || '');
+  for (const key of ['dk1', 'lt1', 'dk2', 'lt2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6']) {
+    const m = new RegExp('<a:' + key + '>([\\s\\S]*?)</a:' + key + '>').exec(src);
+    if (!m) continue;
+    const c = /(?:srgbClr\s+val|lastClr)="([0-9A-Fa-f]{6})"/.exec(m[1]);
+    if (c) colors[key] = c[1].toUpperCase();
+  }
+  const accents = ['accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6'].map(k => colors[k]).filter(Boolean);
+  const accent = colors.accent1 || '4472C4';
+  return { colors, accent, accents: accents.length ? accents : [accent], bg: colors.lt1 || 'FFFFFF', dark: colors.dk2 || '1F2937' };
+}
+
+/** 读取 pptx 的主题样式（配色/强调色/背景/深色），供渲染配色与外部工具使用。 */
+export function readPptxTheme(bytes) {
+  try {
+    const files = unzipSync(bytes);
+    const xml = files['ppt/theme/theme1.xml'] ? dec.decode(files['ppt/theme/theme1.xml']) : '';
+    return parseThemeXml(xml);
+  } catch { return parseThemeXml(''); }
+}
+
 export function insertPptxSlides(bytes, opts = {}) {
   const files = unzipSync(bytes);
   const presPath = 'ppt/presentation.xml';
@@ -406,11 +429,10 @@ export function insertPptxSlides(bytes, opts = {}) {
   // 若参考页 rels 里是相对路径（如 ../slideLayouts/slideLayout48.xml），保持同形式
   if (!layoutTarget) layoutTarget = '../slideLayouts/slideLayout1.xml';
 
-  // 主题强调色
-  let accent = '4472C4';
-  const theme = files['ppt/theme/theme1.xml'] ? dec.decode(files['ppt/theme/theme1.xml']) : '';
-  const tm = /<a:accent1>\s*<a:srgbClr\s+val="([0-9A-Fa-f]{6})"\s*\/>/.exec(theme);
-  if (tm) accent = tm[1].toUpperCase();
+  // 主题配色（accent1..6 / 背景 / 深色）：先定位原 PPT 的样式，新页颜色全部跟随原主题
+  const themeInfo = parseThemeXml(files['ppt/theme/theme1.xml'] ? dec.decode(files['ppt/theme/theme1.xml']) : '');
+  const accent = themeInfo.accent;
+  const accents = themeInfo.accents;
 
   const ctPath = '[Content_Types].xml';
   let ct = files[ctPath] ? dec.decode(files[ctPath]) : '';
@@ -440,7 +462,7 @@ export function insertPptxSlides(bytes, opts = {}) {
     } else {
       slide._image = null;
     }
-    files[slidePath] = enc.encode(buildSlideXml(slide, { accent }));
+    files[slidePath] = enc.encode(buildSlideXml(slide, { accent, accents }));
     files[sRelsPath] = enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="${REL_NS}">${sRels}</Relationships>`);
     if (ct && !ct.includes(`/ppt/slides/slide${num}.xml`)) {
       ct = ct.replace('</Types>', `<Override PartName="/ppt/slides/slide${num}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>`);
@@ -474,5 +496,5 @@ export function insertPptxSlides(bytes, opts = {}) {
     out[k] = [files[k], { level: noCompress ? 0 : 6 }];
   }
   const packed = zipSync(out);
-  return { bytes: packed, inserted: slidesIn.length, total: order.length + slidesIn.length, insertAt, matched, accent };
+  return { bytes: packed, inserted: slidesIn.length, total: order.length + slidesIn.length, insertAt, matched, accent, theme: themeInfo };
 }
