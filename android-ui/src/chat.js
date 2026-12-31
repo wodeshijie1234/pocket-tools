@@ -1831,7 +1831,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     // 保留原表格式：单元格不再被强行折成一两个字一行——短文本（表头/数字/短语）不折行，长文本限宽换行；整表超宽时左右拖动查看
     clone.querySelectorAll('th, td').forEach(cell => {
       const txt = (cell.textContent || '').trim();
-      if (txt.length <= 16) {
+      if (txt.length <= 15) {
         cell.style.whiteSpace = 'nowrap';
         cell.style.wordBreak = 'keep-all';
       } else {

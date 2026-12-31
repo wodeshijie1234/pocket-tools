@@ -983,3 +983,7 @@ dialog.sched-time-modal .sched-time-body{overflow:auto !important}
 .table-fs-modal .table-fs-table{width:max-content;min-width:100%;table-layout:auto;border-collapse:separate;border-spacing:0}
 .table-fs-modal .table-fs-table th,.table-fs-modal .table-fs-table td{white-space:nowrap;word-break:keep-all;padding:9px 12px;line-height:1.5}
 .table-fs-modal .table-fs-table thead th{position:sticky;top:0;z-index:2}
+
+/* 表格单元格按内容长短：短内容不折行，长文本最小宽度并换行（避免多列被挤成一字一行） */
+.chat-msg-text.is-md .md-table .md-cell-s,.table-fs-table .md-cell-s{white-space:nowrap;word-break:keep-all}
+.chat-msg-text.is-md .md-table .md-cell-l,.table-fs-table .md-cell-l{min-width:118px;max-width:230px;white-space:normal;word-break:break-word;overflow-wrap:anywhere}

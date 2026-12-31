@@ -87,10 +87,15 @@ function renderTable(lines) {
   const fsBtn = isLong
     ? `<button type="button" class="md-table-fs-btn" aria-label="全屏查看表格" title="全屏查看表格"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>`
     : '';
+  // 单元格按文字长短给版式：短内容不折行（表头/数字/短语保持单行），长文本设最小宽度并换行，避免被挤成一字一行
+  const cellCls = (txt) => {
+    const plain = String(txt == null ? '' : txt).replace(/[*`~]/g, '').trim();
+    return plain.length <= 15 ? ' md-cell-s' : ' md-cell-l';
+  };
   return `<div class="md-table-wrap${isLong ? ' is-long' : ''}"${isLong ? ' data-table-fs="1"' : ''}>${fsBtn}<div class="md-table-scroll"><table class="md-table"><thead><tr>${
-    head.map((h, i) => `<th style="text-align:${aligns[i] || 'left'}">${renderInline(h)}</th>`).join('')
+    head.map((h, i) => `<th class="${cellCls(h).trim()}" style="text-align:${aligns[i] || 'left'}">${renderInline(h)}</th>`).join('')
   }</tr></thead><tbody>${
-    body.map(r => `<tr>${head.map((_, i) => `<td style="text-align:${aligns[i] || 'left'}">${renderInline(r[i] ?? '')}</td>`).join('')}</tr>`).join('')
+    body.map(r => `<tr>${head.map((_, i) => `<td class="${cellCls(r[i]).trim()}" style="text-align:${aligns[i] || 'left'}">${renderInline(r[i] ?? '')}</td>`).join('')}</tr>`).join('')
   }</tbody></table></div></div>`;
 }
 
