@@ -685,10 +685,97 @@ export const CHAT_TOOL_SCHEMAS = [
 export const FALLBACK_TOOL_PROMPT = [
   '【可用工具协议】当需要实时信息、网页读取、去水印解析、影院搜片、AI生图、查监控、管理倒计时、生成二维码、牌局计分、打开内置工具、保存文件到手机或操控手机时，可输出工具调用块（可输出多个）：',
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
+  '禁止输出 <tool_calls>、<invoke>、<parameter> 等 XML/HTML 标签来调用工具；只能使用上面的 <<<TOOL_CALL>>> 格式，或系统提供的原生工具调用。',
   '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。',
   '若已开启开发工具，遵守 DEV_TOOL_GUARD_PROMPT：只改工作副本；HTML/JS 轻应用用 build_app 打包并由用户确认安装；原生工程不自行编译安装。'
 ].join('\n');
+
+// 解码「DSML / 半角竖线」风格的文本工具调用：模型实际输出的是
+//   <｜DSML｜tool_calls><｜DSML｜invoke name="list_files"><｜DSML｜parameter name="path" string="true">Download</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜tool_calls>
+// 也有用普通竖线的变体 <|DSML|...> 或 HTML 实体 &lt;｜DSML｜...；统一认 <[｜|]DSML[｜|]…> 与 <tool_calls>/<invoke>/<parameter>。
+const DSML_OPEN = /<\s*[|｜]\s*DSML\s*[|｜]\s*/i;
+const DSML_BLOCK_RE = /<\s*[|｜]?\s*DSML\s*[|｜]?\s*tool_calls\s*>([\s\S]*?)<\s*\/\s*[|｜]?\s*DSML\s*[|｜]?\s*tool_calls\s*>/gi;
+// 也识别「竖线包标签名」的变体：<｜tool_calls｜>…</｜invoke｜>（DeepSeek 内部格式泄漏）
+const PIPE_TAG_OPEN = /<\s*[|｜]\s*(?:tool_calls|invoke|parameter)\b/i;
+function hasTextToolMarkup(txt) {
+  const s = String(txt || '');
+  return /DSML/i.test(s) || PIPE_TAG_OPEN.test(s)
+    || /&lt;\s*\/?\s*[|｜]?\s*(?:tool_calls|invoke|parameter)\b/i.test(s)
+    || /<\s*\/?\s*(?:tool_calls|invoke|parameter)\b[^>]*>/i.test(s);
+}
+function normalizeDsmlTags(txt) {
+  return String(txt || '')
+    .replace(/<\s*(\/?)\s*[|｜]\s*DSML\s*[|｜]\s*/gi, '<$1')
+    .replace(/<\s*(\/?)\s*[|｜]\s*(?=(?:tool_calls|invoke|parameter)\b)/gi, '<$1')
+    .replace(/(<\/?\s*(?:DSML)?(?:tool_calls|invoke|parameter)\b[^>]*?)\s*[|｜]\s*>/gi, '$1>');
+}
+function parseDsmlTextCalls(raw) {
+  const calls = [];
+  let txt = String(raw || '');
+  // 若整段没有 <｜DSML｜ 但出现 &lt;｜DSML｜ 或 &lt;｜tool_calls｜ 等实体变体，先反转义
+  if (!DSML_OPEN.test(txt) && /&lt;\s*[|｜]\s*(?:DSML|tool_calls|invoke|parameter)/i.test(txt)) {
+    txt = txt.replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+  }
+  const norm = normalizeDsmlTags(txt);
+  // 块：<tool_calls>…</tool_calls>
+  const blockRe = /<tool_calls\s*>([\s\S]*?)(?:<\/tool_calls\s*>|$)/gi;
+  let bm; let idx = 0;
+  while ((bm = blockRe.exec(norm)) !== null) {
+    const body = bm[1] || '';
+    const invRe = /<invoke\s+name\s*=\s*(?:"([^"]+)"|'([^']+)')\s*>([\s\S]*?)<\/invoke>|<invoke\s+name\s*=\s*(?:"([^"]+)"|'([^']+)')\s*>([\s\S]*)$/gi;
+    let im;
+    while ((im = invRe.exec(body)) !== null) {
+      const name = String(im[1] || im[2] || im[4] || im[5] || '').trim();
+      const inner = im[3] != null ? im[3] : (im[6] || '');
+      if (!name || (!CHAT_TOOL_META[name] && !isMcpToolName(name) && !/^[a-z_][a-z0-9_]*$/i.test(name))) continue;
+      const args = {};
+      const pRe = /<parameter\s+name\s*=\s*(?:"([^"]+)"|'([^']+)')([^>]*)>([\s\S]*?)(?:<\/parameter>|$)/gi;
+      let pm;
+      while ((pm = pRe.exec(inner)) !== null) {
+        const key = String(pm[1] || pm[2] || '').trim();
+        const attrs = pm[3] || '';
+        let rawVal = String(pm[4] != null ? pm[4] : '');
+        rawVal = rawVal.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+        if (rawVal.endsWith('</parameter>')) rawVal = rawVal.slice(0, -'</parameter>'.length);
+        rawVal = rawVal.replace(/^\s+/, '');
+        if (!key) continue;
+        if (/boolean\s*=\s*"true"/i.test(attrs)) args[key] = /^(true|1)$/i.test(rawVal.trim());
+        else if (/number\s*=\s*"true"/i.test(attrs)) { const n = Number(rawVal); if (!Number.isNaN(n)) args[key] = n; }
+        else args[key] = rawVal.replace(/\s+$/, '');
+      }
+      calls.push({ id: `dsml_call_${idx++}_${Date.now().toString(36)}`, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+    }
+  }
+  // 裸 invoke（没有外层 tool_calls）
+  if (!calls.length) {
+    const invRe = /<invoke\s+name\s*=\s*(?:"([^"]+)"|'([^']+)')\s*>([\s\S]*?)<\/invoke>/gi;
+    let im; let idx2 = 0;
+    while ((im = invRe.exec(norm)) !== null) {
+      const name = String(im[1] || im[2] || '').trim();
+      if (!name) continue;
+      const inner = im[3] || ''; const args = {};
+      const pRe = /<parameter\s+name\s*=\s*(?:"([^"]+)"|'([^']+)')([^>]*)>([\s\S]*?)<\/parameter>/gi;
+      let pm;
+      while ((pm = pRe.exec(inner)) !== null) {
+        const key = String(pm[1] || pm[2] || '').trim(); if (!key) continue;
+        const attrs = pm[3] || '';
+        let rawVal = String(pm[4] != null ? pm[4] : '').replace(/\s+$/, '');
+        if (/boolean\s*=\s*"true"/i.test(attrs)) args[key] = /^(true|1)$/i.test(rawVal.trim());
+        else if (/number\s*=\s*"true"/i.test(attrs)) { const n = Number(rawVal); if (!Number.isNaN(n)) args[key] = n; }
+        else args[key] = rawVal;
+      }
+      calls.push({ id: `dsml_call_${idx2++}_${Date.now().toString(36)}`, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+    }
+  }
+  // 展示文本：把整段工具调用块清掉（基于归一化后的 norm，兼容 <｜tool_calls｜> 竖线变体）
+  let cleaned = norm
+    .replace(/<tool_calls\s*>[\s\S]*?(?:<\/tool_calls\s*>|$)/gi, '')
+    .replace(/<invoke\s+name[\s\S]*?(?:<\/invoke>|$)/gi, '')
+    .replace(/<\s*\/?\s*(?:tool_calls|invoke|parameter)\b[^>]*>[\s\S]*?<\s*\/\s*(?:tool_calls|invoke|parameter)\s*>/gi, '')
+    .replace(/<\s*\/?\s*(?:tool_calls|invoke|parameter)\b[^>]*>/gi, '');
+  return { calls, cleanedText: cleaned.replace(/\n{3,}/g, '\n\n').trim() };
+}
 
 export function extractTextToolCalls(rawText) {
   const txt = String(rawText || '');
@@ -711,7 +798,13 @@ export function extractTextToolCalls(rawText) {
       }
     } catch { /* ignore malformed block */ }
   }
-  const cleanedText = txt.replace(re, '').trim();
+  let cleanedText = txt.replace(re, '').trim();
+  // 兼容 DSML / XML / 竖线包标签名风格文本工具调用（<｜tool_calls｜>、<｜DSML｜…>、裸 <invoke>）
+  if (hasTextToolMarkup(txt)) {
+    const d = parseDsmlTextCalls(txt);
+    if (d.calls.length) calls.push(...d.calls);
+    if (d.cleanedText !== undefined && d.cleanedText !== txt) cleanedText = d.cleanedText;
+  }
   return { calls, cleanedText };
 }
 

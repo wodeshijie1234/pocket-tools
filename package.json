@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "android:sync": "vite build android-ui --outDir ../android/build/frame-ui --emptyOutDir && cap sync android",
+    "android:sync": "vite build android-ui --outDir ../android/build/frame-ui && cap sync android",
     "android:apk": "npm run android:sync && cd android && gradlew.bat assembleDebug",
     "android:test:tools": "node scripts/test-tools.cjs",
     "android:test:chat-context": "node scripts/test-chat-context.cjs",

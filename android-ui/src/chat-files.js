@@ -1,3 +1,5 @@
+import { stripToolMarkup } from './chat-markdown.js';
+
 const MB = 1024*1024;
 const fileLimit = 8*MB;
 const maxItems = 6;
@@ -230,7 +232,8 @@ async function buildMessages(thread, user, files, systemPrompt, end=thread.messa
   const current=withQuestion(user);
   for (const msg of [...recent,current]) {
     if (msg.role!=='user' && msg.role!=='assistant') continue;
-    let text=msg.content || '';
+    // 历史里模型泄漏的 <｜tool_calls｜>/<tool_calls>/<invoke> 标记不要回传给模型，避免它继续模仿输出代码
+    let text=stripToolMarkup(msg.content || '');
     const parts=[];
     for (const ref of msg.files||[]) {
       const f=msg===current?files.find(f=>f.id===ref.id):keep.has(ref.id)?await readFile(ref.id):null;

@@ -271,8 +271,33 @@ function isRenderableHtmlBlock(langRaw, code) {
  * Handles unclosed fenced code blocks gracefully mid-stream and auto-renders
  * completed HTML/SVG blocks inside sandboxed iframes!
  */
+/**
+ * 把历史消息里残留的文本工具调用标记（DSML / <tool_calls> / <invoke> / 竖线包标签名的
+ * <｜tool_calls｜> 变体）清成一行占位，避免气泡里露原始标签。
+ */
+export function stripToolMarkup(rawText) {
+  let src = String(rawText ?? '').replace(/\r\n?/g, '\n');
+  if (!/DSML|<\s*\/?\s*[|｜]?\s*(?:tool_calls|invoke|parameter)\b/i.test(src)) return src;
+  src = src
+    .replace(/&lt;(?=\s*\/?\s*[|｜]?\s*(?:DSML|tool_calls|invoke|parameter)\b)/gi, '<')
+    .replace(/<\s*(\/?)\s*[|｜]\s*(?=(?:DSML|tool_calls|invoke|parameter)\b)/gi, '<$1')
+    .replace(/(<\/?\s*(?:DSML|tool_calls|invoke|parameter)\b[^>]*?)\s*[|｜]\s*>/gi, '$1>');
+  src = src
+    .replace(/<\s*\/?\s*DSML\s*[|｜][\s\S]*?<\s*\/\s*DSML\s*[|｜]\s*tool_calls\s*>/gi, '[已调用工具]')
+    .replace(/<\s*\/?\s*DSML\s*[|｜][\s\S]*$/i, '[已调用工具]')
+    .replace(/<tool_calls\s*>[\s\S]*?(?:<\/tool_calls\s*>|$)/gi, '[已调用工具]')
+    .replace(/<invoke\s+name\s*=\s*(?:"[^"]+"|'[^']+')\s*>[\s\S]*?(?:<\/invoke>|$)/gi, '[已调用工具]')
+    .replace(/<\s*\/?\s*(?:tool_calls|invoke|parameter)\b[^>]*>/gi, '')
+    .replace(/\n{3,}/g, '\n\n').trim();
+  return src;
+}
+
 export function renderChatMarkdown(rawText, opts = {}) {
-  const src = String(rawText ?? '').replace(/\r\n?/g, '\n');
+  let src = String(rawText ?? '').replace(/\r\n?/g, '\n');
+  if (!src.trim()) return '';
+  // 历史消息/模型偶发：把 XML 风格的工具调用块 <tool_calls>…</tool_calls> / 裸 <invoke>…</invoke>
+  // 清成一行占位，不在气泡里露原始标签（模型不再能调工具，展示为已完成调用）
+  src = stripToolMarkup(src);
   if (!src.trim()) return '';
   const streaming = Boolean(opts?.streaming);
 

@@ -6,7 +6,7 @@ import {confirmAction} from './tool-dialogs.js';
 import {createScheduledTaskController} from './scheduled-task.js';
 import {canAttach, acceptDocuments, appendFiles, buildMessages, fileLabel, metadata, readFile, removeFiles, storeFiles} from './chat-files.js';
 import {CHAT_TOOL_META, CHAT_TOOL_SCHEMAS, DEV_TOOL_GUARD_PROMPT, DEV_TOOL_NAMES, PROJECT_FILE_TOOL_NAMES, FALLBACK_TOOL_PROMPT, PLAN_MODE_TOOL_NAMES, executeChatTool, extractTextToolCalls, lookupTool, isFileDeliveryRequest} from './chat-tools.js';
-import {renderChatMarkdown} from './chat-markdown.js';
+import {renderChatMarkdown, stripToolMarkup} from './chat-markdown.js';
 import {bindChatSelection} from './chat-selection.js';
 import {DevTools, WORK_MODES, workMode, setWorkMode, isPlanApproval, loadWorkspaceContext, loadPersonalize, composeAgentBlock, getTodos, createCheckpoint} from './agent-kit.js';
 import {prefs as readPrefs} from './system-preferences.js';
@@ -1616,7 +1616,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       url => `<a class="md-link" href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`);
     const qm = src.match(/^>\s*引用片段：\r?\n((?:>[^\r\n]*(?:\r?\n|$))+)\r?\n*([\s\S]*)$/);
     if (qm) {
-      const qBody = qm[1].replace(/^>\s?/gm, '').trim();
+      const qBody = stripToolMarkup(qm[1].replace(/^>\s?/gm, '').trim());
       const rest = qm[2].trim();
       return `<div class="chat-user-quote">${linkify(qBody)}</div>${rest ? `<div>${linkify(rest)}</div>` : ''}`;
     }
@@ -2273,10 +2273,14 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
 
         let toolCalls = Array.isArray(result.toolCalls) ? result.toolCalls : [];
         let cleanedText = result.text || '';
-        if (!toolCalls.length && allowToolsThisRound && !useNativeTools && effMode === 'craft') {
+        // 模型偶尔会输出 XML 风格 <tool_calls>/<invoke> 或用错文本协议，即便原生 tools 开着的也要兜下来
+        if (!toolCalls.length && allowToolsThisRound && effMode === 'craft') {
           const parsed = extractTextToolCalls(cleanedText);
           if (parsed.calls.length) {
             toolCalls = parsed.calls;
+            cleanedText = parsed.cleanedText;
+            reply.content = cleanedText;
+          } else if (parsed.cleanedText !== cleanedText) {
             cleanedText = parsed.cleanedText;
             reply.content = cleanedText;
           }
@@ -2296,7 +2300,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             tool_calls: toolCalls
           });
         } else {
-          loopMessages.push({ role: 'assistant', content: result.text || '' });
+          loopMessages.push({ role: 'assistant', content: cleanedText || result.text || '' });
         }
 
         const roundTranscript = [];
