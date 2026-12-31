@@ -624,6 +624,8 @@ export function createScheduledTaskController({ showToast }) {
     dlg.querySelector('[data-detail-del]')?.addEventListener('click', async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true;
+      const ok = await confirmAction('删除这个定时任务？', t.goal || '定时任务', '删除后到点不再执行，无法恢复。', '删除');
+      if (!ok) { btn.disabled = false; return; }
       try {
         const res = await ScheduledTask.cancel({ id: t.id });
         if (!res?.ok) throw new Error('任务已不存在或正在执行');

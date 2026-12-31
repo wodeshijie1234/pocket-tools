@@ -162,19 +162,24 @@ public final class ScheduledTaskStore {
                                                         long triggerAt, String repeat, String weekdays, int monthday, String source) {
         if (triggerAt <= System.currentTimeMillis()) throw new IllegalArgumentException("请设置未来的触发时间");
         String rep = correctRepeat(repeat);
+        String wdIn = weekdays == null ? "" : weekdays.trim();
+        int mdIn = Math.max(0, monthday);
+        // 首次触发按重复规则对齐（每月几号 / 每周哪几天 / 工作日跳过周末），否则「每月20号」会先在不相关的日子响一次
+        long effTrigger = normalizeFirstTrigger(rep, triggerAt, wdIn, mdIn);
+        if (effTrigger <= System.currentTimeMillis()) throw new IllegalArgumentException("请设置未来的触发时间");
         List<JSONObject> all = loadAll(ctx);
         JSONObject old = null;
         if (!oldId.isEmpty()) {
             for (JSONObject row : all) if (oldId.equals(row.optString("id"))) old = row;
             if (old == null || "executing".equals(old.optString("status"))) throw new IllegalStateException("原任务已删除或正在执行");
         }
-        JSONObject task = make(goal, type, triggerAt, rep, source);
+        JSONObject task = make(goal, type, effTrigger, rep, source);
         try {
             if ("weekly".equals(rep)) {
-                String wd = (weekdays == null || weekdays.trim().isEmpty()) ? String.valueOf(isoDowOf(triggerAt)) : weekdays.trim();
+                String wd = wdIn.isEmpty() ? String.valueOf(isoDowOf(effTrigger)) : wdIn;
                 task.put("weekdays", wd);
             } else if ("monthly".equals(rep)) {
-                int md = monthday > 0 ? monthday : dayOfMonthOf(triggerAt);
+                int md = mdIn > 0 ? mdIn : dayOfMonthOf(effTrigger);
                 task.put("monthday", Math.max(1, Math.min(31, md)));
             }
         } catch (Throwable ignored) {}
@@ -255,6 +260,53 @@ public final class ScheduledTaskStore {
         }
         if (set.isEmpty()) set.add(Math.max(1, Math.min(7, fallbackDay)));
         return set;
+    }
+
+    /** 首次触发对齐：每月几号 / 每周哪几天 / 工作日（on周末）都要落在规则上；once/daily 原样。 */
+    public static long normalizeFirstTrigger(String repeat, long triggerAt, String weekdays, int monthday) {
+        String r = correctRepeat(repeat);
+        long now = System.currentTimeMillis();
+        if (triggerAt <= 0) return triggerAt;
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        cal.setTimeInMillis(triggerAt);
+        int h = cal.get(java.util.Calendar.HOUR_OF_DAY), mi = cal.get(java.util.Calendar.MINUTE), se = cal.get(java.util.Calendar.SECOND);
+        if ("monthly".equals(r)) {
+            int md = monthday > 0 ? Math.max(1, Math.min(31, monthday)) : cal.get(java.util.Calendar.DAY_OF_MONTH);
+            java.util.Calendar cursor = (java.util.Calendar) cal.clone();
+            for (int k = 0; k <= 24; k++) {
+                java.util.Calendar cand = java.util.Calendar.getInstance();
+                cand.clear();
+                cand.set(cursor.get(java.util.Calendar.YEAR), cursor.get(java.util.Calendar.MONTH), 1, h, mi, se);
+                int last = cand.getActualMaximum(java.util.Calendar.DAY_OF_MONTH);
+                cand.set(java.util.Calendar.DAY_OF_MONTH, Math.min(md, last));
+                if (cand.getTimeInMillis() > now + 5000L) return cand.getTimeInMillis();
+                cursor.add(java.util.Calendar.MONTH, 1);
+            }
+            return triggerAt;
+        }
+        if ("weekly".equals(r)) {
+            if (weekdays != null && !weekdays.trim().isEmpty()) {
+                java.util.Set<Integer> set = parseWeekdays(weekdays, isoDow(cal));
+                if (triggerAt > now + 5000L && set.contains(isoDow(cal))) return triggerAt;
+                java.util.Calendar cursor = (java.util.Calendar) cal.clone();
+                for (int k = 0; k < 15; k++) {
+                    if (cursor.getTimeInMillis() > now + 5000L && set.contains(isoDow(cursor))) return cursor.getTimeInMillis();
+                    cursor.add(java.util.Calendar.DAY_OF_YEAR, 1);
+                }
+            }
+            return triggerAt;
+        }
+        if ("workdays".equals(r)) {
+            java.util.Calendar cursor = (java.util.Calendar) cal.clone();
+            for (int k = 0; k < 10; k++) {
+                int dow = cursor.get(java.util.Calendar.DAY_OF_WEEK);
+                if (cursor.getTimeInMillis() > now + 5000L
+                        && dow != java.util.Calendar.SATURDAY && dow != java.util.Calendar.SUNDAY) return cursor.getTimeInMillis();
+                cursor.add(java.util.Calendar.DAY_OF_YEAR, 1);
+            }
+            return triggerAt;
+        }
+        return triggerAt;
     }
 
     /** 算下一次触发时间（严格晚于现在）；baseTriggerAt 为上一次的触发时刻，保留其时分。 */
