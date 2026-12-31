@@ -29,7 +29,7 @@
 - 改完提交并推 PR（当前 PR #11，分支 `work/v5.15.1-outputs` → fork2 → cc-catch-org/pocket-tools main），更新验收清单、当日日志、PR 说明。
 - 验证完成后清理测试残留（临时脚本 `_*.js`、设备上本轮解压的临时目录等），不要删用户数据/长期记忆。
 
-## 4. 现有系统内置清单（2026-12-31 第二次更新；新加内置前先核对）
+## 4. 现有系统内置清单（2026-12-31 第三次更新；新加内置前先核对）
 
 - 交付物交互：点按卡片 App 内直接渲染打开（html/svg/md/txt/csv/json、图片、docx→mammoth html、xlsx→逐表表格、pptx→按页文本、pdf→逐页渲染），不支持的格式/读取失败自动落第三方打开；长按卡片 = 系统「打开方式」；卡片右侧唯一「…」复用侧栏 more-pop（修改 / 用其他应用打开 / 分享）。
 - 交付物修改模式：`chat.js` openModifyDialog（pptx/xlsx 按页/表勾选 + 解析文本长按选字、svg/图片长按拉蚂蚁线框选区域并裁剪截图、html 长按选文字）；发送 `【交付物修改请求】` 结构化消息 + 区域截图 image_url；`pptx-edit.js` replacePptxSlides 只替换标记页（其余页字节不动）；内置规范要求必须实际调用工具完成修改。
@@ -37,9 +37,11 @@
 - Excel 体验：`office-parse.parseXlsxGrid` 网格数据；app 内查看器/修改弹窗用仿原生表格（列标行号/合并单元格/列宽/表签），修改支持单击单元格或拖选区域标记；`save_file` 已透传 overwrite 到项目保存（可覆盖同名文件并自动备份）。
 - PPT 版式引擎与内置技能：`pptx-edit.js`（统一网格/整体居中/卡片序号圆牌/图片裁边画框/KPI 条/结论胶囊）+ 内置技能 pptx-design v4（`agent-kit.js` BUILTIN_SKILLS，按版本标记自动覆盖更新工作副本）。
 - 系统身份提示：`APP_AGENT_IDENTITY`（`android-ui/src/agent-kit.js`，composeAgentBlock 最前）——手机 App 内 Agent 身份与 6 条手机端准则。
+- 回答呈现规范：`ANSWER_PRESENTATION_GUIDE`（`agent-kit.js`，composeAgentBlock 紧跟系统身份注入，所有会话生效）——模型自主选形式：结论先行 → 表格（3~6列）/图形统计图（```svg 或 ```html，App 渲染成预览卡片）/真实照片（`search_images` + `![](display)`）/短文字；引用网页给可点击 `[来源](url)` 并在末尾列 2~4 条来源；联网查证有节制（搜索1~2次/读1~3页）。
+- 联网搜图：`search_images(query,count)`（`chat-tools.js`，只读常驻工具，`tool-policy.js` READ_ONLY 名单；Bing 图片搜索解析 display/origin/source；工具卡 `images` 网格；点图放大）；气泡图片增强：`referrerpolicy=no-referrer`、限高居中、点按大图预览（`#chat-preview`）、加载失败换占位链接；来源链接点按走系统浏览器。
 - 交付规范块：`composeAgentBlock` 内的「交付规范｜系统内置默认」（PPT 先 HTML 再 html_to_pptx；Excel 用 save_file(xlsx) + 真公式 + `## sheet:` 分表 + theme；解压→read_office；不打印源码/CSV；招标分析模板；read_office 大文档 20000 字指引）。
 - 常驻交付工具：write_file / list_files / html_to_pptx / extract_archive / read_office / manage_skill（`tool-policy.js` 不在 DEV 名单即常驻）。
 - 原生写入器：Excel 样式/主题/公式/多表（`SpreadsheetWriter.java`）、pptx（pptxgenjs + 动画 GIF）、docx/pdf/xlsx（`SimpleDocWriter`）。
 - 输出清洗：`chat-markdown.js` 的 stripToolMarkup / stripToolResultEchoes；`chat.js` 的 stripDeliveredCodeBlocks；工具调用标签/占位符/工具结果 JSON 回显不再展示。
 - 其它内置提示：`DEV_TOOL_GUARD_PROMPT`、`FALLBACK_TOOL_PROMPT`、`workModePrompt`、skillMarket 提示、`schedHint`、诊断与定时工具描述。
-- 验收对照：`口袋妖怪-Agent能力对齐验收清单.md` 7.24–7.34。
+- 验收对照：`口袋妖怪-Agent能力对齐验收清单.md` 7.24–7.57。

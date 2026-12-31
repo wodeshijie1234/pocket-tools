@@ -56,6 +56,7 @@ export async function lookupTool(request, fallback = false) {
 export const CHAT_TOOL_META = {
   get_current_time: { label: '获取当前时间', icon: '🕒' },
   web_search: { label: '联网实时搜索', icon: '🌐' },
+  search_images: { label: '联网搜图', icon: '🖼️' },
   fetch_webpage: { label: '读取网页正文', icon: '📄' },
   search_github_ai: { label: '检索 GitHub AI 热榜', icon: '⭐' },
   parse_watermark_free: { label: '全网去水印解析', icon: '🎬' },
@@ -137,6 +138,21 @@ export const CHAT_TOOL_SCHEMAS = [
         type: 'object',
         properties: {
           query: { type: 'string', description: '搜索关键词，简洁精准' }
+        },
+        required: ['query']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_images',
+      description: '联网搜索真实图片（产品/车型/手机/景点/人物/品牌/实物等），返回可直接嵌入回复的图片地址 display、高清原图 origin 和来源网页 source。回答里需要配真实照片时先调用它，再把 ![简短说明](display地址) 写进回复，并在来源里给出 source 链接。不要用 AI 生图代替真实照片，也不要自己猜图片地址。',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '图片搜索关键词，主体写清楚（如：问界M9 汽车外观、iPhone 17 Pro 官方产品图）' },
+          count: { type: 'number', description: '候选图片数量，默认 6，最多 10' }
         },
         required: ['query']
       }
@@ -816,11 +832,11 @@ export const CHAT_TOOL_SCHEMAS = [
 ];
 
 export const FALLBACK_TOOL_PROMPT = [
-  '【可用工具协议】当需要实时信息、网页读取、去水印解析、影院搜片、AI生图、查监控、管理倒计时、生成二维码、牌局计分、打开内置工具、保存文件到手机或操控手机时，可输出工具调用块（可输出多个）：',
+  '【可用工具协议】当需要实时信息、网页读取、联网找图（真实照片）、去水印解析、影院搜片、AI生图、查监控、管理倒计时、生成二维码、牌局计分、打开内置工具、保存文件到手机或操控手机时，可输出工具调用块（可输出多个）：',
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
   '禁止输出 <tool_calls>、<invoke>、<parameter> 等 XML/HTML 标签来调用工具；只能使用上面的 <<<TOOL_CALL>>> 格式，或系统提供的原生工具调用。',
   '禁止输出「[已调用工具]」之类的占位文字冒充工具调用；要执行操作必须真的发出工具调用，否则直接给出最终答复。',
-  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)、html_to_pptx(path,out)、extract_archive(path,to,password)、read_image(path)、pptx_insert_slides(path,after,out,slides)、pptx_replace_slides(path,replaces,out)。',
+  '工具清单：get_current_time()、web_search(query)、search_images(query,count)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)、html_to_pptx(path,out)、extract_archive(path,to,password)、read_image(path)、pptx_insert_slides(path,after,out,slides)、pptx_replace_slides(path,replaces,out)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。回复正文只写给用户的结论，禁止在正文里输出「工具调用结果」标题或复述/粘贴工具返回的 JSON、字段、XML、日志。',
   '要生成文件（HTML 幻灯片、Excel 的 CSV 等）把内容放进工具参数直接落盘，不要在回复正文里贴完整源码或大段表格数据。',
   '若已开启开发工具，遵守 DEV_TOOL_GUARD_PROMPT：只改工作副本；HTML/JS 轻应用用 build_app 打包并由用户确认安装；原生工程不自行编译安装。'
@@ -1069,6 +1085,75 @@ function parseBingHtml(html) {
     }
   }
   return results;
+}
+
+// Bing 图片搜索页（async 接口 / 主页面）里每条结果都是 <a class="iusc" m="{&quot;murl&quot;:…,&quot;turl&quot;:…,&quot;purl&quot;:…,&quot;t&quot;:…}">
+// 取出：display=turl（Bing 缩略图 CDN，稳定可直显）、origin=murl（原站大图）、source=purl（来源网页）、title
+function parseBingImagesHtml(html, limit = 8) {
+  const out = [];
+  const seen = new Set();
+  const tagRe = /<a\b[^>]*\bclass="[^"]*\biusc\b[^"]*"[^>]*>/gi;
+  let m;
+  while ((m = tagRe.exec(html)) !== null && out.length < limit) {
+    const attr = m[0].match(/\bm="([^"]+)"/);
+    if (!attr) continue;
+    let obj;
+    try { obj = JSON.parse(decodeHtmlEntities(attr[1])); } catch { continue; }
+    const https = s => String(s || '').trim().replace(/^http:\/\//i, 'https://');
+    const origin = https(obj.murl);
+    const thumb = https(obj.turl);
+    const source = https(obj.purl);
+    if (!/^https?:\/\//i.test(origin) || !/^https?:\/\//i.test(source)) continue;
+    const key = origin.split('#')[0];
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const title = stripHtml(obj.t || obj.desc || '').slice(0, 80) || '相关图片';
+    out.push({ title, display: /^https?:\/\//i.test(thumb) ? thumb : origin, origin, source });
+  }
+  return out;
+}
+
+async function searchImagesImpl(query, count, abortHook) {
+  const q = String(query || '').trim();
+  if (!q) return { ok: false, summary: '搜索词为空', result: { error: 'query is required' } };
+  const limit = Math.max(2, Math.min(10, Math.round(Number(count) || 6)));
+  const ua = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
+  const headers = { 'User-Agent': ua, 'Accept-Language': 'zh-CN,zh;q=0.9', 'Accept': 'text/html,application/xhtml+xml' };
+  const urls = [
+    `https://cn.bing.com/images/async?q=${encodeURIComponent(q)}&first=0&count=${limit + 4}&mkt=zh-CN&cc=CN`,
+    `https://cn.bing.com/images/search?q=${encodeURIComponent(q)}&form=HDRSC2&first=1&mkt=zh-CN`
+  ];
+  let images = [];
+  for (const url of urls) {
+    if (abortHook?.stopped) break;
+    try {
+      const res = await probeHttp({ url, method: 'GET', headers, timeoutMs: 12000, maxBodyBytes: 1536 * 1024 });
+      if (res?.ok && res.body) images = parseBingImagesHtml(res.body, limit);
+      if (images.length) break;
+    } catch { /* try next source */ }
+  }
+  if (!images.length) return { ok: false, summary: '未获取到联网图片', result: { query: q, images: [], error: '图片搜索暂不可达或无匹配结果' } };
+  return {
+    ok: true,
+    summary: `找到 ${images.length} 张「${q}」相关图片`,
+    result: { query: q, count: images.length, images },
+    card: {
+      kind: 'images',
+      title: `🖼️ 联网图片：${q}`,
+      items: images.slice(0, 6).map(it => ({ thumb: it.display, title: it.title, source: it.source }))
+    }
+  };
+}
+
+async function runImageSearch(query, count, abortHook) {
+  if (!abortHook) return searchImagesImpl(query, count);
+  const stopped = new Promise(resolve => {
+    abortHook.abort = () => {
+      abortHook.stopped = true;
+      resolve({ ok: false, summary: '已停止搜索' });
+    };
+  });
+  return Promise.race([searchImagesImpl(query, count, abortHook), stopped]);
 }
 
 async function runWebSearch(query, abortHook) {
@@ -2826,6 +2911,7 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
         };
       }
       case 'web_search': return await runWebSearch(args.query || args.q || args.keyword || args.keywords || args.search || args.text, abortHook);
+      case 'search_images': return await runImageSearch(args.query || args.q || args.keyword || args.subject || args.text, args.count || args.num || args.limit, abortHook);
       case 'fetch_webpage': return await runFetchWebpage(args.url || args.link || args.href || args.uri);
       case 'search_github_ai': return await runSearchGithubAi(args.query || args.q || args.keyword || args.topic || args.name);
       case 'parse_watermark_free': return await runParseWatermarkFree(args.url || args.link || args.text || args.share_text || args.input);

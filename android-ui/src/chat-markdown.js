@@ -20,7 +20,7 @@ function renderInline(raw) {
 
   // 2) Markdown images ![alt](https://...)
   s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt, url) =>
-    stash(`<img class="md-img" src="${url}" alt="${alt}" loading="lazy" />`)
+    stash(`<img class="md-img" src="${url}" alt="${alt}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`)
   );
 
   // 3) Extract Markdown links [label](https://...) into placeholders BEFORE bare-URL & italic rules
@@ -287,7 +287,7 @@ function isRenderableHtmlBlock(langRaw, code) {
  * 避免气泡里露原始标签、也避免把占位符再喂给模型形成模仿循环。
  */
 // 模型自写的「工具名当标签名」XML 调用：<write_file><path>…</path><content>…</content></write_file>
-const NAMED_TOOL_TAGS = 'get_current_time|web_search|fetch_webpage|search_github_ai|parse_watermark_free|search_cinema|generate_image|check_service_monitor|manage_countdown|control_phone|read_device_data|schedule_task|save_file|generate_qrcode|manage_scoreboard|open_app_tool|read_file|read_office|grep|apply_patch|write_file|list_files|build_app|load_skill|manage_skill|save_memory|todo_write|manage_thread|list_checkpoints|restore_checkpoint|logcat|diagnose_app|screencap|run_adb';
+const NAMED_TOOL_TAGS = 'get_current_time|web_search|search_images|fetch_webpage|search_github_ai|parse_watermark_free|search_cinema|generate_image|check_service_monitor|manage_countdown|control_phone|read_device_data|schedule_task|save_file|generate_qrcode|manage_scoreboard|open_app_tool|read_file|read_office|grep|apply_patch|write_file|list_files|build_app|load_skill|manage_skill|save_memory|todo_write|manage_thread|list_checkpoints|restore_checkpoint|logcat|diagnose_app|screencap|run_adb';
 const NAMED_TOOL_OPEN_RE = new RegExp(`<\\s*\\/?(?:${NAMED_TOOL_TAGS})\\b`, 'i');
 const NAMED_TOOL_BLOCK_RE = new RegExp(`<\\s*(${NAMED_TOOL_TAGS})\\s*(?:\\s[^>]*)?>[\\s\\S]*?<\\/\\s*\\1\\s*>`, 'gi');
 

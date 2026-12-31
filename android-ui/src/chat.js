@@ -1679,6 +1679,13 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           <div class="chat-tool-card-foot"><span>🎨 ${esc((card.prompt || '').slice(0, 48))}（点图放大）</span></div>
         </div>`;
       }
+      if (card.kind === 'images' && Array.isArray(card.items) && card.items.length) {
+        return `<div class="chat-tool-card is-images">
+          <div class="chat-tool-card-head">${esc(card.title || '🖼️ 联网图片')}</div>
+          <div class="chat-tool-gallery">${card.items.map(it => `<img src="${esc(it.thumb || '')}" alt="${esc(it.title || '相关图片')}" class="chat-tool-img" loading="lazy" referrerpolicy="no-referrer" />`).join('')}</div>
+          <div class="chat-tool-card-foot">点图放大查看</div>
+        </div>`;
+      }
       if (card.kind === 'cinema' && Array.isArray(card.items) && card.items.length) {
         return `<div class="chat-tool-card is-cinema">
           <div class="chat-tool-card-head">🍿 口袋影院：${esc(card.keyword || '')}</div>
@@ -5070,6 +5077,19 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     // 产出物卡片长按 = 用其他应用打开；点按 = App 内直接渲染打开
     let delivLpTimer=null, delivLpFired=false;
     bindOutputLongPress(list, () => { delivLpFired = true; });
+    // 气泡内 Markdown 图片加载失败（防盗链/失效/断网）：换成可点击的说明占位，不显示破图图标
+    list.addEventListener('error', e => {
+      const img = e.target;
+      if (!(img instanceof HTMLImageElement) || !img.classList.contains('md-img') || img.dataset.failed === '1') return;
+      img.dataset.failed = '1';
+      const ph = document.createElement('a');
+      ph.className = 'md-img-broken';
+      ph.href = img.getAttribute('src') || '#';
+      ph.target = '_blank';
+      ph.rel = 'noopener noreferrer';
+      ph.textContent = `图片加载失败${img.alt ? '：' + img.alt : ''}（点按用浏览器打开）`;
+      img.replaceWith(ph);
+    }, true);
     list.onclick=async e=>{
       if (delivLpFired) { delivLpFired=false; return; }
       const uimg = e.target.closest('.chat-user-imgs img');
@@ -5102,11 +5122,12 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         openSchedPanel(tid, tgoal);
         return;
       }
-      const toolImg=e.target.closest('.chat-tool-img');
+      const toolImg=e.target.closest('.chat-tool-img, .md-img');
       if (toolImg?.src) {
         const modal=getRoot()?.querySelector('#chat-preview');
         if (modal) {
-          modal.innerHTML=`<header><strong>${esc(toolImg.alt || 'AI 生成图片')}</strong>
+          const imgLabel = toolImg.alt || (toolImg.classList.contains('md-img') ? '图片预览' : 'AI 生成图片');
+          modal.innerHTML=`<header><strong>${esc(imgLabel)}</strong>
             <button type="button" aria-label="关闭预览">${icon(X)}</button></header>`;
           modal.querySelector('button').onclick=()=>modal.close();
           const photo=new Image();
