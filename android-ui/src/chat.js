@@ -2347,6 +2347,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const useTools = isChatToolsEnabled() && effMode !== 'ask';
       let useNativeTools = useTools;
       let loopMessages = baseMessages.map(m => ({ ...m }));
+      const pendingPreviews = [];
+      let previewRounds = 0;
       let result = null;
       let collectedToolTranscript = [];
       let downgradedAfterTools = false;
@@ -2532,6 +2534,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
 
           const hook=run.task={};
           hook.devToolsEnabled = devToolsOn;
+          hook.onPreviewImages = (imgs) => { try { for (const it of imgs || []) pendingPreviews.push(it); } catch { /* ignore */ } };
           hook.workMode = effMode;
           hook.confirmRestore = (root, target) => confirmAction('恢复到所选检查点？', root || '工作副本',
             '将恢复 ' + target.id + ' 中的 ' + target.files + ' 个文件。当前文件夹会作为备份保留在原位置旁。', '恢复');
@@ -2712,6 +2715,20 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         // Reset content for next final assistant turn so tool-call preamble doesn't duplicate
         reply.content = '';
         run.paint();
+        // PPT 生成后：把新页渲染预览图发给模型做视觉自查（dsFlash 支持看图），最多 2 轮
+        if (pendingPreviews.length) {
+          const imgs = pendingPreviews.splice(0, 8);
+          if (previewRounds < 2) {
+            previewRounds++;
+            loopMessages.push({
+              role: 'user',
+              content: [
+                { type: 'text', text: '以上 PPT 新页已生成，下面是按实际版式渲染的预览图（按插入顺序）。请用你的视觉逐张核对版式：标题有没有溢出/挤、卡片文字是否太小或大片空白、图文是否重叠或重复、结论条是否压字。有明显问题就调整参数（文案更精炼、图片与卡片取舍、steps 数量）重新调用 pptx_insert_slides 修正（out 同名并 overwrite:true，或换名）；版式 OK 就直接给用户最终答复，不要反复重做。' },
+                ...imgs.map(it => ({ type: 'image_url', image_url: { url: it.dataUrl } }))
+              ]
+            });
+          }
+        }
       }
 
       // Final safety net: if tools ran and the model still produced empty text (e.g. reasoning-only turn),

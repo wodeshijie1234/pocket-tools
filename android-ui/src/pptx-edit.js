@@ -168,7 +168,7 @@ function shapeX(id, box, { geom = 'rect', fill = '', adj = null, lIns = 0, tIns 
   const boxPr = `<a:xfrm><a:off x="${Math.round(box.x)}" y="${Math.round(box.y)}"/><a:ext cx="${Math.round(box.w)}" cy="${Math.round(box.h)}"/></a:xfrm>`;
   return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Shape ${id}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>`
     + `<p:spPr>${boxPr}${prst}${fillXml}</p:spPr>`
-    + `<p:txBody><a:bodyPr wrap="square" lIns="${lIns}" tIns="${tIns}" rIns="${rIns}" bIns="${bIns}" anchor="${anchor}"/><a:lstStyle/>${paras}</p:txBody></p:sp>`;
+    + `<p:txBody><a:bodyPr wrap="square" lIns="${lIns}" tIns="${tIns}" rIns="${rIns}" bIns="${bIns}" anchor="${anchor}"/><a:lstStyle/>${paras || '<a:p><a:endParaRPr lang="zh-CN" altLang="en-US"/></a:p>'}</p:txBody></p:sp>`;
 }
 
 function normPairs(arr) {
@@ -196,133 +196,195 @@ function normStats(arr) {
   }).filter(Boolean).slice(0, 4);
 }
 
-function buildSlideXml(slide, { accent, accents }) {
-  const accentList = (Array.isArray(accents) && accents.length) ? accents : [accent];
+function isWideChar(ch) {
+  const c = ch.codePointAt(0);
+  return (c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3) ||
+    (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE6F) || (c >= 0xFF00 && c <= 0xFF60) ||
+    (c >= 0xFFE0 && c <= 0xFFE6) || (c >= 0x3000 && c <= 0x303E);
+}
+
+// 估算文本在给定宽度（EMU）与字号（1/100 pt）下折成几行
+function wrapLineCount(text, widthEmu, sz) {
+  const usable = Math.max(1, widthEmu / 12700 * (100 / Math.max(1, sz)));
+  let lines = 0;
+  for (const seg of String(text == null ? '' : text).split('\n')) {
+    let w = 0, n = 1;
+    for (const ch of seg) {
+      const cw = isWideChar(ch) ? 1 : 0.56;
+      if (w + cw > usable + 0.01) { n++; w = cw; } else w += cw;
+    }
+    lines += n;
+  }
+  return Math.max(1, lines);
+}
+
+/**
+ * 页面布局（统一算一次：OOXML 与 canvas 预览都用同一份几何，保证「预览 = 实际版式」）。
+ * 关键改进：卡片按内容自适应高度并垂直居中、字随卡片宽度放大；图片尽量放大；步骤/统计同样自适应。
+ */
+function computeLayout(slide, theme) {
+  const accent = theme.accent || '4472C4';
+  const accentList = (Array.isArray(theme.accents) && theme.accents.length) ? theme.accents : [accent];
+  const items = [];
   const title = String(slide.title || '').trim() || '新幻灯片';
   const sub = String(slide.subtitle || '').trim();
-  const cards = normPairs(slide.cards);
-  const steps = normPairs(slide.steps);
-  const stats = normStats(slide.stats);
+  const cards = normPairs(slide.cards).slice(0, 4);
+  const steps = normPairs(slide.steps).slice(0, 5);
+  const stats = normStats(slide.stats).slice(0, 4);
   const takeaway = String(slide.takeaway || slide.conclusion || '').trim();
-  const rawBullets = Array.isArray(slide.bullets) ? slide.bullets
-    : (Array.isArray(slide.paragraphs) ? slide.paragraphs : []);
+  const rawBullets = Array.isArray(slide.bullets) ? slide.bullets : (Array.isArray(slide.paragraphs) ? slide.paragraphs : []);
   const bullets = rawBullets.map(b => String(b == null ? '' : b).replace(/\r\n?/g, '\n').trim()).filter(Boolean);
-  const textColor = '262626';
-  const items = [];
-  let id = 2;
 
-  // 标题：沿用 layout 的 title 占位符（字体/颜色/位置继承母版风格）
-  items.push(`<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Title ${id}"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>`
-    + `<p:spPr><a:xfrm><a:off x="627057" y="330802"/><a:ext cx="10937900" cy="420000"/></a:xfrm></p:spPr>`
-    + `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="zh-CN" altLang="en-US"/><a:t>${escXml(title)}</a:t></a:r></a:p></p:txBody></p:sp>`);
-  id++;
+  items.push({ t: 'title', text: title });
+  if (sub) items.push({ t: 'sub', text: sub, box: { x: 922855, y: 840000, w: 10330000, h: 360000 } });
 
-  if (sub) {
-    items.push(shapeX(id++, { x: 922855, y: 830000, w: 10330000, h: 340000 },
-      { paras: pX(runX(sub, 1350, accent, true), { algn: 'l', sz: 1350 }) }));
-  }
-
-  let top = sub ? 1250000 : 980000;
+  let top = sub ? 1280000 : 1000000;
   const takeH = 560000;
-  let bottom = takeaway ? (SLIDE_H - takeH - 220000 - 130000) : (SLIDE_H - 260000);
+  const takeY = SLIDE_H - takeH - 220000;
+  const bottom = takeaway ? (takeY - 130000) : (SLIDE_H - 260000);
 
-  // 图片（置于标题下方，顶部通栏）
+  // 图片：优先尽量放大（宽 100%），剩余高度给卡片/步骤
   const img = slide._image;
-  if (img && img.rid) {
-    const imgH = (cards.length >= 3 || steps.length >= 4) ? 1500000 : 1900000;
-    const box = { x: 627057, y: top + 40000, w: 10937886, h: imgH };
-    const iw = img.w > 0 ? img.w : 1600;
-    const ih = img.h > 0 ? img.h : 900;
-    const scale = Math.min(box.w / iw, box.h / ih);
-    const cx = Math.max(320000, Math.round(iw * scale));
-    const cy = Math.max(180000, Math.round(ih * scale));
-    const px = box.x + Math.round((box.w - cx) / 2);
-    const py = box.y + Math.round((box.h - cy) / 2);
-    items.push(`<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="Picture ${id}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>`
-      + `<p:blipFill><a:blip r:embed="${escXml(img.rid)}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>`
-      + `<p:spPr><a:xfrm><a:off x="${px}" y="${py}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`);
-    id++;
-    top = box.y + box.h + 130000;
+  if (img && (img.rid || img.bytes)) {
+    const hasText = cards.length || steps.length || bullets.length;
+    const iw = img.w > 0 ? img.w : (img.nw || 1600);
+    const ih = img.h > 0 ? img.h : (img.nh || 900);
+    const availH = bottom - top;
+    const maxH = hasText ? Math.max(1100000, Math.floor(availH * 0.50)) : (availH - 80000);
+    const boxW = 10937886;
+    const scale = Math.min(boxW / iw, maxH / ih);
+    const cx = Math.max(400000, Math.round(iw * scale));
+    const cy = Math.max(220000, Math.round(ih * scale));
+    const px = 627057 + Math.round((boxW - cx) / 2);
+    const py = top + 20000;
+    items.push({ t: 'img', box: { x: px, y: py, w: cx, h: cy }, img });
+    top = py + cy + 110000;
   }
 
-  // 大数字指标行
+  // 大数字
   if (stats.length) {
-    const n = stats.length;
-    const gap = 140000;
+    const n = stats.length, gap = 140000;
     const w = Math.floor((10937886 - gap * (n - 1)) / n);
     const h = 780000;
-    stats.forEach((st, i) => {
-      const x = 627057 + i * (w + gap);
-      const paras = pX(runX(st.value, 2800, accentList[i % accentList.length] || accent, true), { sz: 2800 })
-        + pX(runX(st.label || '', 1050, '4B5563', false), { sz: 1050, spaceBefore: 200 });
-      items.push(shapeX(id++, { x, y: top, w, h }, { paras }));
-    });
+    stats.forEach((st, i) => items.push({ t: 'stat', box: { x: 627057 + i * (w + gap), y: top, w, h }, value: st.value, label: st.label, color: accentList[i % accentList.length] || accent }));
     top += h + 110000;
   }
 
-  const contentW = 10937886;
-  const contentLeft = 627057;
+  const left = 627057, cwAll = 10937886;
+  const avail = Math.max(300000, bottom - top);
 
   if (cards.length) {
-    const n = Math.min(4, cards.length);
-    const cols = n <= 2 ? Math.max(1, n) : (n === 3 ? 3 : 2);
+    const n = cards.length;
+    const cols = n <= 2 ? n : (n === 3 ? 3 : 2);
     const rows = Math.ceil(n / cols);
     const gap = 150000;
-    const cw = Math.floor((contentW - gap * (cols - 1)) / cols);
-    const ch = Math.floor((bottom - top - gap * (rows - 1)) / rows);
-    cards.slice(0, n).forEach((c, i) => {
-      const r = Math.floor(i / cols);
-      const col = i % cols;
-      const x = contentLeft + col * (cw + gap);
-      const y = top + r * (ch + gap);
-      const tsz = ch >= 1350000 ? 1500 : (ch >= 900000 ? 1350 : 1200);
-      const dsz = ch >= 1350000 ? 1150 : (ch >= 900000 ? 1050 : 950);
-      const paras = pX(runX(c.title, tsz, '1F2937', true), { sz: tsz, spaceAfter: c.desc ? 500 : 0 })
-        + (c.desc ? pX(runX(c.desc, dsz, '4B5563', false), { sz: dsz }) : '');
-      items.push(shapeX(id++, { x, y, w: cw, h: Math.max(420000, ch) },
-        { geom: 'roundRect', adj: 5200, fill: mixHex(accentList[i % accentList.length] || accent, 0.92), lIns: 150000, tIns: 115000, rIns: 130000, bIns: 80000, anchor: 't', paras }));
+    const cw = Math.floor((cwAll - gap * (cols - 1)) / cols);
+    const tSize = cols <= 2 ? 1900 : 1600;
+    const dSize = cols <= 2 ? 1300 : 1100;
+    const padL = 150000, padR = 140000, padT = 115000, padB = 95000;
+    const textW = cw - padL - padR;
+    const lineT = Math.round(tSize * 1.5 * 127), lineD = Math.round(dSize * 1.5 * 127), gapTD = Math.round(400 * 127);
+    const rowH = [];
+    let totalH = gap * (rows - 1);
+    for (let r = 0; r < rows; r++) {
+      let need = 560000;
+      for (let c = 0; c < cols; c++) {
+        const idx = r * cols + c; if (idx >= n) break;
+        const cd = cards[idx];
+        const tl = wrapLineCount(cd.title, textW, tSize);
+        const dl = cd.desc ? wrapLineCount(cd.desc, textW, dSize) : 0;
+        const h = padT + padB + tl * lineT + (dl ? gapTD + dl * lineD : 0);
+        if (h > need) need = h;
+      }
+      rowH.push(need);
+      totalH += need;
+    }
+    if (totalH > avail) {
+      const k = avail / totalH;
+      for (let r = 0; r < rows; r++) rowH[r] = Math.max(400000, Math.floor(rowH[r] * k));
+      totalH = rowH.reduce((a, b) => a + b, 0) + gap * (rows - 1);
+    }
+    const y0 = top + Math.max(0, Math.floor((avail - totalH) / 2));
+    cards.forEach((cd, i) => {
+      const r = Math.floor(i / cols), c = i % cols;
+      const x = left + c * (cw + gap);
+      let y = y0;
+      for (let j = 0; j < r; j++) y += rowH[j] + gap;
+      items.push({ t: 'card', box: { x, y, w: cw, h: rowH[r] }, fill: mixHex(accentList[i % accentList.length] || accent, 0.92),
+        title: cd.title, desc: cd.desc, tSize, dSize, padL, padR, padT, padB, textW });
     });
   } else if (steps.length) {
-    const n = Math.min(5, steps.length);
-    const rowH = Math.min(980000, Math.floor((bottom - top) / Math.max(1, n)));
-    const d = 380000;
-    for (let i = 0; i < n; i++) {
-      const st = steps[i];
-      const cy = top + i * rowH;
-      const circleY = cy + Math.max(0, Math.floor((Math.min(rowH, 760000) - d) / 2));
-      items.push(shapeX(id++, { x: contentLeft, y: circleY, w: d, h: d },
-        { geom: 'ellipse', fill: accentList[i % accentList.length] || accent, lIns: 0, tIns: 0, rIns: 0, bIns: 0, anchor: 'ctr',
-          paras: pX(runX(String(i + 1), 1300, 'FFFFFF', true), { algn: 'ctr', sz: 1300 }) }));
-      const tx = contentLeft + d + 180000;
-      const tw = contentW - d - 180000;
-      const tsz = st.desc ? 1400 : 1500;
-      const paras = pX(runX(st.title, tsz, '1F2937', true), { sz: tsz })
-        + (st.desc ? pX(runX(st.desc, 1050, '4B5563', false), { sz: 1050, spaceBefore: 200 }) : '');
-      items.push(shapeX(id++, { x: tx, y: cy + 30000, w: tw, h: Math.max(360000, rowH - 60000) },
-        { lIns: 0, tIns: 0, rIns: 0, bIns: 0, anchor: 't', paras }));
-    }
+    const n = steps.length;
+    const rowH = Math.min(1050000, Math.floor(avail / n));
+    const startY = top + Math.max(0, Math.floor((avail - rowH * n) / 2));
+    const d = 420000;
+    const tSize = 1700, dSize = 1200;
+    steps.forEach((st, i) => {
+      const rowTop = startY + i * rowH;
+      const cir = { x: left + 40000, y: rowTop + Math.floor((rowH - d) / 2), w: d, h: d };
+      const tx = left + 40000 + d + 180000;
+      items.push({ t: 'step', circle: cir, fill: accentList[i % accentList.length] || accent, num: String(i + 1),
+        box: { x: tx, y: rowTop + 20000, w: left + cwAll - tx, h: rowH - 40000 }, title: st.title, desc: st.desc, tSize, dSize });
+    });
   } else if (bullets.length) {
-    const flatLines = bullets.reduce((n, b) => n + Math.max(1, Math.ceil(b.length / 38)), 0);
-    const sz = flatLines > 14 ? 1300 : flatLines > 10 ? 1400 : flatLines > 7 ? 1500 : 1600;
-    const paras = [];
-    for (const b of bullets) {
-      for (const line of String(b).split('\n').map(x => x.trim()).filter(Boolean)) {
-        const isSub = /^[-–—•·]\s+/.test(line);
-        const text = isSub ? line.replace(/^[-–—•·]\s+/, '') : line;
-        paras.push(paraXml(text, { sz, bold: false, color: textColor, bullet: true, level: isSub ? 1 : 0 }));
-      }
-    }
-    items.push(spXml(id++, { x: 922855, y: top, w: 10330000, h: Math.max(460000, bottom - top) }, { anchor: 't' }, paras.join('')));
+    const flat = bullets.reduce((n, b) => n + Math.max(1, Math.ceil(b.length / 38)), 0);
+    const size = flat > 14 ? 1300 : flat > 10 ? 1400 : flat > 7 ? 1500 : 1600;
+    items.push({ t: 'bul', box: { x: 922855, y: top, w: 10330000, h: Math.max(400000, avail) }, bullets, size });
   }
 
   if (takeaway) {
-    const y = SLIDE_H - takeH - 220000;
-    items.push(shapeX(id++, { x: contentLeft, y, w: contentW, h: takeH },
-      { geom: 'roundRect', adj: 8000, fill: mixHex(accent, 0.90), lIns: 240000, tIns: 0, rIns: 150000, bIns: 0, anchor: 'ctr',
-        paras: pX(runX(takeaway, 1250, '1E3A8A', true), { sz: 1250 }) }));
-    items.push(shapeX(id++, { x: contentLeft + 50000, y: y + 90000, w: 70000, h: takeH - 180000 }, { fill: accent }));
+    items.push({ t: 'take', box: { x: left, y: takeY, w: cwAll, h: takeH }, text: takeaway,
+      fill: mixHex(accent, 0.90), bar: { x: left + 50000, y: takeY + 90000, w: 70000, h: takeH - 180000 }, barColor: accent });
   }
+  return { accent, accentList, bg: theme.bg || 'FFFFFF', items };
+}
 
+function xmlFromLayout(layout) {
+  const items = [];
+  let id = 2;
+  for (const it of layout.items) {
+    if (it.t === 'title') {
+      items.push(`<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Title ${id}"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>`
+        + `<p:spPr><a:xfrm><a:off x="627057" y="330802"/><a:ext cx="10937900" cy="420000"/></a:xfrm></p:spPr>`
+        + `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="zh-CN" altLang="en-US"/><a:t>${escXml(it.text)}</a:t></a:r></a:p></p:txBody></p:sp>`);
+      id++;
+    } else if (it.t === 'sub') {
+      items.push(shapeX(id++, it.box, { paras: pX(runX(it.text, 1350, layout.accent, true), { sz: 1350 }) }));
+    } else if (it.t === 'img') {
+      const img = it.img;
+      items.push(`<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="Picture ${id}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>`
+        + `<p:blipFill><a:blip r:embed="${escXml(img.rid)}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>`
+        + `<p:spPr><a:xfrm><a:off x="${it.box.x}" y="${it.box.y}"/><a:ext cx="${it.box.w}" cy="${it.box.h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`);
+      id++;
+    } else if (it.t === 'stat') {
+      const paras = pX(runX(it.value, 2800, it.color, true), { sz: 2800 })
+        + (it.label ? pX(runX(it.label, 1050, '4B5563', false), { sz: 1050, spaceBefore: 200 }) : '');
+      items.push(shapeX(id++, it.box, { paras }));
+    } else if (it.t === 'card') {
+      const paras = pX(runX(it.title, it.tSize, '1F2937', true), { sz: it.tSize, spaceAfter: it.desc ? 400 : 0 })
+        + (it.desc ? pX(runX(it.desc, it.dSize, '4B5563', false), { sz: it.dSize }) : '');
+      items.push(shapeX(id++, it.box, { geom: 'roundRect', adj: 5200, fill: it.fill, lIns: it.padL, tIns: it.padT, rIns: it.padR, bIns: it.padB, anchor: 'ctr', paras }));
+    } else if (it.t === 'step') {
+      items.push(shapeX(id++, it.circle, { geom: 'ellipse', fill: it.fill, anchor: 'ctr', paras: pX(runX(it.num, 1400, 'FFFFFF', true), { algn: 'ctr', sz: 1400 }) }));
+      const paras = pX(runX(it.title, it.tSize, '1F2937', true), { sz: it.tSize })
+        + (it.desc ? pX(runX(it.desc, it.dSize, '4B5563', false), { sz: it.dSize, spaceBefore: 200 }) : '');
+      items.push(shapeX(id++, it.box, { anchor: 'ctr', paras }));
+    } else if (it.t === 'bul') {
+      const paras = [];
+      for (const b of it.bullets) {
+        for (const line of String(b).split('\n').map(x => x.trim()).filter(Boolean)) {
+          const isSub = /^[-–—•·]\s+/.test(line);
+          const text = isSub ? line.replace(/^[-–—•·]\s+/, '') : line;
+          paras.push(paraXml(text, { sz: it.size, bold: false, color: '262626', bullet: true, level: isSub ? 1 : 0 }));
+        }
+      }
+      items.push(spXml(id++, it.box, { anchor: 't' }, paras.join('')));
+    } else if (it.t === 'take') {
+      items.push(shapeX(id++, it.box, { geom: 'roundRect', adj: 8000, fill: it.fill, lIns: 240000, tIns: 0, rIns: 150000, bIns: 0, anchor: 'ctr',
+        paras: pX(runX(it.text, 1250, '1E3A8A', true), { sz: 1250 }) }));
+      items.push(shapeX(id++, it.bar, { fill: it.barColor }));
+    }
+  }
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n`
     + `<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">`
     + `<p:cSld><p:spTree>`
@@ -330,6 +392,10 @@ function buildSlideXml(slide, { accent, accents }) {
     + `<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>`
     + items.join('')
     + `</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`;
+}
+
+function buildSlideXml(slide, theme) {
+  return xmlFromLayout(computeLayout(slide, theme));
 }
 
 /**
@@ -457,12 +523,15 @@ export function insertPptxSlides(bytes, opts = {}) {
       const sz = imgSize(ext, slide._image.bytes);
       slide._image = { rid, w: sz?.w || 0, h: sz?.h || 0 };
       if (ct && !hasDefaultExt(ext)) {
-        ct = ct.replace('</Types>', `<Default Extension="${ext}" ContentType="${mimeOfImg(ext)}"/></Types>`);
+        // OOXML 要求所有 <Default> 必须在 <Override> 之前（插在 </Types> 前会被 PowerPoint 判为损坏）
+        const def = `<Default Extension="${ext}" ContentType="${mimeOfImg(ext)}"/>`;
+        const ovAt = ct.search(/<Override\b/);
+        ct = ovAt >= 0 ? ct.slice(0, ovAt) + def + ct.slice(ovAt) : ct.replace('</Types>', def + '</Types>');
       }
     } else {
       slide._image = null;
     }
-    files[slidePath] = enc.encode(buildSlideXml(slide, { accent, accents }));
+    files[slidePath] = enc.encode(buildSlideXml(slide, themeInfo));
     files[sRelsPath] = enc.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="${REL_NS}">${sRels}</Relationships>`);
     if (ct && !ct.includes(`/ppt/slides/slide${num}.xml`)) {
       ct = ct.replace('</Types>', `<Override PartName="/ppt/slides/slide${num}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>`);
@@ -497,4 +566,159 @@ export function insertPptxSlides(bytes, opts = {}) {
   }
   const packed = zipSync(out);
   return { bytes: packed, inserted: slidesIn.length, total: order.length + slidesIn.length, insertAt, matched, accent, theme: themeInfo };
+}
+
+
+const NL = String.fromCharCode(10);
+
+/**
+ * 把 slides 用 canvas 近似渲染成 JPEG 预览图（与 computeLayout 同一套几何/字号/配色），
+ * 供模型视觉自查版式（是否溢出/空白过多/图片太小）以及给用户展示。
+ * 仅浏览器可用（依赖 canvas / Image）。
+ */
+export async function renderSlidePreviews(slideSpecs, theme, opts = {}) {
+  const list = Array.isArray(slideSpecs) ? slideSpecs : [];
+  const W = Math.max(480, Math.min(1280, Number(opts.width) || 800));
+  const H = Math.round(W * 9 / 16);
+  const k = W / SLIDE_W;
+  const fpx = h => (h / 100) * (W / 960);
+  const out = [];
+  const imgCache = new Map();
+  const loadImg = (spec) => new Promise((resolve) => {
+    if (!spec || !spec.bytes) return resolve(null);
+    if (imgCache.has(spec)) return resolve(imgCache.get(spec));
+    try {
+      const mime = spec.ext === 'gif' ? 'image/gif' : (spec.ext === 'jpg' || spec.ext === 'jpeg') ? 'image/jpeg' : 'image/png';
+      const url = URL.createObjectURL(new Blob([spec.bytes], { type: mime }));
+      const im = new Image();
+      im.onload = () => { imgCache.set(spec, im); resolve(im); };
+      im.onerror = () => resolve(null);
+      im.src = url;
+    } catch { resolve(null); }
+  });
+  for (const rawSpec of list) {
+    let spec = rawSpec;
+    if (spec && spec._image && spec._image.bytes && !(spec._image.w > 0)) {
+      const im0 = spec._image;
+      const ext0 = String(im0.ext || 'png').toLowerCase();
+      const sz0 = imgSize(ext0, im0.bytes) || {};
+      spec = { ...spec, _image: { ...im0, w: sz0.w || 1600, h: sz0.h || 900 } };
+    }
+    let layout;
+    try { layout = computeLayout(spec, theme); } catch { continue; }
+    const canvas = document.createElement('canvas');
+    canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) break;
+    ctx.fillStyle = '#' + (layout.bg || 'FFFFFF');
+    ctx.fillRect(0, 0, W, H);
+    ctx.textBaseline = 'alphabetic';
+    const fontOf = (sz, bold) => (bold ? '700 ' : '400 ') + fpx(sz) + 'px "Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif';
+    const wrap = (text, maxPx, sz, bold) => {
+      ctx.font = fontOf(sz, bold);
+      const lines = [];
+      for (const seg of String(text == null ? '' : text).split(NL)) {
+        let cur = '';
+        for (const ch of seg) {
+          const test = cur + ch;
+          if (cur && ctx.measureText(test).width > maxPx) { lines.push(cur); cur = ch; } else cur = test;
+        }
+        lines.push(cur);
+      }
+      return lines.length ? lines : [''];
+    };
+    const rr = (x, y, w, h, r) => {
+      const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+      ctx.beginPath();
+      ctx.moveTo(x + rad, y);
+      ctx.arcTo(x + w, y, x + w, y + h, rad);
+      ctx.arcTo(x + w, y + h, x, y + h, rad);
+      ctx.arcTo(x, y + h, x, y, rad);
+      ctx.arcTo(x, y, x + w, y, rad);
+      ctx.closePath();
+    };
+    for (const it of layout.items) {
+      if (it.t === 'title') {
+        ctx.fillStyle = '#1F2937'; ctx.font = fontOf(2600, true);
+        const lines = wrap(it.text, 10200000 * k, 2600, true).slice(0, 2);
+        let ty = (330802 + 330000) * k;
+        for (const ln of lines) { ctx.fillText(ln, 627057 * k, ty); ty += fpx(2600) * 1.25; }
+      } else if (it.t === 'sub') {
+        ctx.fillStyle = '#' + layout.accent; ctx.font = fontOf(1350, true);
+        const lines = wrap(it.text, it.box.w * k, 1350, true);
+        let ty = it.box.y * k + fpx(1350) * 0.9;
+        for (const ln of lines) { ctx.fillText(ln, it.box.x * k, ty); ty += fpx(1350) * 1.3; }
+      } else if (it.t === 'img') {
+        const im = await loadImg(it.img);
+        if (im) { try { ctx.drawImage(im, it.box.x * k, it.box.y * k, it.box.w * k, it.box.h * k); } catch { /* ignore */ } }
+      } else if (it.t === 'stat') {
+        ctx.fillStyle = '#' + it.color; ctx.font = fontOf(2800, true);
+        ctx.fillText(it.value, it.box.x * k, it.box.y * k + fpx(2800) * 0.95);
+        if (it.label) { ctx.fillStyle = '#4B5563'; ctx.font = fontOf(1050, false); ctx.fillText(it.label, it.box.x * k, it.box.y * k + fpx(2800) * 1.3 + fpx(1050) * 0.9); }
+      } else if (it.t === 'card') {
+        const x = it.box.x * k, y = it.box.y * k, w = it.box.w * k, h = it.box.h * k;
+        ctx.fillStyle = '#' + it.fill; rr(x, y, w, h, 10); ctx.fill();
+        const padL = it.padL * k, tw = it.textW * k;
+        const tl = wrap(it.title, tw, it.tSize, true);
+        const dl = it.desc ? wrap(it.desc, tw, it.dSize, false) : [];
+        const lhT = fpx(it.tSize) * 1.42, lhD = fpx(it.dSize) * 1.42;
+        const gapTD = dl.length ? fpx(400) * 1.2 : 0;
+        const total = tl.length * lhT + gapTD + dl.length * lhD;
+        let ty = y + (h - total) / 2 + fpx(it.tSize) * 0.88;
+        ctx.fillStyle = '#1F2937'; ctx.font = fontOf(it.tSize, true);
+        for (const ln of tl) { ctx.fillText(ln, x + padL, ty); ty += lhT; }
+        if (dl.length) {
+          ty += gapTD - lhT * 0.12;
+          ctx.fillStyle = '#4B5563'; ctx.font = fontOf(it.dSize, false);
+          for (const ln of dl) { ctx.fillText(ln, x + padL, ty); ty += lhD; }
+        }
+      } else if (it.t === 'step') {
+        const c = it.circle;
+        ctx.fillStyle = '#' + it.fill;
+        ctx.beginPath(); ctx.arc((c.x + c.w / 2) * k, (c.y + c.h / 2) * k, (c.w / 2) * k, 0, 6.2832); ctx.fill();
+        ctx.fillStyle = '#FFFFFF'; ctx.font = fontOf(1400, true); ctx.textAlign = 'center';
+        ctx.fillText(it.num, (c.x + c.w / 2) * k, (c.y + c.h / 2) * k + fpx(1400) * 0.34);
+        ctx.textAlign = 'left';
+        const x = it.box.x * k, w = it.box.w * k;
+        const tl = wrap(it.title, w, it.tSize, true);
+        const dl = it.desc ? wrap(it.desc, w, it.dSize, false) : [];
+        const lhT = fpx(it.tSize) * 1.42, lhD = fpx(it.dSize) * 1.42, gapTD = dl.length ? fpx(200) * 1.2 : 0;
+        const total = tl.length * lhT + gapTD + dl.length * lhD;
+        let ty = it.box.y * k + (it.box.h * k - total) / 2 + fpx(it.tSize) * 0.88;
+        ctx.fillStyle = '#1F2937'; ctx.font = fontOf(it.tSize, true);
+        for (const ln of tl) { ctx.fillText(ln, x, ty); ty += lhT; }
+        if (dl.length) {
+          ty += gapTD - lhT * 0.12;
+          ctx.fillStyle = '#4B5563'; ctx.font = fontOf(it.dSize, false);
+          for (const ln of dl) { ctx.fillText(ln, x, ty); ty += lhD; }
+        }
+      } else if (it.t === 'bul') {
+        ctx.fillStyle = '#262626'; ctx.font = fontOf(it.size, false);
+        const x = it.box.x * k, w = it.box.w * k;
+        let ty = it.box.y * k + fpx(it.size) * 0.95;
+        for (const b of it.bullets) {
+          for (const raw of String(b).split(NL)) {
+            const isSub = /^[-–—•·][ \t]+/.test(raw.trim());
+            const txt = raw.trim().replace(/^[-–—•·][ \t]+/, '');
+            const mark = isSub ? '    – ' : '• ';
+            const lines = wrap(mark + txt, w, it.size, false);
+            for (const ln of lines) { ctx.fillText(ln, x, ty); ty += fpx(it.size) * 1.42; }
+          }
+        }
+      } else if (it.t === 'take') {
+        const x = it.box.x * k, y = it.box.y * k, w = it.box.w * k, h = it.box.h * k;
+        ctx.fillStyle = '#' + it.fill; rr(x, y, w, h, 8); ctx.fill();
+        ctx.fillStyle = '#' + it.barColor; ctx.fillRect(it.bar.x * k, it.bar.y * k, it.bar.w * k, it.bar.h * k);
+        const lines = wrap(it.text, w - 390000 * k, 1250, true);
+        const lh = fpx(1250) * 1.35;
+        let ty = y + (h - lines.length * lh) / 2 + fpx(1250) * 0.9;
+        ctx.fillStyle = '#1E3A8A'; ctx.font = fontOf(1250, true);
+        for (const ln of lines) { ctx.fillText(ln, x + 240000 * k, ty); ty += lh; }
+      }
+    }
+    let dataUrl = '';
+    try { dataUrl = canvas.toDataURL('image/jpeg', 0.82); } catch { dataUrl = ''; }
+    out.push({ index: out.length, dataUrl });
+  }
+  return out;
 }

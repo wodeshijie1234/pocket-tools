@@ -2881,7 +2881,16 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
         let res;
         try {
           const mod = await import('./pptx-edit.js');
-          res = mod.insertPptxSlides(b64ToU8(rd.base64), { after: args.after, slides });
+          const slidesForInsert = slides.map(s => ({ ...s, _image: s._image ? { ...s._image } : null }));
+          res = mod.insertPptxSlides(b64ToU8(rd.base64), { after: args.after, slides: slidesForInsert });
+          // 渲染新页预览图（与生产版式同一套几何），供模型用视觉核对版式
+          if (typeof abortHook?.onPreviewImages === 'function' && typeof mod.renderSlidePreviews === 'function') {
+            try {
+              const pv = await mod.renderSlidePreviews(slides, res.theme, { width: 800 });
+              const imgs = (pv || []).filter(x => x && x.dataUrl).map((x, i) => ({ dataUrl: x.dataUrl, title: (slides[i] && slides[i].title) || '' }));
+              if (imgs.length) abortHook.onPreviewImages(imgs);
+            } catch { /* ignore preview errors */ }
+          }
         } catch (err) {
           return { ok: false, summary: `插入失败：${err?.message || '未知错误'}`, result: { ok: false, error: String(err?.message || err) } };
         }
