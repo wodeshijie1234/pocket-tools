@@ -2095,7 +2095,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       let wsCtx = { rules: '', rulesFile: '', memory: '', skills: [] };
       try { wsCtx = await run.wait(loadWorkspaceContext(activeProject?.dir || '')); } catch {}
       if (!active()) return;
-      const agentBlock = composeAgentBlock({ ...wsCtx, todos: getTodos(t.id), mode: effMode, planApproved, project: activeProject, personalize: loadPersonalize() });
+      const agentBlock = composeAgentBlock({ ...wsCtx, todos: getTodos(t.id), mode: effMode, planApproved, project: activeProject, personalize: loadPersonalize(), skillMarket: true });
       if (agentBlock) {
         if (baseMessages[0]?.role === 'system') baseMessages[0] = { ...baseMessages[0], content: `${baseMessages[0].content || ''}\n\n${agentBlock}` };
         else baseMessages.unshift({ role: 'system', content: agentBlock });

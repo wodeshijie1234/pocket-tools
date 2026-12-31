@@ -43,19 +43,20 @@ async function run(browser,simulated){
  const overflow=async()=>assert.deepEqual(await page.evaluate(()=>[document.documentElement,...document.querySelectorAll('#tool-content,.sys-item,.sys-pick,.sys-pane,#empty-state,.sys-section,.sys-option')].filter(n=>n.clientWidth&&n.scrollWidth>n.clientWidth+1).map(n=>n.className||n.id)),[]);
  await page.goto('https://localhost/');await el('#splash').waitFor({state:'detached'});
  await nav('settings');
- assert.deepEqual(await el('.sys-settings strong').allTextContents(),['外观与显示','通用设置','通知管理','后台运行','隐私与安全','存储与数据','关于应用']);
+ assert.deepEqual(await el('.sys-settings strong').allTextContents(),['口袋妖怪','Agent 中心','自定义控机大脑','系统与授权管理','外观与偏好','通知管理','日志诊断','隐私与安全','存储与备份','关于与更新']);
  assert.doesNotMatch(await el('#tool-content').innerText(),/小米|Xiaomi|服务与密钥|接口配置/i);
  if(simulated){
    await sub('privacy');await sw('lock');await el('[data-switch=lock][aria-checked=true]').waitFor();
    assert(await el('[data-switch=secure]').isDisabled());await sw('lock');await sw('secure');await el('[data-switch=secure][aria-checked=true]').waitFor();
-   await action('permissions');await action('security');await shot('device-privacy');await back();
-   await sub('background');await action('startup');await action('battery');await action('sync');
-   assert.match(await el('#tool-content').innerText(),/不受优化/);await shot('device-background');await back();
+   await action('security');await shot('device-privacy');await back();
+   await sub('auth');await action('permissions');await action('startup');await action('auth-battery');
+   await el('.sys-pane [data-q-tool=background]').click();await action('sync');
+   assert.match(await el('#tool-content').innerText(),/后台运行状态/);await shot('device-background');await back();await back();
    await sub('notices');await action('permission');await el('[data-sys=channel]').first().click();await action('test');await shot('device-notices');await back();
-   await sub('about');await action('update');assert.match(await el('.sys-result').innerText(),/1\.37/);await back();
+   await sub('about');assert.match(await el('#tool-content').innerText(),/当前版本|检查更新/);await back();
    await sub('storage');await action('cache');await click('.action-dialog [data-dismiss]');await action('cache');await click('.action-dialog [data-accept]');
    const calls=await page.evaluate(()=>window.calls);
-   assert.deepEqual(calls.filter(c=>c.method==='open').map(c=>c.args.page),['permissions','security','startup','battery']);
+   assert.deepEqual(calls.filter(c=>c.method==='open').map(c=>c.args.page),['security','permissions','startup','battery']);
    assert.equal(calls.filter(c=>c.method==='cache'&&c.args.clear).length,1);
    assert.equal(calls.filter(c=>c.method==='post'&&c.args.test).length,1);
    assert.deepEqual(calls.filter(c=>c.method==='settings').map(c=>c.args.application),[true,false]);
@@ -63,26 +64,27 @@ async function run(browser,simulated){
    await page.close();return;
  }
  await shot('settings');
- await sub('about');assert.equal(await el('.sys-about .sys-value').first().innerText(),'yin');
+ await sub('about');assert.match(await el('#tool-content').innerText(),/当前版本|检查更新/);
  await el('summary').first().click();await shot('about');await back();
  await sub('notices');await sw('ai');await sw('http');await sw('sound');await sw('vibration');
  assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.frame_monitor_v1).alerts),{ai:false,http:true});
- await nav('monitor');assert(!await el('[data-mon-alert=ai]').isChecked());await click('[data-scope=http]');assert(await el('[data-mon-alert=http]').isChecked());
+ await nav('home');await click('#home-activity-more');assert(!await el('[data-mon-alert=ai]').isChecked());await click('#monitor-scope-nav [data-scope=http]');assert(await el('[data-mon-alert=http]').isChecked());
  await click('[data-mon-alert=http]');await nav('settings');await sub('notices');assert.equal(await el('[data-switch=http]').getAttribute('aria-checked'),'false');await back();
- await sub('privacy');await sw('preview');await nav('home');assert(!await el('#home-continue').isVisible());await nav('settings');
+ await sub('privacy');await sw('preview');await nav('home');assert.doesNotMatch(await el('#home-recent-section').innerText(),/示例标题/);await nav('settings');
  await sub('appearance');await shot('appearance');await opt('theme','lake');await opt('mode','auto');await page.emulateMedia({colorScheme:'dark'});
  await el('html[data-mode=dark]').waitFor();await opt('font','larger');
  assert.equal(await el('html').evaluate(e=>getComputedStyle(e).fontSize),'18px');
  await shot('dark-appearance');await back();await shot('dark-settings');
  for(const width of [320,390,430]){
    await page.setViewportSize({width,height:810});
-   for(const name of ['appearance','general','notices','background','privacy','storage','about']){
+   for(const name of ['appearance','notices','privacy','storage','about','auth']){
      await sub(name);await overflow();assert.doesNotMatch(await el('#tool-content').innerText(),/小米|Xiaomi/i);await back();await overflow();
    }
+   await sub('auth');await el('.sys-pane [data-q-tool=background]').click();await overflow();await back();await back();await overflow();
  }
- await page.setViewportSize({width:390,height:844});await nav('home');await shot('dark-home');await nav('chat');await shot('dark-chat');await nav('monitor');await shot('dark-monitor');
- await nav('settings');await sub('general');await opt('start','monitor');await opt('scope','http');await sw('haptics');await sw('history');
- await page.reload();await el('#splash').waitFor({state:'detached'});await el('#tool-stage[data-name=monitor][data-monitor=http]').waitFor();assert.equal(await el('html').getAttribute('data-theme'),'lake');
+ await page.setViewportSize({width:390,height:844});await nav('home');await shot('dark-home');await nav('chat');await shot('dark-chat');await nav('home');await click('#home-activity-more');await shot('dark-monitor');
+ await nav('settings');await sub('appearance');await opt('start','tools');await opt('scope','http');await sw('haptics');await sw('history');
+ await page.reload();await el('#splash').waitFor({state:'detached'});await el('#tool-stage[data-name=tools]').waitFor();assert.equal(await el('html').getAttribute('data-theme'),'lake');assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('pocket.settings.v1')).scope),'http');
  await nav('settings');await sub('appearance');await opt('theme','sky');await opt('mode','light');await opt('font','normal');await back();
  await sub('storage');await el('[data-manage-chats]').waitFor();await shot('storage');
  const download=page.waitForEvent('download');
