@@ -959,3 +959,20 @@ dialog.sched-time-modal .sched-time-body{overflow:auto !important}
 .chat-title-edit{font:inherit;font-size:0.95rem;font-weight:700;color:var(--text,#0f172a);background:#fff;border:1px solid #93c5fd;border-radius:8px;padding:2px 6px;min-width:110px;max-width:52vw;outline:none}
 
 .mention-chip-t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:min(62vw,230px)}
+
+/* ===== 长表格全屏按钮 + 全屏查看弹窗 ===== */
+.chat-msg-text.is-md .md-table-wrap{position:relative;overflow:visible}
+.chat-msg-text.is-md .md-table-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:10px}
+.chat-msg-text.is-md .md-table-fs-btn{position:absolute;top:5px;right:5px;z-index:4;width:26px;height:26px;border-radius:8px;border:1px solid rgba(15,23,42,.16);background:rgba(255,255,255,.94);color:#475569;display:grid;place-items:center;padding:0;box-shadow:0 2px 6px rgba(15,23,42,.12);cursor:pointer}
+.chat-msg-text.is-md .md-table-fs-btn:active{background:#eef2f8}
+.chat-msg-text.is-md .md-table-wrap.is-long .md-table th:last-child{padding-right:34px}
+.table-fs-modal{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;border:none;border-radius:0;padding:0;background:#f5f8fc}
+.table-fs-body{flex:1;min-height:0;overflow:auto;padding:10px}
+.table-fs-scroll{background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:auto;-webkit-overflow-scrolling:touch}
+.table-fs-table{width:100%;border-collapse:collapse;min-width:100%;font-size:14px}
+.table-fs-table th,.table-fs-table td{padding:8px 10px;border-bottom:1px solid #e8edf5;border-right:1px solid #eef2f8;text-align:left;vertical-align:top;line-height:1.55;white-space:normal;word-break:break-word}
+.table-fs-table th:last-child,.table-fs-table td:last-child{border-right:0}
+.table-fs-table tbody tr:last-child td{border-bottom:0}
+.table-fs-table thead th{position:sticky;top:0;z-index:2;background:#f1f5fb;font-weight:700;color:#0f172a}
+.table-fs-table tbody tr:nth-child(even){background:#fafbfe}
+.table-fs-zoom{min-height:30px;padding:0 9px;border-radius:8px;border:1px solid #dbe3f0;background:#fff;color:#334155;font-size:12px;font-weight:700}

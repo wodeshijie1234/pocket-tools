@@ -82,11 +82,16 @@ function renderTable(lines) {
     return 'left';
   });
   const body = lines.slice(2).map(splitTableRow);
-  return `<div class="md-table-wrap"><table class="md-table"><thead><tr>${
+  // 长表格（≥6 行或 ≥4 列）右上角加「全屏查看」小按钮
+  const isLong = body.length >= 6 || head.length >= 4;
+  const fsBtn = isLong
+    ? `<button type="button" class="md-table-fs-btn" aria-label="全屏查看表格" title="全屏查看表格"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>`
+    : '';
+  return `<div class="md-table-wrap${isLong ? ' is-long' : ''}"${isLong ? ' data-table-fs="1"' : ''}>${fsBtn}<div class="md-table-scroll"><table class="md-table"><thead><tr>${
     head.map((h, i) => `<th style="text-align:${aligns[i] || 'left'}">${renderInline(h)}</th>`).join('')
   }</tr></thead><tbody>${
     body.map(r => `<tr>${head.map((_, i) => `<td style="text-align:${aligns[i] || 'left'}">${renderInline(r[i] ?? '')}</td>`).join('')}</tr>`).join('')
-  }</tbody></table></div>`;
+  }</tbody></table></div></div>`;
 }
 
 function renderListItem(text, indent) {

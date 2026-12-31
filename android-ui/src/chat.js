@@ -1812,6 +1812,50 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     if (ext === 'html' || ext === 'htm') return text;
     return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;background:#fff;color:#0f172a}body{padding:14px}pre{margin:0;white-space:pre-wrap;word-break:break-word;font:12.5px/1.55 ui-monospace,Menlo,Consolas,monospace}</style></head><body><pre>${esc(text)}</pre></body></html>`;
   }
+  // 长表格全屏查看（点表格右上角小图标）
+  function openTableFullscreen(wrap) {
+    const table = wrap?.querySelector?.('table.md-table');
+    if (!table) return;
+    const dlg = document.createElement('dialog');
+    dlg.className = 'html-fullscreen-modal table-fs-modal';
+    dlg.innerHTML = `<header class="html-fs-head"><strong>表格全屏查看</strong>
+        <div class="html-fs-acts">
+          <button type="button" class="table-fs-zoom" data-tf-zoom="-1" aria-label="缩小字号">A−</button>
+          <button type="button" class="table-fs-zoom" data-tf-zoom="1" aria-label="放大字号">A+</button>
+          <button type="button" class="html-fs-close" aria-label="关闭">关闭</button>
+        </div></header>
+      <div class="table-fs-body"><div class="table-fs-scroll"></div></div>`;
+    const bodyScroll = dlg.querySelector('.table-fs-scroll');
+    const clone = table.cloneNode(true);
+    clone.classList.add('table-fs-table');
+    bodyScroll.appendChild(clone);
+    document.body.appendChild(dlg);
+    dlg.querySelector('.html-fs-close').onclick = () => dlg.close();
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
+    dlg.onclose = () => dlg.remove();
+    if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+    let fs = 14;
+    const apply = () => {
+      clone.style.fontSize = fs + 'px';
+      for (const cell of clone.querySelectorAll('th, td')) cell.style.fontSize = fs + 'px';
+    };
+    apply();
+    dlg.querySelectorAll('[data-tf-zoom]').forEach(btn => {
+      btn.onclick = () => {
+        fs = Math.max(11, Math.min(26, fs + Number(btn.dataset.tfZoom) * 1.5));
+        apply();
+      };
+    });
+  }
+  // 委托：任何 md 表格的全屏按钮（气泡/答案区里）
+  document.addEventListener('click', (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest('.md-table-fs-btn') : null;
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openTableFullscreen(btn.closest('.md-table-wrap'));
+  }, true);
+
   async function openOutputPreview(item) {
     const dlg = document.createElement('dialog');
     dlg.className = 'html-fullscreen-modal output-preview-modal';
