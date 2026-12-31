@@ -27,7 +27,7 @@ public class ScheduledTaskPlugin extends Plugin {
             return;
         }
         String type = call.getString("type", "agent");
-        String repeat = call.getString("repeat", "once");
+        String repeat = ScheduledTaskStore.correctRepeat(call.getString("repeat", "once"));
         String source = call.getString("source", "chat");
         try {
             JSONObject data = call.getData();
@@ -42,13 +42,18 @@ public class ScheduledTaskPlugin extends Plugin {
             if ("chat".equals(source) && !request.isEmpty()) {
                 if (!FileDelivery.validSchedule(request, goal, "notify".equals(type)))
                     throw new IllegalArgumentException("未能核对定时指令、目标或收件人（request=" + request + " / goal=" + goal + "），未创建任务");
-                repeat = request.matches("(?s).*(每天|每日).*") ? "daily" : "once";
+                if (request.matches("(?s).*(工作日).*")) repeat = "workdays";
+                else if (request.matches("(?s).*(每周|每星期|每礼拜).*")) repeat = "weekly";
+                else if (request.matches("(?s).*(每月|每个月).*")) repeat = "monthly";
+                else repeat = request.matches("(?s).*(每天|每日).*") ? "daily" : "once";
             }
             long triggerAt = TaskTime.resolve(data.optString("time", ""), data.optDouble("delayMinutes", 0),
                     data.optLong("triggerAt", 0), data.optInt("dayOffset", -1), data.optString("request", ""),
-                    "daily".equals(repeat), java.time.ZonedDateTime.now());
+                    !"once".equals(repeat), java.time.ZonedDateTime.now());
+            String weekdays = data.optString("weekdays", "").trim();
+            int monthday = data.optInt("monthday", 0);
             JSONObject task = ScheduledTaskStore.replaceOrAdd(getContext(), data.optString("replaceId", ""),
-                    goal, type, triggerAt, repeat, source);
+                    goal, type, triggerAt, repeat, weekdays, monthday, source);
             JSObject ret = new JSObject();
             ret.put("ok", true);
             ret.put("id", task.optString("id"));

@@ -21,7 +21,8 @@ import java.util.List;
 /**
  * 定时任务存储与调度：JSON 持久化（SharedPreferences）+ AlarmManager 精确闹钟。
  * 类型：notify（到点发提醒通知）/ agent（到点拉起手机助手执行目标）。
- * 重复：once（单次）/ daily（每日同点，触发后自动重排次日）。
+ * 重复：once（单次）/ daily（每天）/ workdays（工作日 周一~周五）/ weekly（每周指定周几，weekdays="1,3,5"）/
+ * monthly（每月指定几号，monthday=1..31，遇小月取月末）。触发后自动顺延到下一次并重排闹钟。
  */
 public final class ScheduledTaskStore {
     public static final String CHANNEL_NOTIFY = "pocket_scheduled_notify";
@@ -64,9 +65,9 @@ public final class ScheduledTaskStore {
                     // The old process died. Don't re-run a potentially completed action.
                     t.remove("owner");
                     t.put("status", "failed");
-                    if ("daily".equals(t.optString("repeat"))) {
+                    if (isRepeating(t)) {
                         t.put("lastFailed", true);
-                        t.put("triggerAt", nextDailyFutureMillis(t.optLong("triggerAt")));
+                        t.put("triggerAt", nextFutureForRepeat(t, t.optLong("triggerAt")));
                         if (arm(ctx, t)) t.put("status", "pending");
                     }
                     recovered = true;
@@ -154,14 +155,29 @@ public final class ScheduledTaskStore {
 
     public static synchronized JSONObject replaceOrAdd(Context ctx, String oldId, String goal, String type,
                                                         long triggerAt, String repeat, String source) {
+        return replaceOrAdd(ctx, oldId, goal, type, triggerAt, repeat, "", 0, source);
+    }
+
+    public static synchronized JSONObject replaceOrAdd(Context ctx, String oldId, String goal, String type,
+                                                        long triggerAt, String repeat, String weekdays, int monthday, String source) {
         if (triggerAt <= System.currentTimeMillis()) throw new IllegalArgumentException("请设置未来的触发时间");
+        String rep = correctRepeat(repeat);
         List<JSONObject> all = loadAll(ctx);
         JSONObject old = null;
         if (!oldId.isEmpty()) {
             for (JSONObject row : all) if (oldId.equals(row.optString("id"))) old = row;
             if (old == null || "executing".equals(old.optString("status"))) throw new IllegalStateException("原任务已删除或正在执行");
         }
-        JSONObject task = make(goal, type, triggerAt, repeat, source);
+        JSONObject task = make(goal, type, triggerAt, rep, source);
+        try {
+            if ("weekly".equals(rep)) {
+                String wd = (weekdays == null || weekdays.trim().isEmpty()) ? String.valueOf(isoDowOf(triggerAt)) : weekdays.trim();
+                task.put("weekdays", wd);
+            } else if ("monthly".equals(rep)) {
+                int md = monthday > 0 ? monthday : dayOfMonthOf(triggerAt);
+                task.put("monthday", Math.max(1, Math.min(31, md)));
+            }
+        } catch (Throwable ignored) {}
         if (!arm(ctx, task)) throw new IllegalStateException("系统未能注册闹钟，原任务未变更");
         if (old != null) all.remove(old);
         all.add(task);
@@ -195,6 +211,101 @@ public final class ScheduledTaskStore {
             }
         }
         if (changed) saveAll(ctx, all);
+    }
+
+    // ---- 重复规则（once / daily / workdays / weekly / monthly）----
+    public static String correctRepeat(String repeat) {
+        String r = repeat == null ? "" : repeat.trim().toLowerCase();
+        if ("daily".equals(r) || "workdays".equals(r) || "weekly".equals(r) || "monthly".equals(r)) return r;
+        return "once";
+    }
+
+    public static boolean isRepeating(JSONObject t) {
+        if (t == null) return false;
+        String r = t.optString("repeat", "once");
+        return "daily".equals(r) || "workdays".equals(r) || "weekly".equals(r) || "monthly".equals(r);
+    }
+
+    private static int isoDow(java.util.Calendar cal) {
+        // 1=周一 … 7=周日
+        return ((cal.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7) + 1;
+    }
+
+    private static int isoDowOf(long ts) {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        c.setTimeInMillis(ts > 0 ? ts : System.currentTimeMillis());
+        return isoDow(c);
+    }
+
+    private static int dayOfMonthOf(long ts) {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        c.setTimeInMillis(ts > 0 ? ts : System.currentTimeMillis());
+        return c.get(java.util.Calendar.DAY_OF_MONTH);
+    }
+
+    private static java.util.Set<Integer> parseWeekdays(String csv, int fallbackDay) {
+        java.util.Set<Integer> set = new java.util.HashSet<>();
+        if (csv != null) {
+            for (String part : csv.split("[,，\\s]+")) {
+                try {
+                    int v = Integer.parseInt(part.trim());
+                    if (v >= 1 && v <= 7) set.add(v);
+                } catch (Throwable ignored) {}
+            }
+        }
+        if (set.isEmpty()) set.add(Math.max(1, Math.min(7, fallbackDay)));
+        return set;
+    }
+
+    /** 算下一次触发时间（严格晚于现在）；baseTriggerAt 为上一次的触发时刻，保留其时分。 */
+    public static long nextFutureForRepeat(JSONObject t, long baseTriggerAt) {
+        String r = t == null ? "once" : t.optString("repeat", "once");
+        long now = System.currentTimeMillis();
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        cal.setTimeInMillis(baseTriggerAt > 0L ? baseTriggerAt : now);
+        if ("workdays".equals(r)) {
+            cal.add(java.util.Calendar.DAY_OF_YEAR, 1);
+            for (int i = 0; i < 40; i++) {
+                if (cal.getTimeInMillis() > now + 5000L) {
+                    int dow = cal.get(java.util.Calendar.DAY_OF_WEEK);
+                    if (dow != java.util.Calendar.SATURDAY && dow != java.util.Calendar.SUNDAY) return cal.getTimeInMillis();
+                }
+                cal.add(java.util.Calendar.DAY_OF_YEAR, 1);
+            }
+            return cal.getTimeInMillis();
+        }
+        if ("weekly".equals(r)) {
+            java.util.Set<Integer> days = parseWeekdays(t.optString("weekdays", ""), isoDow(cal));
+            cal.add(java.util.Calendar.DAY_OF_YEAR, 1);
+            for (int i = 0; i < 22; i++) {
+                if (days.contains(isoDow(cal)) && cal.getTimeInMillis() > now + 5000L) return cal.getTimeInMillis();
+                cal.add(java.util.Calendar.DAY_OF_YEAR, 1);
+            }
+            return cal.getTimeInMillis();
+        }
+        if ("monthly".equals(r)) {
+            int md = t.optInt("monthday", 0);
+            if (md <= 0) md = cal.get(java.util.Calendar.DAY_OF_MONTH);
+            md = Math.max(1, Math.min(31, md));
+            int hour = cal.get(java.util.Calendar.HOUR_OF_DAY), minute = cal.get(java.util.Calendar.MINUTE), sec = cal.get(java.util.Calendar.SECOND);
+            java.util.Calendar cursor = java.util.Calendar.getInstance();
+            cursor.setTimeInMillis(cal.getTimeInMillis());
+            for (int k = 0; k <= 30; k++) {
+                java.util.Calendar cand = java.util.Calendar.getInstance();
+                cand.clear();
+                cand.set(cursor.get(java.util.Calendar.YEAR), cursor.get(java.util.Calendar.MONTH), 1, hour, minute, sec);
+                int last = cand.getActualMaximum(java.util.Calendar.DAY_OF_MONTH);
+                cand.set(java.util.Calendar.DAY_OF_MONTH, Math.min(md, last));
+                if (cand.getTimeInMillis() > now + 5000L) return cand.getTimeInMillis();
+                cursor.add(java.util.Calendar.MONTH, 1);
+            }
+            return cal.getTimeInMillis();
+        }
+        // daily（默认）：顺延到下一个未来的同一时刻
+        while (cal.getTimeInMillis() <= now + 5000L) {
+            cal.add(java.util.Calendar.DAY_OF_YEAR, 1);
+        }
+        return cal.getTimeInMillis();
     }
 
     private static long nextDailyFutureMillis(long baseTriggerAt) {
@@ -241,8 +352,8 @@ public final class ScheduledTaskStore {
             t.remove("owner");
             writeRunFields(t, success, summary, durationMs, logs);
             try {
-                if ("daily".equals(t.optString("repeat"))) {
-                    long next = nextDailyFutureMillis(t.optLong("triggerAt", System.currentTimeMillis()));
+                if (isRepeating(t)) {
+                    long next = nextFutureForRepeat(t, t.optLong("triggerAt", System.currentTimeMillis()));
                     t.put("triggerAt", next);
                     t.put("status", "pending");
                     rearmTarget = t;
@@ -300,8 +411,8 @@ public final class ScheduledTaskStore {
             long trig = target.optLong("triggerAt", 0L);
             try {
                 if (trig <= now + 5000L) {
-                    if ("daily".equals(target.optString("repeat"))) {
-                        target.put("triggerAt", nextDailyFutureMillis(trig));
+                    if (isRepeating(target)) {
+                        target.put("triggerAt", nextFutureForRepeat(target, trig));
                     } else {
                         target.put("triggerAt", now + 60_000L);
                     }
@@ -333,9 +444,9 @@ public final class ScheduledTaskStore {
         for (JSONObject t : all) {
             if (!"pending".equals(t.optString("status"))) continue;
             long trig = t.optLong("triggerAt", 0L);
-            if (trig <= now && "daily".equals(t.optString("repeat"))) {
+            if (trig <= now && isRepeating(t)) {
                 try {
-                    t.put("triggerAt", nextDailyFutureMillis(trig));
+                    t.put("triggerAt", nextFutureForRepeat(t, trig));
                     changed = true;
                 } catch (Throwable ignored) {}
             }

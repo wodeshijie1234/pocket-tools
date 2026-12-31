@@ -667,17 +667,24 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     return t.title || (first?.defaultPrompt ? first.files?.[0]?.name : first?.content)?.replace(/\s+/g,' ').slice(0,48) || '新会话';
   }
   const schedCtl = createScheduledTaskController({ showToast });
+  // 定时任务独立大页面（左侧栏入口 → 全屏页；卡片 → 详情弹窗）
   function openSchedPanel(taskId = '', goal = '') {
-    const modal = getRoot()?.querySelector('#chat-preview');
-    if (!modal) return;
-    const single = Boolean(taskId || goal);
-    modal.innerHTML = `<header><strong>${single ? '编辑定时任务' : '定时任务'}</strong><button type="button" aria-label="关闭">${icon(X)}</button></header><div class="sched-modal-body"></div>`;
-    modal.querySelector('button').onclick = () => modal.close();
-    const body = modal.querySelector('.sched-modal-body');
-    if (single) schedCtl.renderSingleTask(body, { taskId, goal }, () => modal.close());
-    else schedCtl.renderScheduled(body);
-    modal.onclose = () => modal.replaceChildren();
-    modal.showModal();
+    let page = document.querySelector('#sched-page-modal');
+    if (page) page.remove();
+    page = document.createElement('dialog');
+    page.id = 'sched-page-modal';
+    page.className = 'html-fullscreen-modal sched-page-modal';
+    page.innerHTML = `<header class="html-fs-head"><strong>定时任务</strong>
+        <div class="html-fs-acts"><button type="button" class="html-fs-close" aria-label="关闭">关闭</button></div></header>
+      <div class="sched-page-body"></div>`;
+    document.body.appendChild(page);
+    const body = page.querySelector('.sched-page-body');
+    page.querySelector('.html-fs-close').onclick = () => page.close();
+    page.onclick = (e) => { if (e.target === page) page.close(); };
+    page.onclose = () => page.remove();
+    if (typeof page.showModal === 'function') page.showModal(); else page.setAttribute('open', '');
+    schedCtl.renderScheduled(body);
+    if (taskId || goal) setTimeout(() => { try { schedCtl.openDetail(taskId, goal); } catch { /* ignore */ } }, 300);
   }
   function discard(t) {
     pending.get(t.id)?.cancel(true);
@@ -859,7 +866,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           <button type="button" class="sb-nav-item" data-new-thread>
             <span class="sb-nav-ico">${icon(MessageSquarePlus)}</span><span class="sb-nav-lbl">新建任务</span>
           </button>
-          <button type="button" class="sb-nav-item" id="chat-sched-entry" aria-expanded="false">
+          <button type="button" class="sb-nav-item" id="chat-sched-entry">
             <span class="sb-nav-ico">${icon(Clock)}</span><span class="sb-nav-lbl">定时任务</span>
             <span class="sb-nav-chev">${icon(ChevronRight)}</span>
           </button>
@@ -1297,19 +1304,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     };
     search.oninput=redraw;
     const schedEntry=dialog.querySelector('#chat-sched-entry');
-    const schedPanel=dialog.querySelector('#chat-sched-panel');
-    if (schedEntry && schedPanel) {
-      schedEntry.onclick=()=>{
-        schedOpen=!schedOpen;
-        schedPanel.hidden=!schedOpen;
-        schedEntry.setAttribute('aria-expanded', String(schedOpen));
-        const schedChev=schedEntry.querySelector('.sb-nav-chev');
-        if (schedChev) schedChev.innerHTML=icon(schedOpen?ChevronDown:ChevronRight);
-        if (schedOpen) {
-          schedPanel.innerHTML='';
-          schedCtl.renderScheduled(schedPanel);
-        }
-      };
+    if (schedEntry) {
+      // 不再做成侧栏内展开：收起侧栏，进入独立的定时任务大页面
+      schedEntry.onclick=()=>{ closeDrawer(dialog); openSchedPanel(); };
     }
     const filesEntry=dialog.querySelector('#chat-files-entry');
     const filesPanel=dialog.querySelector('#chat-files-panel');

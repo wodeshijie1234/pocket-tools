@@ -183,8 +183,106 @@ function bindSegs(scope) {
   }
 }
 
+const REPEAT_OPTS = [['once', '单次'], ['daily', '每天'], ['workdays', '工作日'], ['weekly', '每周'], ['monthly', '每月']];
+const WD_NAMES = ['一', '二', '三', '四', '五', '六', '日'];
+
+function isoDowJs(ts) {
+  const g = new Date(Number(ts) || Date.now()).getDay();
+  return g === 0 ? 7 : g;
+}
+
+function repeatLabel(t) {
+  const r = String(t?.repeat || 'once');
+  if (r === 'daily') return '每天';
+  if (r === 'workdays') return '工作日';
+  if (r === 'weekly') {
+    let raw = String(t?.weekdays || '').split(',').map(Number).filter(n => n >= 1 && n <= 7);
+    if (!raw.length) raw = [isoDowJs(t?.triggerAt)];
+    raw = [...new Set(raw)].sort((a, b) => a - b);
+    return '每周' + raw.map(n => WD_NAMES[n - 1]).join('、');
+  }
+  if (r === 'monthly') {
+    const md = Number(t?.monthday) > 0 ? Number(t.monthday) : new Date(Number(t?.triggerAt || Date.now())).getDate();
+    return `每月${md}号`;
+  }
+  return '单次';
+}
+
+function taskFormHtml(task, prefix) {
+  const rawTs = Number(task?.triggerAt) || 0;
+  const isPast = rawTs > 0 && rawTs <= Date.now() + 60000;
+  // 旧任务的触发时间已过时，时间选择器默认落在「现在 +10 分钟」，避免保存被「必须晚于现在」拦住
+  const base = new Date(rawTs > Date.now() + 60000 ? rawTs : (Date.now() + 10 * 60 * 1000));
+  const repeat = ['daily', 'workdays', 'weekly', 'monthly'].includes(String(task?.repeat || '')) ? task.repeat : 'once';
+  const wdRaw = String(task?.weekdays || '').split(',').map(Number).filter(n => n >= 1 && n <= 7);
+  const wd = wdRaw.length ? wdRaw : [isoDowJs(base.getTime())];
+  const md = Number(task?.monthday) > 0 ? Number(task.monthday) : base.getDate();
+  return `
+    ${isPast ? '<p class="sched-past-note">原定时间已过，时间选择器已默认调到「现在 +10 分钟」，请确认新的触发时间后再保存。</p>' : ''}
+    <label class="sched-field"><span>到点做什么（目标）</span>
+      <textarea class="edit-goal" rows="3" placeholder="例如：打开淘票票看今晚电影场次（留空则为纯提醒）">${esc(task?.goal || '')}</textarea>
+    </label>
+    <div class="sched-field"><span>触发时间（上下滑动滚轮选日期与时刻）</span>
+      ${buildWheelHtml(prefix, base)}
+    </div>
+    <div class="sched-field"><span>重复频率</span>
+      ${segHtml('repeat', REPEAT_OPTS, repeat)}
+    </div>
+    <div class="sched-repeat-extra" data-repeat-weekly ${repeat === 'weekly' ? '' : 'hidden'}>
+      <span class="sched-sub-lbl">每周哪几天（可多选）</span>
+      <div class="sched-weekdays">${WD_NAMES.map((nm, i) => `<button type="button" class="sched-wd${wd.includes(i + 1) ? ' is-on' : ''}" data-weekday="${i + 1}">周${nm}</button>`).join('')}</div>
+    </div>
+    <div class="sched-repeat-extra" data-repeat-monthly ${repeat === 'monthly' ? '' : 'hidden'}>
+      <span class="sched-sub-lbl">每月几号（遇小月按当月最后一天）</span>
+      <select class="sched-monthday">${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}"${i + 1 === md ? ' selected' : ''}>${i + 1} 号</option>`).join('')}</select>
+    </div>
+    <div class="sched-inline">
+      <div class="sched-field"><span>类型</span>
+        ${segHtml('type', [['agent', '执行任务'], ['notify', '提醒通知']], task?.type === 'notify' ? 'notify' : 'agent')}
+      </div>
+    </div>`;
+}
+
+function syncRepeatGroups(scope) {
+  const r = scope.querySelector('[data-seg-group="repeat"]')?.dataset.segVal || 'once';
+  for (const el of scope.querySelectorAll('[data-repeat-weekly]')) el.hidden = r !== 'weekly';
+  for (const el of scope.querySelectorAll('[data-repeat-monthly]')) el.hidden = r !== 'monthly';
+}
+
+function bindTaskForm(scope) {
+  if (!scope) return;
+  for (const w of scope.querySelectorAll('.sched-wheel-wrap')) bindWheel(w);
+  for (const grp of scope.querySelectorAll('.sched-seg')) {
+    grp.onclick = (e) => {
+      const btn = e.target.closest('[data-seg-opt]');
+      if (!btn) return;
+      grp.dataset.segVal = btn.dataset.segOpt;
+      for (const b of grp.querySelectorAll('[data-seg-opt]')) b.setAttribute('aria-pressed', String(b === btn));
+      if (grp.dataset.segGroup === 'repeat') syncRepeatGroups(scope);
+    };
+  }
+  for (const b of scope.querySelectorAll('.sched-wd')) b.onclick = () => b.classList.toggle('is-on');
+  syncRepeatGroups(scope);
+}
+
+function readTaskForm(scope) {
+  const goal = scope.querySelector('.edit-goal')?.value.trim() || '';
+  const triggerAt = readWheelTs(scope.querySelector('.sched-wheel-wrap'));
+  const type = scope.querySelector('[data-seg-group="type"]')?.dataset.segVal || 'agent';
+  const repeat = scope.querySelector('[data-seg-group="repeat"]')?.dataset.segVal || 'once';
+  let weekdays = '', monthday = 0;
+  if (repeat === 'weekly') {
+    const days = [...scope.querySelectorAll('.sched-weekdays .sched-wd.is-on')]
+      .map(b => Number(b.dataset.weekday)).filter(n => n >= 1 && n <= 7).sort((a, b) => a - b);
+    if (!days.length) return { error: '每周请至少选一天' };
+    weekdays = days.join(',');
+  }
+  if (repeat === 'monthly') monthday = Math.max(1, Math.min(31, Number(scope.querySelector('.sched-monthday')?.value || 1)));
+  return { goal, triggerAt, type, repeat, weekdays, monthday };
+}
+
 export function createScheduledTaskController({ showToast }) {
-  const state = { tasks: [], loading: false, formOpen: false, editing: null };
+  const state = { tasks: [], rootEl: null, pageOpen: false };
 
   async function refresh() {
     if (!hasScheduled()) { state.tasks = []; return; }
@@ -199,332 +297,211 @@ export function createScheduledTaskController({ showToast }) {
     window.dispatchEvent(new window.Event('pocket-schedule-changed'));
   }
 
-  function html(root) {
-    const rows = state.tasks.map(t => {
-      const editing = state.editing === t.id;
-      const d = new Date(Number(t.triggerAt));
-      if (editing) {
-        return `
-      <section class="tool-card sched-row editing" data-id="${esc(t.id)}">
-        <label class="sched-field"><span>目标</span>
-          <textarea class="edit-goal" rows="2">${esc(t.goal)}</textarea>
-        </label>
-        <div class="sched-field"><span>触发时间</span>
-          ${buildWheelHtml('edit-' + t.id, d)}
-        </div>
-        <div class="sched-inline">
-          <div class="sched-field"><span>类型</span>
-            ${segHtml('edit-type', [['agent','执行任务'],['notify','提醒通知']], t.type === 'notify' ? 'notify' : 'agent')}
-          </div>
-          <div class="sched-field"><span>重复</span>
-            ${segHtml('edit-repeat', [['once','单次'],['daily','每天']], t.repeat === 'daily' ? 'daily' : 'once')}
-          </div>
-        </div>
-        <div class="ocr-actions">
-          <button type="button" class="accent-sm" data-save="${esc(t.id)}">保存</button>
-          <button type="button" class="glass-btn" data-canceledit="${esc(t.id)}">取消</button>
-        </div>
-      </section>`;
-      }
-      const logs = Array.isArray(t.lastLogs) ? t.lastLogs.filter(Boolean) : [];
-      const hasRunInfo = Boolean(t.lastSummary || t.lastRunAt || logs.length || t.status === 'failed' || t.lastFailed);
-      const isFail = t.status === 'failed' || t.lastFailed || t.lastOk === false;
-      const durTxt = Number(t.lastDurationMs) > 0 ? ` · 耗时 ${(Number(t.lastDurationMs)/1000).toFixed(1)}s` : '';
-      const runAtTxt = Number(t.lastRunAt) > 0 ? ` · ${fmtTime(t.lastRunAt)}` : '';
-      const summaryTxt = t.lastSummary || (isFail ? '上次执行失败（旧版未记录详情，点下方「试跑」可查看完整日志）' : '执行成功');
-      return `
-      <section class="tool-card sched-row ${t.status==='paused'?'is-paused':''}" data-id="${esc(t.id)}">
-        <header class="sched-row-head">
-          <strong>${esc(fmtTime(t.triggerAt))}</strong>
-          <span class="sched-tag ${t.type}">${t.type==='notify'?'提醒':'执行'}</span>
-          ${t.repeat==='daily'?'<span class="sched-tag daily">每天</span>':''}
-          ${t.status==='paused'?'<span class="sched-tag paused">已暂停</span>':''}
-          ${t.status==='done'?'<span class="sched-tag done">已执行</span>':''}
-          ${t.status==='failed'?'<span class="sched-tag failed">执行失败</span>':t.lastFailed?'<span class="sched-tag failed">上次失败</span>':''}
-          ${t.status==='executing'?'<span class="sched-tag">执行中</span>':''}
-        </header>
-        <p class="sched-goal">${esc(t.goal)}</p>
-        ${hasRunInfo ? `
-        <div class="sched-run-log ${isFail?'is-err':'is-ok'}">
-          <div class="sched-run-summary">${isFail?'⚠':'✓'} ${esc(summaryTxt)}${esc(runAtTxt)}${esc(durTxt)}</div>
-          ${logs.length ? `<details class="sched-log-details"><summary>查看执行日志（${logs.length} 条）</summary><pre>${esc(logs.join('\n'))}</pre></details>` : ''}
-        </div>` : ''}
-        <div class="sched-row-actions">
-          <button type="button" class="sched-run" data-run-now="${esc(t.id)}" ${t.status==='executing'?'disabled':''}>试跑</button>
-          ${t.status==='paused'
-            ? `<button type="button" class="sched-pause is-resume" data-resume="${esc(t.id)}">恢复</button>`
-            : (t.status==='pending' ? `<button type="button" class="sched-pause" data-pause="${esc(t.id)}">暂停</button>` : '')}
-          <button type="button" class="sched-edit" data-edit="${esc(t.id)}">编辑</button>
-          <button type="button" class="sched-del" data-del="${esc(t.id)}">删除</button>
-        </div>
-      </section>`;
-    }).join('');
-
-    const defaultDate = new Date(Date.now() + 10 * 60 * 1000);
-
-    root.innerHTML = `
-      <div class="tool-pane sched-tool">
-        <p class="page-description">到点自动执行手机操作（打开App/整理信息/导出文件）或发提醒通知；App 被清理后台后闹钟照常触发。</p>
-        ${state.formOpen ? `
-        <div class="tool-card sched-form">
-          <h3>新建定时任务</h3>
-          <label class="sched-field"><span>到点做什么</span>
-            <textarea id="sched-goal" rows="2" placeholder="例如：打开淘票票看今晚电影场次（留空则为纯提醒）"></textarea>
-          </label>
-          <div class="sched-field"><span>触发时间</span>
-            ${buildWheelHtml('new', defaultDate)}
-          </div>
-          <div class="sched-inline">
-            <div class="sched-field"><span>类型</span>
-              ${segHtml('new-type', [['agent','执行任务'],['notify','提醒通知']], 'agent')}
-            </div>
-            <div class="sched-field"><span>重复</span>
-              ${segHtml('new-repeat', [['once','单次'],['daily','每天']], 'once')}
-            </div>
-          </div>
-          <div class="ocr-actions">
-            <button type="button" class="accent-sm" id="sched-save">保存</button>
-            <button type="button" class="glass-btn" id="sched-cancel">取消</button>
-          </div>
-        </div>` : `
-        <div class="ocr-import">
-          <button type="button" class="accent-sm" id="sched-new-btn">新建定时任务</button>
-        </div>`}
-        <div class="ocr-results">${rows || `
-          <div class="tool-card"><h3>还没有定时任务</h3>
-          <p class="muted-note">两种方式创建：① 在「智能体」对话里直接说，例如「2分钟后打开计算器」；② 点上方「新建定时任务」手动添加。</p></div>`}</div>
-      </div>`;
-    bind(root);
+  function statusText(t) {
+    if (t.status === 'paused') return '已暂停';
+    if (t.status === 'executing') return '执行中';
+    if (t.status === 'done') return '已执行';
+    if (t.status === 'failed') return '执行失败';
+    if (t.lastFailed) return '上次失败';
+    return '等待执行';
   }
 
-  function bind(root) {
-    for (const w of root.querySelectorAll('.sched-wheel-wrap')) bindWheel(w);
-    bindSegs(root);
+  function statusTagsHtml(t) {
+    const out = [];
+    if (t.status === 'paused') out.push('<span class="sched-tag paused">已暂停</span>');
+    if (t.status === 'done') out.push('<span class="sched-tag done">已执行</span>');
+    if (t.status === 'failed') out.push('<span class="sched-tag failed">执行失败</span>');
+    else if (t.lastFailed) out.push('<span class="sched-tag failed">上次失败</span>');
+    if (t.status === 'executing') out.push('<span class="sched-tag">执行中</span>');
+    return out.join('');
+  }
 
-    root.querySelector('#sched-new-btn')?.addEventListener('click', () => {
-      state.formOpen = true;
-      render(root);
-    });
-    root.querySelector('#sched-cancel')?.addEventListener('click', () => {
-      state.formOpen = false;
-      render(root);
-    });
-    root.querySelector('#sched-save')?.addEventListener('click', async () => {
-      if (!hasScheduled()) return showToast('定时任务需要在本 App 内使用', true);
-      try {
-        const st = await ScheduledTask.exactAlarmStatus();
-        if (st?.needsUserGrant && !localStorage.getItem('pocket.sched_exact_prompted')) {
-          localStorage.setItem('pocket.sched_exact_prompted', '1');
-          const go = await confirmAction('需要「闹钟和提醒」权限', '到点准时执行需要精确闹钟权限', '未授权时任务可能延迟几分钟触发。现在去授权吗？', '去授权');
-          if (go) { await ScheduledTask.openExactAlarmSettings(); showToast('授权后回到本页保存任务即可'); return; }
-        }
-      } catch { /* ignore */ }
-      const goal = root.querySelector('#sched-goal')?.value.trim() || '';
-      const triggerAt = readWheelTs(root.querySelector('[data-wheel-root="new"]'));
-      const type = root.querySelector('[data-seg-group="new-type"]')?.dataset.segVal || 'agent';
-      const repeat = root.querySelector('[data-seg-group="new-repeat"]')?.dataset.segVal || 'once';
-      if (!triggerAt || triggerAt <= Date.now()) return showToast('触发时间必须晚于现在', true);
-      const finalGoal = goal.trim() || (type === 'notify' ? '时间到了，请注意查看' : '执行定时任务');
-      try {
-        const res = await ScheduledTask.schedule({ goal: finalGoal, type, triggerAt, repeat, source: 'manual' });
-        if (!res?.ok) throw new Error(res?.error || '创建失败');
-        state.formOpen = false;
-        signalChange();
-        await render(root);
-        const when = fmtTime(res.triggerAt);
-        showToast(`已创建：${when} ${type==='notify'?'提醒':'执行'}`);
-      } catch (err) {
-        showToast(err?.message || '创建失败', true);
+  function runInfoOf(t) {
+    const logs = Array.isArray(t.lastLogs) ? t.lastLogs.filter(Boolean) : [];
+    const hasRunInfo = Boolean(t.lastSummary || t.lastRunAt || logs.length || t.status === 'failed' || t.lastFailed);
+    const isFail = t.status === 'failed' || t.lastFailed || t.lastOk === false;
+    const durTxt = Number(t.lastDurationMs) > 0 ? ` · 耗时 ${(Number(t.lastDurationMs) / 1000).toFixed(1)}s` : '';
+    const runAtTxt = Number(t.lastRunAt) > 0 ? ` · ${fmtTime(t.lastRunAt)}` : '';
+    const summaryTxt = t.lastSummary || (isFail ? '上次执行失败' : '执行成功');
+    const footTxt = hasRunInfo ? `${isFail ? '⚠' : '✓'} ${summaryTxt}${runAtTxt}${durTxt}` : '尚未执行 · 点卡片查看详情';
+    return { logs, hasRunInfo, isFail, durTxt, runAtTxt, summaryTxt, footTxt };
+  }
+
+  function cardHtml(t) {
+    const info = runInfoOf(t);
+    return `<button type="button" class="sched-card${t.status === 'paused' ? ' is-paused' : ''}${t.status === 'failed' || t.lastFailed ? ' is-failed' : ''}" data-card="${esc(t.id)}">
+      <span class="sched-card-top"><strong class="sched-card-time">${esc(fmtTime(t.triggerAt))}</strong><span class="sched-tag ${t.type === 'notify' ? 'notify' : 'agent'}">${t.type === 'notify' ? '提醒' : '执行'}</span></span>
+      <span class="sched-card-tags"><span class="sched-tag rep">${esc(repeatLabel(t))}</span>${statusTagsHtml(t)}</span>
+      <span class="sched-card-goal">${esc(t.goal || '')}</span>
+      <span class="sched-card-foot${info.isFail ? ' is-err' : ''}">${esc(info.footTxt)}</span>
+    </button>`;
+  }
+
+  function html(root) {
+    state.rootEl = root;
+    const cards = state.tasks.map(cardHtml).join('');
+    root.innerHTML = `
+      <div class="tool-pane sched-tool sched-page">
+        <div class="sched-page-head">
+          <div>
+            <p class="page-description">到点自动执行手机操作或发提醒通知；App 被清理后台后闹钟照常触发。点按任务卡片可查看详情并编辑。</p>
+          </div>
+          <button type="button" class="accent-sm" id="sched-new-btn">新建</button>
+        </div>
+        <div class="sched-grid">${cards || `
+          <div class="tool-card sched-empty"><h3>还没有定时任务</h3>
+            <p class="muted-note">点右上「新建」手动添加，或直接在对话里说「每天 8 点提醒我喝水」「工作日 9 点打开计算器」。</p></div>`}</div>
+      </div>`;
+    bindPage(root);
+  }
+
+  function bindPage(root) {
+    root.querySelector('#sched-new-btn')?.addEventListener('click', () => openDetail());
+    for (const btn of root.querySelectorAll('[data-card]')) {
+      btn.onclick = () => openDetail(btn.dataset.card);
+    }
+  }
+
+  async function ensureAlarmPermission() {
+    try {
+      const st = await ScheduledTask.exactAlarmStatus();
+      if (st?.needsUserGrant && !localStorage.getItem('pocket.sched_exact_prompted')) {
+        localStorage.setItem('pocket.sched_exact_prompted', '1');
+        const go = await confirmAction('需要「闹钟和提醒」权限', '到点准时执行需要精确闹钟权限', '未授权时任务可能延迟几分钟触发。现在去授权吗？', '去授权');
+        if (go) { await ScheduledTask.openExactAlarmSettings(); showToast('授权后回到本页保存任务即可'); return false; }
       }
+    } catch { /* ignore */ }
+    return true;
+  }
+
+  async function refreshPage() {
+    const root = state.rootEl;
+    if (root && root.isConnected) {
+      await refresh();
+      html(root);
+    }
+  }
+
+  // 详情弹窗：查看 + 编辑（新建也走这里）
+  async function openDetail(taskId = '', goalKey = '') {
+    await refresh();
+    let t = null;
+    if (taskId) t = state.tasks.find(x => String(x.id) === String(taskId)) || null;
+    else if (goalKey) {
+      const g = String(goalKey).trim();
+      t = state.tasks.find(x => String(x.goal || '').trim() === g) || state.tasks.find(x => String(x.goal || '').includes(g.slice(0, 16))) || null;
+    }
+    if ((taskId || goalKey) && !t) { showToast('该定时任务已删除或不存在', true); return; }
+    const dlg = document.createElement('dialog');
+    dlg.className = 'html-fullscreen-modal sched-detail-modal';
+    const info = t ? runInfoOf(t) : null;
+    dlg.innerHTML = `<header class="html-fs-head"><strong>${t ? '定时任务详情' : '新建定时任务'}</strong>
+        <div class="html-fs-acts"><button type="button" class="html-fs-close">关闭</button></div></header>
+      <div class="sched-detail-body">
+        ${t ? `<div class="sched-detail-meta">
+          <div><span>下次触发</span><b>${esc(fmtTime(t.triggerAt))}</b></div>
+          <div><span>重复</span><b>${esc(repeatLabel(t))}</b></div>
+          <div><span>状态</span><b>${esc(statusText(t))}</b></div>
+        </div>` : ''}
+        ${t && info.hasRunInfo ? `<div class="sched-run-log ${info.isFail ? 'is-err' : 'is-ok'}">
+          <div class="sched-run-summary">${info.isFail ? '⚠' : '✓'} ${esc(info.summaryTxt)}${esc(info.runAtTxt)}${esc(info.durTxt)}</div>
+          ${info.logs.length ? `<details class="sched-log-details"><summary>执行日志（${info.logs.length} 条）</summary><pre>${esc(info.logs.join('\n'))}</pre></details>` : ''}
+        </div>` : ''}
+        <div class="sched-detail-form">${taskFormHtml(t, 'detail-' + (t ? t.id : 'new'))}</div>
+      </div>
+      <footer class="sched-detail-foot">
+        ${t ? `<button type="button" class="sched-del" data-detail-del>删除</button>` : ''}
+        ${t ? `<button type="button" class="glass-btn" data-detail-run ${t.status === 'executing' ? 'disabled' : ''}>试跑</button>` : ''}
+        ${t && t.status === 'paused' ? `<button type="button" class="glass-btn" data-detail-resume>恢复</button>` : (t && t.status === 'pending' ? `<button type="button" class="glass-btn" data-detail-pause>暂停</button>` : '')}
+        <button type="button" class="glass-btn" data-detail-cancel>取消</button>
+        <button type="button" class="accent-sm" data-detail-save>${t ? '保存修改' : '创建'}</button>
+      </footer>`;
+    document.body.appendChild(dlg);
+    dlg.querySelector('.html-fs-close').onclick = () => dlg.close();
+    dlg.querySelector('[data-detail-cancel]').onclick = () => dlg.close();
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
+    dlg.onclose = () => dlg.remove();
+    if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+    bindTaskForm(dlg.querySelector('.sched-detail-form'));
+
+    const closeAndRefresh = async () => { dlg.close(); await refreshPage(); };
+    dlg.querySelector('[data-detail-save]').onclick = async () => {
+      if (!hasScheduled()) return showToast('定时任务需要在本 App 内使用', true);
+      const form = readTaskForm(dlg.querySelector('.sched-detail-form'));
+      if (form.error) return showToast(form.error, true);
+      if (!form.triggerAt || form.triggerAt <= Date.now()) return showToast('触发时间必须晚于现在', true);
+      if (form.goal && form.goal.length > 600) return showToast('目标内容太长（最多 600 字）', true);
+      if (!(await ensureAlarmPermission())) return;
+      const finalGoal = form.goal || (form.type === 'notify' ? '时间到了，请注意查看' : '执行定时任务');
+      try {
+        const res = await ScheduledTask.schedule({
+          goal: finalGoal, type: form.type, triggerAt: form.triggerAt, repeat: form.repeat,
+          weekdays: form.weekdays, monthday: form.monthday,
+          source: 'manual', replaceId: t ? t.id : ''
+        });
+        if (!res?.ok) throw new Error(res?.error || '保存失败');
+        signalChange();
+        showToast(`${t ? '已保存修改' : '已创建'}：${fmtTime(res.triggerAt)} · ${repeatLabel({ repeat: form.repeat, weekdays: form.weekdays, monthday: form.monthday, triggerAt: res.triggerAt })}`);
+        await closeAndRefresh();
+      } catch (err) {
+        showToast(err?.message || '保存失败', true);
+      }
+    };
+    dlg.querySelector('[data-detail-run]')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await ScheduledTask.runNow({ id: t.id });
+        if (!res?.ok) throw new Error(res?.error || '试跑失败');
+        signalChange();
+        showToast('已触发试跑，正在执行');
+        await closeAndRefresh();
+      } catch (err) { btn.disabled = false; showToast(err?.message || '试跑失败', true); }
     });
-    for (const btn of root.querySelectorAll('[data-run-now]')) {
-      btn.onclick = async () => {
-        btn.disabled = true;
-        try {
-          const res = await ScheduledTask.runNow({ id: btn.dataset.runNow });
-          if (!res?.ok) throw new Error(res?.error || '试跑失败');
-          signalChange();
-          await render(root);
-          showToast('已触发试跑，正在执行');
-        } catch (err) {
-          btn.disabled = false;
-          showToast(err?.message || '试跑失败', true);
-        }
-      };
-    }
-    for (const btn of root.querySelectorAll('[data-pause]')) {
-      btn.onclick = async () => {
-        btn.disabled = true;
-        try {
-          const res = await ScheduledTask.pause({ id: btn.dataset.pause });
-          if (!res?.ok) throw new Error('暂停失败');
-          signalChange();
-          await render(root);
-          showToast('已暂停该任务');
-        } catch (err) {
-          btn.disabled = false;
-          showToast(err?.message || '暂停失败', true);
-        }
-      };
-    }
-    for (const btn of root.querySelectorAll('[data-resume]')) {
-      btn.onclick = async () => {
-        btn.disabled = true;
-        try {
-          const res = await ScheduledTask.resume({ id: btn.dataset.resume });
-          if (!res?.ok) throw new Error('恢复失败');
-          signalChange();
-          await render(root);
-          showToast('已恢复该任务');
-        } catch (err) {
-          btn.disabled = false;
-          showToast(err?.message || '恢复失败', true);
-        }
-      };
-    }
-    for (const btn of root.querySelectorAll('[data-del]')) {
-      btn.onclick = async () => {
-        btn.disabled = true;
-        try {
-          const res = await ScheduledTask.cancel({id:btn.dataset.del});
-          if (!res?.ok) throw new Error('任务已不存在或正在执行');
-          signalChange();
-          await render(root);
-          showToast('已删除该任务');
-        } catch (err) {
-          btn.disabled = false;
-          showToast(err?.message || '删除失败，请重试', true);
-        }
-      };
-    }
-    for (const btn of root.querySelectorAll('[data-edit]')) {
-      btn.onclick = () => {
-        state.editing = btn.dataset.edit;
-        render(root);
-      };
-    }
-    for (const btn of root.querySelectorAll('[data-canceledit]')) {
-      btn.onclick = () => {
-        state.editing = null;
-        render(root);
-      };
-    }
-    for (const btn of root.querySelectorAll('[data-save]')) {
-      btn.onclick = async () => {
-        const row = root.querySelector(`.sched-row[data-id="${CSS.escape(btn.dataset.save)}"]`);
-        if (!row) return;
-        const goal = row.querySelector('.edit-goal')?.value.trim() || '';
-        const triggerAt = readWheelTs(row.querySelector('.sched-wheel-wrap'));
-        const type = row.querySelector('[data-seg-group="edit-type"]')?.dataset.segVal || 'agent';
-        const repeat = row.querySelector('[data-seg-group="edit-repeat"]')?.dataset.segVal || 'once';
-        if (!goal) return showToast('目标不能为空', true);
-        if (!triggerAt || triggerAt <= Date.now()) return showToast('触发时间必须晚于现在', true);
-        try {
-          const res = await ScheduledTask.schedule({ goal, type, triggerAt, repeat, source: 'manual', replaceId: btn.dataset.save });
-          if (!res?.ok) throw new Error(res?.error || '保存失败');
-          state.editing = null;
-          signalChange();
-          await render(root);
-          showToast('已保存修改');
-        } catch (err) {
-          showToast(err?.message || '保存失败', true);
-        }
-      };
-    }
+    dlg.querySelector('[data-detail-pause]')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await ScheduledTask.pause({ id: t.id });
+        if (!res?.ok) throw new Error('暂停失败');
+        signalChange(); showToast('已暂停该任务'); await closeAndRefresh();
+      } catch (err) { btn.disabled = false; showToast(err?.message || '暂停失败', true); }
+    });
+    dlg.querySelector('[data-detail-resume]')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await ScheduledTask.resume({ id: t.id });
+        if (!res?.ok) throw new Error('恢复失败');
+        signalChange(); showToast('已恢复该任务'); await closeAndRefresh();
+      } catch (err) { btn.disabled = false; showToast(err?.message || '恢复失败', true); }
+    });
+    dlg.querySelector('[data-detail-del]')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await ScheduledTask.cancel({ id: t.id });
+        if (!res?.ok) throw new Error('任务已不存在或正在执行');
+        signalChange(); showToast('已删除该任务'); await closeAndRefresh();
+      } catch (err) { btn.disabled = false; showToast(err?.message || '删除失败，请重试', true); }
+    });
   }
 
   async function render(root) {
+    state.rootEl = root;
     await refresh();
     html(root);
   }
 
-  /** 仅渲染并编辑指定的单条定时任务（用于对话内卡片点击，不弹出全部任务列表）。 */
+  /** 兼容旧入口：打开页面并弹出该任务详情（对话内卡片点击）。 */
   async function renderSingleTask(root, { taskId = '', goal = '' } = {}, onClose = null) {
-    await refresh();
-    let target = taskId ? state.tasks.find(t => String(t.id) === String(taskId)) : null;
-    if (!target && goal) {
-      const g = String(goal).trim();
-      target = state.tasks.find(t => String(t.goal || '').trim() === g)
-        || state.tasks.find(t => String(t.goal || '').includes(g.slice(0, 16)));
+    if (root) await render(root);
+    await openDetail(taskId, goal);
+    if (typeof onClose === 'function') {
+      const d = document.querySelector('.sched-detail-modal');
+      d?.addEventListener('close', () => { try { onClose(); } catch { /* ignore */ } }, { once: true });
     }
-    if (!target) {
-      root.innerHTML = `<div class="tool-pane sched-tool"><div class="tool-card"><h3>该定时任务已删除或不存在</h3><p class="muted-note">你可以在左侧边栏「定时任务」中查看或新建任务。</p></div></div>`;
-      return;
-    }
-    const d = new Date(Number(target.triggerAt));
-    const logs = Array.isArray(target.lastLogs) ? target.lastLogs.filter(Boolean) : [];
-    const hasRunInfo = Boolean(target.lastSummary || target.lastRunAt || logs.length || target.status === 'failed' || target.lastFailed);
-    const isFail = target.status === 'failed' || target.lastFailed || target.lastOk === false;
-    const durTxt = Number(target.lastDurationMs) > 0 ? ` · 耗时 ${(Number(target.lastDurationMs)/1000).toFixed(1)}s` : '';
-    const runAtTxt = Number(target.lastRunAt) > 0 ? ` · ${fmtTime(target.lastRunAt)}` : '';
-    const summaryTxt = target.lastSummary || (isFail ? '上次执行失败' : '执行成功');
-    root.innerHTML = `
-      <div class="tool-pane sched-tool">
-        <section class="tool-card sched-row editing" data-id="${esc(target.id)}">
-          ${hasRunInfo ? `
-          <div class="sched-run-log ${isFail?'is-err':'is-ok'}" style="margin-bottom:10px">
-            <div class="sched-run-summary">${isFail?'⚠':'✓'} ${esc(summaryTxt)}${esc(runAtTxt)}${esc(durTxt)}</div>
-            ${logs.length ? `<details class="sched-log-details" open><summary>执行日志（${logs.length} 条）</summary><pre>${esc(logs.join('\n'))}</pre></details>` : ''}
-          </div>` : ''}
-          <label class="sched-field"><span>目标</span>
-            <textarea class="edit-goal" rows="3">${esc(target.goal)}</textarea>
-          </label>
-          <div class="sched-field"><span>触发时间</span>
-            ${buildWheelHtml('edit-single-' + target.id, d)}
-          </div>
-          <div class="sched-inline">
-            <div class="sched-field"><span>类型</span>
-              ${segHtml('edit-type', [['agent','执行任务'],['notify','提醒通知']], target.type === 'notify' ? 'notify' : 'agent')}
-            </div>
-            <div class="sched-field"><span>重复</span>
-              ${segHtml('edit-repeat', [['once','单次'],['daily','每天']], target.repeat === 'daily' ? 'daily' : 'once')}
-            </div>
-          </div>
-          <div class="ocr-actions">
-            <button type="button" class="accent-sm" data-single-save="${esc(target.id)}">保存</button>
-            <button type="button" class="glass-btn" data-single-cancel>取消</button>
-            <button type="button" class="sched-del" data-single-del="${esc(target.id)}" style="margin-left:auto">删除</button>
-          </div>
-        </section>
-      </div>`;
-    for (const w of root.querySelectorAll('.sched-wheel-wrap')) bindWheel(w);
-    bindSegs(root);
-    root.querySelector('[data-single-cancel]')?.addEventListener('click', () => {
-      if (typeof onClose === 'function') onClose();
-    });
-    root.querySelector('[data-single-save]')?.addEventListener('click', async () => {
-      const row = root.querySelector('.sched-row');
-      const newGoal = row?.querySelector('.edit-goal')?.value.trim() || '';
-      const triggerAt = readWheelTs(row?.querySelector('.sched-wheel-wrap'));
-      const type = row?.querySelector('[data-seg-group="edit-type"]')?.dataset.segVal || 'agent';
-      const repeat = row?.querySelector('[data-seg-group="edit-repeat"]')?.dataset.segVal || 'once';
-      if (!newGoal) return showToast('目标不能为空', true);
-      if (!triggerAt || triggerAt <= Date.now()) return showToast('触发时间必须晚于现在', true);
-      try {
-        const res = await ScheduledTask.schedule({ goal: newGoal, type, triggerAt, repeat, source: 'manual', replaceId: target.id });
-        if (!res?.ok) throw new Error(res?.error || '保存失败');
-        signalChange();
-        showToast('已保存修改');
-        if (typeof onClose === 'function') onClose();
-      } catch (err) {
-        showToast(err?.message || '保存失败', true);
-      }
-    });
-    root.querySelector('[data-single-del]')?.addEventListener('click', async btnEv => {
-      const btn = btnEv.currentTarget;
-      btn.disabled = true;
-      try {
-        const res = await ScheduledTask.cancel({ id: target.id });
-        if (!res?.ok) throw new Error('任务已不存在或正在执行');
-        signalChange();
-        showToast('已删除该定时任务');
-        if (typeof onClose === 'function') onClose();
-      } catch (err) {
-        btn.disabled = false;
-        showToast(err?.message || '删除失败，请重试', true);
-      }
-    });
   }
 
-  return { renderScheduled: render, renderSingleTask };
+  return { renderScheduled: render, openDetail, renderSingleTask };
 }

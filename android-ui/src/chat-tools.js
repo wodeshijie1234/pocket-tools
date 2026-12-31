@@ -319,7 +319,9 @@ export const CHAT_TOOL_SCHEMAS = [
           dayOffset: { type: 'number', description: '可选天数偏移：0=今天，1=明天，2=后天（配合 HH:mm 使用）' },
           triggerAt: { type: 'number', description: '可选：触发时刻毫秒时间戳（仅当未传 time 和 delayMinutes 时使用）' },
           type: { type: 'string', description: 'agent=到点启动手机助手执行（默认）；notify=纯提醒通知' },
-          repeat: { type: 'string', description: 'once=单次（默认）；daily=每天同一时刻' }
+          repeat: { type: 'string', description: '重复频率：once=单次（默认）；daily=每天；workdays=工作日（周一到周五）；weekly=每周（配 weekdays，如 "1,3,5" 表示周一/三/五）；monthly=每月（配 monthday，1-31）' },
+          weekdays: { type: 'string', description: '可选（weekly 时）：每周哪几天，英文逗号分隔，1=周一…7=周日，例如 "1,3,5"' },
+          monthday: { type: 'number', description: '可选（monthly 时）：每月几号（1-31）' }
         },
         required: ['goal']
       }
@@ -2345,9 +2347,16 @@ async function runScheduleTask(args, request='') {
   const type = declaredType === 'notify' || declaredType === 'agent'
     ? declaredType
     : (hasRealPhoneAction ? 'agent' : (isReminderIntent ? 'notify' : 'agent'));
-  const repeat = args.repeat === 'daily' || args.repeat === 'once'
-    ? args.repeat
-    : (/每天|每日/.test(request) ? 'daily' : 'once');
+  const repRaw = String(args.repeat || '').toLowerCase();
+  let repeat = ['once', 'daily', 'workdays', 'weekly', 'monthly'].includes(repRaw) ? repRaw : '';
+  if (!repeat) {
+    if (/工作日/.test(request)) repeat = 'workdays';
+    else if (/(每周|每星期|每礼拜)/.test(request)) repeat = 'weekly';
+    else if (/(每月|每个月)/.test(request)) repeat = 'monthly';
+    else repeat = /(每天|每日)/.test(request) ? 'daily' : 'once';
+  }
+  const weekdays = String(args.weekdays || '').trim();
+  const monthday = Number(args.monthday) || 0;
   if (!goal) return { ok: false, summary: '定时任务目标为空', result: { error: 'goal required' } };
   // Android uses one strict parser for voice and chat, including local day boundaries.
   try {
@@ -2356,7 +2365,7 @@ async function runScheduleTask(args, request='') {
     const numeric = Number(raw);
     const time = args.time || args.at || args.scheduleTime || (raw && !Number.isFinite(numeric) ? String(raw) : '');
     const res = await ScheduledTask.schedule({
-      goal, type, repeat, source:'chat', request: request || (!time && !numeric && !args.delayMinutes ? goal : ''),
+      goal, type, repeat, weekdays, monthday, source:'chat', request: request || (!time && !numeric && !args.delayMinutes ? goal : ''),
       time, dayOffset:args.dayOffset ?? -1, delayMinutes:args.delayMinutes ?? args.delay_minutes ?? args.delay ?? 0,
       triggerAt:Number.isFinite(numeric) ? numeric : 0
     });
@@ -2364,10 +2373,11 @@ async function runScheduleTask(args, request='') {
     window.dispatchEvent(new Event('pocket-schedule-changed'));
     const when = new Date(res.triggerAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
     const whenDate = new Date(res.triggerAt).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
+    const repLabel = repeat === 'daily' ? ' · 每天' : repeat === 'workdays' ? ' · 工作日' : repeat === 'weekly' ? ` · 每周${weekdays ? '（' + weekdays + '）' : ''}` : repeat === 'monthly' ? ` · 每月${monthday ? monthday + '号' : ''}` : '';
     return {
       ok: true,
-      summary: `已创建定时任务（${whenDate} ${when}${repeat === 'daily' ? ' · 每天' : ''}）：${goal.slice(0, 30)}`,
-      result: { ok: true, id: res.id, triggerAt: res.triggerAt, goal }
+      summary: `已创建定时任务（${whenDate} ${when}${repLabel}）：${goal.slice(0, 30)}`,
+      result: { ok: true, id: res.id, triggerAt: res.triggerAt, goal, repeat, weekdays, monthday }
     };
   } catch (err) {
     return { ok: false, summary: '定时任务创建失败：' + (err?.message || '未知'), result: { error: String(err?.message || err) } };
