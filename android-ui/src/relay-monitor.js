@@ -9,6 +9,15 @@ import {bindChoices,confirmAction} from './tool-dialogs.js';
 const RELAY_STORE_KEY = 'frame_relay_v1';
 const MONITOR_STORE_KEY = 'frame_monitor_v1';
 
+// 内置免费的智谱对话模型：默认站点开箱即用，用户也可以改成自己的站点 API
+export const BUILTIN_MODEL = {
+  name: '内置免费 API',
+  baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+  model: 'glm-4-flash',
+  key: typeof __POCKET_ZHIPU_KEY__ !== 'undefined' ? String(__POCKET_ZHIPU_KEY__ || '') : ''
+};
+const BUILTIN_MODELS = ['glm-4-flash'];
+
 export const MONITOR_INTERVALS = [
   { sec: 0, label: '关闭自动' },
   { sec: 15, label: '15秒' },
@@ -129,31 +138,47 @@ function latestInspection(st,services) {
   return {label,state:serviceColor(match,last)};
 }
 
+function blankStation(overrides = {}) {
+  return {
+    id: uid('st'),
+    name: '默认站点',
+    baseUrl: '',
+    apiKey: '',
+    activeModel: '',
+    models: [],
+    probeModels: [],
+    systemPrompt: '你是一个精准、简洁、实用的全能技术与生活助手。涉及开发工具时，只能改工作副本，不得修改运行中的 App；HTML/JS 轻应用可直接打包成 App 并由用户确认安装。',
+    devToolsEnabled: false,
+    mcpServers: '',
+    temperature: 0.7,
+    imageGenEnabled: false,
+    imageGenUrl: '',
+    imageGenKey: '',
+    imageGenModel: '',
+    imageGenModels: [],
+    ...overrides
+  };
+}
+function builtinStation(id = uid('st'), overrides = {}) {
+  return blankStation({
+    id,
+    name: BUILTIN_MODEL.name,
+    baseUrl: BUILTIN_MODEL.baseUrl,
+    apiKey: BUILTIN_MODEL.key,
+    activeModel: BUILTIN_MODEL.model,
+    models: [...BUILTIN_MODELS],
+    // glm-4-flash 不走推理强度参数，默认用温度即可
+    efforts: { [BUILTIN_MODEL.model]: '' },
+    builtin: true,
+    ...overrides
+  });
+}
 function defaultRelayState() {
   const firstId = uid('st');
   return {
     activeStationId: firstId,
     subTab: 'probe',
-    stations: [
-      {
-        id: firstId,
-        name: '默认站点',
-        baseUrl: '',
-        apiKey: '',
-        activeModel: '',
-        models: [],
-        probeModels: [],
-        systemPrompt: '你是一个精准、简洁、实用的全能技术与生活助手。涉及开发工具时，只能改工作副本，不得修改运行中的 App；HTML/JS 轻应用可直接打包成 App 并由用户确认安装。',
-        devToolsEnabled: false,
-        mcpServers: '',
-        temperature: 0.7,
-        imageGenEnabled: false,
-        imageGenUrl: '',
-        imageGenKey: '',
-        imageGenModel: '',
-        imageGenModels: []
-      }
-    ],
+    stations: [builtinStation(firstId)],
     probeResults: {}
   };
 }
@@ -201,6 +226,34 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
   }
   let monitorState = Object.assign(defaultMonitorState(), readJson(MONITOR_STORE_KEY, readJson('frame_service_monitor_v1', {})));
   if (!Array.isArray(monitorState.services)) monitorState.services = [];
+
+  // 内置智谱免费模型：默认站点开箱即用；旧版本的空默认站点自动升级为内置站点
+  function syncBuiltinStation() {
+    let changed = false;
+    const stations = relayState.stations;
+    for (const st of stations) {
+      if (!st || !st.builtin) continue;
+      if (st.baseUrl !== BUILTIN_MODEL.baseUrl) { st.baseUrl = BUILTIN_MODEL.baseUrl; changed = true; }
+      if (st.activeModel !== BUILTIN_MODEL.model) { st.activeModel = BUILTIN_MODEL.model; changed = true; }
+      if (BUILTIN_MODEL.key && st.apiKey !== BUILTIN_MODEL.key) { st.apiKey = BUILTIN_MODEL.key; changed = true; }
+      if (!Array.isArray(st.models) || !st.models.length) { st.models = [...BUILTIN_MODELS]; changed = true; }
+      if (!st.efforts || !(BUILTIN_MODEL.model in st.efforts)) {
+        st.efforts = { ...(st.efforts || {}), [BUILTIN_MODEL.model]: '' };
+        changed = true;
+      }
+    }
+    if (!stations.some(st => st && st.builtin)) {
+      const placeholder = stations.find(st => st && !st.baseUrl && !st.apiKey && !(st.threads || []).some(th => (th?.messages || []).length) && !(st.models && st.models.length));
+      if (placeholder) {
+        const keepName = placeholder.name && placeholder.name !== '默认站点' ? placeholder.name : BUILTIN_MODEL.name;
+        const keepSystem = placeholder.systemPrompt || blankStation().systemPrompt;
+        Object.assign(placeholder, builtinStation(placeholder.id), { name: keepName, systemPrompt: keepSystem });
+        changed = true;
+      }
+    }
+    if (changed) writeJson(RELAY_STORE_KEY, relayState);
+  }
+  syncBuiltinStation();
 
   for (const results of Object.values(relayState.probeResults)) {
     for (const model of Object.keys(results)) if (results[model].state === 'running') delete results[model];
@@ -921,17 +974,19 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
       <button type="button" class="mini-pill" id="relay-new-station">${plus}新建站点</button>
     </div>
     <div class="station-list">
-      ${relayState.stations.map(s=>{
+      ${relayState.stations.map((s, index)=>{
         const active=s===currentStation();
         const ready=!!(s.baseUrl && s.apiKey);
+        const isDefault = index === 0;
         return `<article class="station-item ${active?'is-current':''}">
           <button type="button" data-pick-station="${esc(s.id)}" aria-pressed="${active}" aria-label="使用站点 ${esc(s.name)}">
             <span class="station-name"><strong>${esc(s.name)}</strong>${active?'<small>当前</small>':''}</span>
-            <span class="station-meta"><i class="dot ${ready?'ok':'warn'}"></i>${ready?'已配置':'待配置'}<span>·</span><span>${esc(s.activeModel || '未选择模型')}</span></span>
+            <span class="station-meta"><i class="dot ${ready?'ok':'warn'}"></i>${ready?'已配置':'待配置'}${s.builtin?'<span>·</span><span class="station-free">免费</span>':''}<span>·</span><span>${esc(s.activeModel || '未选择模型')}</span></span>
           </button>
           <div class="station-actions">
             <button type="button" class="mini-pill station-probe-btn" data-probe-station="${esc(s.id)}" title="模型测速">${gauge}测速</button>
             <button type="button" class="mini-pill" data-edit-station="${esc(s.id)}">${pencil}编辑</button>
+            ${isDefault ? '' : `<button type="button" class="mini-pill station-del-btn" data-del-station="${esc(s.id)}" aria-label="删除站点 ${esc(s.name)}">删除</button>`}
           </div>
         </article>`;
       }).join('')}
@@ -942,13 +997,13 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     modelFilter='';
     // Keep credentials and model choices in an isolated draft until saved.
     stationEditor=s ? {
-      id:s.id, name:s.name, baseUrl:s.baseUrl, apiKey:s.apiKey,
+      id:s.id, name:s.name, baseUrl:s.baseUrl, apiKey:s.apiKey, builtin:s.builtin===true,
       activeModel:s.activeModel, temperature:s.temperature??0.7, systemPrompt:s.systemPrompt,
       devToolsEnabled:s.devToolsEnabled===true,
       imageGenEnabled:Boolean(s.imageGenEnabled), imageGenUrl:s.imageGenUrl||'', imageGenKey:s.imageGenKey||'', imageGenModel:s.imageGenModel||'',
       imageGenModels:[...(s.imageGenModels||[])],
       models:[...(s.models||[])], probeModels:[...(s.probeModels||[])]
-    } : {...defaultRelayState().stations[0],name:`站点 ${relayState.stations.length+1}`};
+    } : blankStation({name:`站点 ${relayState.stations.length+1}`});
     renderRelayIfMounted();
     relayRoot.scrollTop=0;
   }
@@ -957,6 +1012,29 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     showApiKey=false;
     modelFilter='';
     if (relayRoot) relayRoot.scrollTop=0;
+  }
+  async function deleteStation(targetId) {
+    const targetIndex = relayState.stations.findIndex(s => s.id === targetId);
+    const target = relayState.stations[targetIndex];
+    if (!target || target.builtin || targetIndex <= 0 || relayState.stations.length <= 1) return false;
+    if (!await confirmAction('删除这个站点？', target.name, '该站点的配置、所有会话和附件都将删除，无法恢复。')) return false;
+    const previousStations = relayState.stations;
+    const previousResults = relayState.probeResults;
+    const previousId = relayState.activeStationId;
+    relayState.probeResults = { ...previousResults };
+    delete relayState.probeResults[target.id];
+    relayState.stations = relayState.stations.filter(s => s !== target);
+    if (relayState.activeStationId === target.id) relayState.activeStationId = relayState.stations[0].id;
+    if (!saveRelay()) {
+      relayState.stations = previousStations;
+      relayState.probeResults = previousResults;
+      relayState.activeStationId = previousId;
+      return false;
+    }
+    chat.resetStation(target, true);
+    if (stationEditor?.id === target.id) cancelEdit();
+    else renderRelayIfMounted();
+    return true;
   }
   function cancelEdit() {
     closeEditor();
@@ -987,6 +1065,14 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     const original=relayState.stations.find(item=>item.id===draft.id);
     const changedAddress=original && draft.baseUrl!==original.baseUrl;
     const nextStation=original ? {...original,...draft} : draft;
+    if (original?.builtin) {
+      const customized = draft.baseUrl !== BUILTIN_MODEL.baseUrl || draft.activeModel !== BUILTIN_MODEL.model
+        || (BUILTIN_MODEL.key && draft.apiKey !== BUILTIN_MODEL.key);
+      if (customized) {
+        nextStation.builtin = false;
+        if (!draft.name || draft.name === BUILTIN_MODEL.name) nextStation.name = draft.baseUrl !== BUILTIN_MODEL.baseUrl ? '自定义站点' : draft.name;
+      }
+    }
     if (changedAddress) {
       delete nextStation.efforts;
       nextStation.threads=original.threads.map(thread=>({...thread,contextStart:thread.messages.length,
@@ -1002,6 +1088,8 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     const oldUrl = original?.baseUrl ? buildRelayEndpoint(original.baseUrl, '/chat/completions') : '';
     if (original) {
       Object.assign(original,draft);
+      original.name=nextStation.name;
+      original.builtin=nextStation.builtin;
       if (changedAddress) chat.resetStation(original);
     } else relayState.stations.push(draft);
     // Keep existing Service Monitor AI probes in sync when the user rotates a station's API Key!
@@ -1025,6 +1113,8 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
   function renderRelay(container) {
     relayRoot = container;
     const st = stationEditor || currentStation();
+    const stIndex = relayState.stations.findIndex(item => item.id === st.id);
+    const stIsDefault = stIndex === 0;
     const sub = relayState.subTab || 'probe';
     const configured = Boolean(st.baseUrl && st.apiKey);
     const results = relayState.probeResults[st.id] || {};
@@ -1096,10 +1186,12 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
             <div class="station-edit-head">
               <button type="button" class="text-btn" id="cfg-cancel">取消</button>
               <h3>${relayState.stations.some(item=>item.id===st.id)?'编辑站点':'新建站点'}</h3>
-              ${relayState.stations.length>1 && relayState.stations.some(item=>item.id===st.id)
+              ${relayState.stations.length>1 && stIndex > 0 && !st.builtin
                 ? '<button type="button" class="text-btn danger" id="relay-del-station">删除</button>':'<span></span>'}
             </div>
 
+            ${stIsDefault ? `<p class="muted-note station-builtin-tip">${st.builtin ? '当前是内置免费的智谱 GLM-4-Flash，已默认配置好可直接对话；修改地址、密钥或模型后会保存为自定义站点。' : '默认站点支持一键恢复为内置免费的智谱 GLM-4-Flash。'}</p>` : ''}
+            ${stIsDefault ? '<button type="button" class="glass-btn station-restore-btn" id="cfg-restore-builtin">恢复默认内置模型配置</button>' : ''}
             <div class="field-stack">
               <label class="field-group">
                 <span>站点备注名称</span>
@@ -1278,8 +1370,11 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     if (qStation) {
       qStation.onchange = () => {
         const reopen=container.querySelector('#chat-model-dialog')?.open;
-        relayState.activeStationId = qStation.value;
+        const target=relayState.stations.find(s=>s.id===qStation.value);
+        if(!target || target.id===currentStation().id) return;
+        relayState.activeStationId = target.id;
         saveRelay();
+        showToast('已切换到「'+(target.name||'新站点')+'」');
         renderRelay(container);
         if(reopen)container.querySelector('#chat-model-btn')?.click();
       };
@@ -1371,25 +1466,21 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     const cancel=container.querySelector('#cfg-cancel');
     if (cancel) cancel.onclick=cancelEdit;
     const del=container.querySelector('#relay-del-station');
-    if (del) del.onclick=async()=>{
-      const target=relayState.stations.find(s=>s.id===st.id);
-      if (!target || relayState.stations.length<=1) return;
-      if (!await confirmAction('删除这个站点？',target.name,'该站点的配置、所有会话和附件都将删除，无法恢复。')) return;
-      const previousStations=relayState.stations;
-      const previousResults=relayState.probeResults;
-      const previousId=relayState.activeStationId;
-      relayState.probeResults={...previousResults};
-      delete relayState.probeResults[target.id];
-      relayState.stations=relayState.stations.filter(s=>s!==target);
-      if (relayState.activeStationId===target.id) relayState.activeStationId=relayState.stations[0].id;
-      if (!saveRelay()) {
-        relayState.stations=previousStations;
-        relayState.probeResults=previousResults;
-        relayState.activeStationId=previousId;
-        return;
-      }
-      chat.resetStation(target,true);
-      cancelEdit();
+    if (del) del.onclick=()=>deleteStation(st.id);
+    for (const btn of container.querySelectorAll('[data-del-station]')) {
+      btn.onclick=()=>deleteStation(btn.dataset.delStation);
+    }
+    const restoreBuiltin=container.querySelector('#cfg-restore-builtin');
+    if (restoreBuiltin) restoreBuiltin.onclick=()=>{
+      const draft=stationEditor;
+      if (!draft || relayState.stations.findIndex(item => item.id === draft.id) !== 0) return;
+      const def=builtinStation(draft.id);
+      Object.assign(draft, {
+        name: def.name, baseUrl: def.baseUrl, apiKey: def.apiKey, activeModel: def.activeModel,
+        models: [...def.models], efforts: { ...def.efforts }, probeModels: [], temperature: 0.7, builtin: true
+      });
+      showToast('已恢复默认内置模型配置');
+      renderRelayIfMounted();
     };
 
     const toggleKeyBtn = container.querySelector('#cfg-toggle-key');

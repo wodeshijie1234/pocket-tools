@@ -43,7 +43,8 @@ export default defineConfig({
     __POCKET_DEEPSEEK_KEY__: JSON.stringify(String(secrets.DEEPSEEK_KEY || process.env.POCKET_DEEPSEEK_KEY || '')),
     __POCKET_SILICONFLOW_KEY__: JSON.stringify(String(secrets.SILICONFLOW_KEY || process.env.POCKET_SILICONFLOW_KEY || '')),
     __POCKET_RELAY_KEY__: JSON.stringify(String(secrets.RELAY_KEY || process.env.POCKET_RELAY_KEY || '')),
-    __POCKET_ZIMAGE_KEY__: JSON.stringify(String(secrets.ZIMAGE_KEY || process.env.POCKET_ZIMAGE_KEY || ''))
+    __POCKET_ZIMAGE_KEY__: JSON.stringify(String(secrets.ZIMAGE_KEY || process.env.POCKET_ZIMAGE_KEY || '')),
+    __POCKET_ZHIPU_KEY__: JSON.stringify(String(secrets.ZHIPU_KEY || process.env.POCKET_ZHIPU_KEY || ''))
   },
   server: {
     proxy: {

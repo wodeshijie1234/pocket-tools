@@ -109,7 +109,7 @@ function displayVoiceLevel(pane,level) {
   for(const b of pane.querySelectorAll('[data-voice-level]')) b.setAttribute('aria-pressed',String(Number(b.dataset.voiceLevel)===level));
 }
 
-export const settingsTitles={settings:'设置',agent:'Agent 中心',workspace:'技能、规则与记忆',personalize:'个性化',auth:'系统与授权管理',appearance:'外观与偏好',notices:'通知管理',background:'后台与巡检',
+export const settingsTitles={settings:'设置',agent:'Agent 中心',workspace:'技能、规则与记忆',personalize:'个性化',brain:'控机大脑方案',auth:'系统与授权管理',appearance:'外观与偏好',notices:'通知管理',background:'后台与巡检',
   privacy:'隐私与安全',storage:'存储与备份',capabilities:'Agent 能力与反馈',diagnostics:'日志诊断',general:'通用设置',about:'关于与更新'};
 const version=APP_VERSION;
 const icon=shape=>createElement(shape,{'aria-hidden':'true','stroke-width':1.7}).outerHTML;
@@ -174,7 +174,6 @@ const appOnly='请在手机 App 内设置';
 const deviceOnly=(title,note='')=>row(title,'手机端', '',note);
 function home(p,alerts,net){
   const wake=getWakeWordCfg();
-  const cbCfg=readCustomBrain();
   return [
     `<section class="sys-hero-card">
       <div class="sys-hero-top">
@@ -193,18 +192,15 @@ function home(p,alerts,net){
       `<div class="sys-option">${voiceHelpBtn('voiceLevel','语音灵敏度')}
       <div class="sys-pick" role="group" aria-label="语音灵敏度">${voiceLevels.map((name,i)=>
         `<button type="button" data-voice-level="${i}" aria-pressed="${i===voiceLevel}">${name}</button>`).join('')}</div></div>`),
-    section('控机大脑',
-      toggle('customBrain', '自定义控机大脑', cbCfg.enabled,
-        cbCfg.enabled ? '已启用自定义控机大脑' : '关闭时使用内置默认控机大脑') +
-      (cbCfg.enabled ? `<div style="padding:10px 14px 14px;display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--stroke)">
-        <label class="field-group"><span>控机接口地址 (Base URL)</span><input type="url" id="cb-text-url" value="${escAttr(cbCfg.textUrl)}" placeholder="https://api.example.com" autocapitalize="off" spellcheck="false" /></label>
-        <label class="field-group"><span>控机 API Key</span><input type="password" id="cb-text-key" value="${escAttr(cbCfg.textKey)}" placeholder="sk-..." autocapitalize="off" spellcheck="false" /></label>
-        <label class="field-group"><span>纯文本控机模型</span><input type="text" id="cb-text-model" value="${escAttr(cbCfg.textModel)}" placeholder="填写文本模型 ID" autocapitalize="off" /></label>
-        <label class="field-group"><span>看图视觉模型（可选，留空复用上方模型）</span><input type="text" id="cb-vision-model" value="${escAttr(cbCfg.visionModel)}" placeholder="填写视觉模型 ID" autocapitalize="off" /></label>
-        <label class="field-group"><span>看图接口地址（可选，留空复用上方地址）</span><input type="url" id="cb-vision-url" value="${escAttr(cbCfg.visionUrl)}" placeholder="留空复用上方接口地址" autocapitalize="off" spellcheck="false" /></label>
-        <label class="field-group"><span>看图 API Key（可选，留空复用上方密钥）</span><input type="password" id="cb-vision-key" value="${escAttr(cbCfg.visionKey)}" placeholder="留空复用上方密钥" autocapitalize="off" spellcheck="false" /></label>
-        <div><button type="button" class="accent-sm" data-sys="custom-brain-save">保存控机大脑配置</button></div>
-      </div>` : '')),
+    (() => {
+      const brain = readBrainStore();
+      const activeProf = brainProfile(brain);
+      const currentName = activeProf ? activeProf.name : '内置智谱（默认）';
+      return section('控机大脑',
+        toggle('customBrain', '自定义控机大脑', brain.enabled,
+          brain.enabled ? `已启用 · 当前方案：${currentName}` : '关闭时使用内置默认控机大脑') +
+        (brain.enabled ? row('控机大脑方案', currentName, 'brain-open', '', Cpu, 'violet') : ''));
+    })() +
     section('系统与偏好',
       categories('auth',ShieldCheck,'teal','5 项核心权限、Shizuku 后台虚拟屏与防杀保活')+
       categories('appearance',Palette,'violet',`${choices.theme[p.theme]}配色 · ${choices.mode[p.mode]} · ${choices.font[p.font]}字号 · 启动与触觉偏好`)+
@@ -217,24 +213,75 @@ function home(p,alerts,net){
   ].join('');
 };
 const CUSTOM_BRAIN_KEY = 'pocket.custom_brain.v1';
-function readCustomBrain() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(CUSTOM_BRAIN_KEY) || 'null');
-    return {
-      enabled: Boolean(raw?.enabled),
-      textUrl: String(raw?.textUrl || ''),
-      textKey: String(raw?.textKey || ''),
-      textModel: String(raw?.textModel || ''),
-      visionUrl: String(raw?.visionUrl || ''),
-      visionKey: String(raw?.visionKey || ''),
-      visionModel: String(raw?.visionModel || '')
-    };
-  } catch {
-    return { enabled: false, textUrl: '', textKey: '', textModel: '', visionUrl: '', visionKey: '', visionModel: '' };
+const BRAIN_DEFAULT = 'default';
+// 添加方案时的一键推荐：只预填接口地址与模型，Key 由用户自己填
+const BRAIN_PRESETS = [
+  { id: 'deepseek', name: 'DeepSeek · 最快', textUrl: 'https://api.deepseek.com', textModel: 'deepseek-chat', visionUrl: '', visionModel: '' },
+  { id: 'qwen', name: '通义千问', textUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', textModel: 'qwen-plus', visionUrl: '', visionModel: 'qwen-vl-plus' },
+  { id: 'zhipu', name: '智谱 BigModel', textUrl: 'https://open.bigmodel.cn/api/paas/v4', textModel: 'glm-4-flash', visionUrl: '', visionModel: 'glm-4v-flash' },
+  { id: 'custom', name: '自定义', textUrl: '', textModel: '', visionUrl: '', visionModel: '' }
+];
+function readBrainStore() {
+  let raw = null;
+  try { raw = JSON.parse(localStorage.getItem(CUSTOM_BRAIN_KEY) || 'null'); } catch { /* ignore */ }
+  const store = {
+    enabled: Boolean(raw?.enabled),
+    activeId: typeof raw?.activeId === 'string' && raw.activeId ? raw.activeId : BRAIN_DEFAULT,
+    profiles: []
+  };
+  if (Array.isArray(raw?.profiles)) {
+    store.profiles = raw.profiles.filter(x => x && typeof x === 'object' && x.id).map(x => ({
+      id: String(x.id), name: String(x.name || '未命名方案'),
+      textUrl: String(x.textUrl || ''), textKey: String(x.textKey || ''), textModel: String(x.textModel || ''),
+      visionUrl: String(x.visionUrl || ''), visionKey: String(x.visionKey || ''), visionModel: String(x.visionModel || '')
+    }));
+  } else if (raw && (raw.textUrl || raw.textKey || raw.textModel || raw.visionModel)) {
+    // 旧版单套配置 → 迁移为一个自定义方案，不丢已有配置
+    store.profiles = [{
+      id: 'legacy', name: '我的自定义方案',
+      textUrl: String(raw.textUrl || ''), textKey: String(raw.textKey || ''), textModel: String(raw.textModel || ''),
+      visionUrl: String(raw.visionUrl || ''), visionKey: String(raw.visionKey || ''), visionModel: String(raw.visionModel || '')
+    }];
+    store.activeId = 'legacy';
   }
+  if (store.activeId !== BRAIN_DEFAULT && !store.profiles.some(x => x.id === store.activeId)) store.activeId = BRAIN_DEFAULT;
+  return store;
 }
-function writeCustomBrain(cfg) {
-  try { localStorage.setItem(CUSTOM_BRAIN_KEY, JSON.stringify(cfg)); } catch {}
+const brainProfile = store => store.profiles.find(x => x.id === store.activeId) || null;
+// 实际生效给原生控机的配置：总开关关闭、或选中默认方案（内置智谱）时 enabled=false
+function brainEffective(store) {
+  const p = brainProfile(store);
+  const on = store.enabled && !!p;
+  return {
+    enabled: on,
+    textUrl: on ? p.textUrl : '', textKey: on ? p.textKey : '', textModel: on ? p.textModel : '',
+    visionUrl: on ? p.visionUrl : '', visionKey: on ? p.visionKey : '', visionModel: on ? p.visionModel : ''
+  };
+}
+async function saveBrainStore(store) {
+  const eff = brainEffective(store);
+  try { localStorage.setItem(CUSTOM_BRAIN_KEY, JSON.stringify({ enabled: store.enabled, activeId: store.activeId, profiles: store.profiles, textUrl: eff.textUrl, textKey: eff.textKey, textModel: eff.textModel, visionUrl: eff.visionUrl, visionKey: eff.visionKey, visionModel: eff.visionModel })); } catch { /* ignore */ }
+  try { await PhoneAgent.setCustomBrainConfig?.(eff); } catch { /* 非原生环境忽略 */ }
+}
+
+function brainPanelHtml() {
+  const brain = readBrainStore();
+  const opt = (id, name, sub, tag = '') => `<button type="button" role="radio" aria-checked="${brain.activeId === id}" data-sys="brain-pick" data-brain-id="${escAttr(id)}" class="brain-opt${brain.activeId === id ? ' is-active' : ''}"><span class="brain-radio" aria-hidden="true"></span><span class="brain-main"><strong>${escAttr(name)}${tag ? ` <em class="brain-tag">${escAttr(tag)}</em>` : ''}</strong><small>${escAttr(sub)}</small></span></button>`;
+  const rows = opt(BRAIN_DEFAULT, '内置智谱', '内置默认模型 · 开箱即用，无需配置', '默认') + brain.profiles.map(p => `<div class="brain-row">${opt(p.id, p.name, (p.textModel || '未填模型') + (p.textUrl ? ' · ' + p.textUrl.replace(/^https?:\/\//, '') : ''))}<span class="brain-row-acts"><button type="button" data-sys="brain-edit" data-brain-id="${escAttr(p.id)}" aria-label="编辑方案 ${escAttr(p.name)}">编辑</button><button type="button" data-sys="brain-del" data-brain-id="${escAttr(p.id)}" aria-label="删除方案 ${escAttr(p.name)}">删除</button></span></div>`).join('');
+  return `<div class="brain-panel"><div class="brain-list" role="radiogroup" aria-label="控机大脑方案">${rows}</div><div class="brain-foot"><button type="button" class="accent-sm" data-sys="brain-add">＋ 添加自定义方案</button><span class="brain-note">可添加多个方案并随时切换，默认方案始终是内置智谱</span></div></div>`;
+}
+function brainPage() {
+  const brain = readBrainStore();
+  const activeProf = brainProfile(brain);
+  return `<section class="sys-hero-card brain-hero">
+      <div class="brain-hero-head">
+        <div>
+          <strong>自定义控机大脑</strong>
+          <small>${brain.enabled ? `已启用 · 当前方案：${escAttr(activeProf ? activeProf.name : '内置智谱（默认）')}` : '当前未启用 · 可在「设置」打开自定义控机大脑开关'}</small>
+        </div>
+      </div>
+    </section>` +
+    section('控机大脑方案', brainPanelHtml());
 }
 
 function personalizePage() {
@@ -659,7 +706,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
     const lastScroll=keep?root.scrollTop:0;
     const p=prefs(),data=net.getHomeData(),mobile=onDevice();
     const draw=(d,status)=>({
-      settings:()=>home(p,data.alerts,net),agent:()=>agentPage(net),workspace:()=>workspacePage(window.__wsGo || 'rules'),personalize:()=>personalizePage(),auth:()=>authPage(d,p),appearance:()=>appearance(p),general:()=>general(p),
+      settings:()=>home(p,data.alerts,net),agent:()=>agentPage(net),workspace:()=>workspacePage(window.__wsGo || 'rules'),personalize:()=>personalizePage(),brain:()=>brainPage(),auth:()=>authPage(d,p),appearance:()=>appearance(p),general:()=>general(p),
       privacy:()=>privacy(p,d),notices:()=>notices(p,data.alerts,status,net.notices.native()),
       background:()=>background(net.getBentoSummaries().groups,d),capabilities:()=>capabilitiesPage(),diagnostics:()=>diagnosticsPage(d),about,storage
     })[name]();
@@ -670,6 +717,85 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
     const active=()=>pane.isConnected;
     const redraw=()=>{if(active())render(root,name,true);};
     const fail=e=>showToast(e?.message || '未能完成操作，请重试',true);
+    const openBrainDialog = editingId => {
+      const store = readBrainStore();
+      const editing = editingId ? store.profiles.find(p => p.id === editingId) : null;
+      if (editingId && !editing) { showToast('方案不存在', true); return; }
+      const init = editing || { name: '', textUrl: '', textKey: '', textModel: '', visionUrl: '', visionKey: '', visionModel: '' };
+      const dlg = document.createElement('dialog');
+      dlg.className = 'tool-dialog brain-dialog';
+      dlg.innerHTML = `<form class="brain-form">
+        <header><h2>${editing ? '编辑控机方案' : '添加自定义控机方案'}</h2><button type="button" data-brain-close aria-label="关闭">×</button></header>
+        <div class="brain-form-body">
+          ${editing ? '' : `<div class="brain-presets" role="group" aria-label="推荐方案">${BRAIN_PRESETS.map(p => `<button type="button" data-brain-preset="${escAttr(p.id)}" aria-pressed="false">${escAttr(p.name)}</button>`).join('')}</div>
+          <p class="brain-form-tip">点推荐方案自动填入接口地址与模型，只需要再填你自己的 API Key。</p>`}
+          <label class="field-group"><span>方案名称</span><input type="text" id="brain-name" maxlength="24" value="${escAttr(init.name)}" placeholder="例如：DeepSeek 主力" autocapitalize="off" /></label>
+          <label class="field-group"><span>控机接口地址 (Base URL)</span><input type="url" id="brain-text-url" value="${escAttr(init.textUrl)}" placeholder="https://api.deepseek.com" autocapitalize="off" spellcheck="false" /></label>
+          <label class="field-group"><span>控机 API Key</span><input type="password" id="brain-text-key" value="${escAttr(init.textKey)}" placeholder="sk-..." autocapitalize="off" spellcheck="false" autocomplete="off" /></label>
+          <label class="field-group"><span>纯文本控机模型</span><input type="text" id="brain-text-model" value="${escAttr(init.textModel)}" placeholder="deepseek-chat" autocapitalize="off" /></label>
+          <label class="field-group"><span>看图视觉模型（可选，留空复用上方模型）</span><input type="text" id="brain-vision-model" value="${escAttr(init.visionModel)}" placeholder="填写视觉模型 ID" autocapitalize="off" /></label>
+          <label class="field-group"><span>看图接口地址（可选，留空复用上方地址）</span><input type="url" id="brain-vision-url" value="${escAttr(init.visionUrl)}" placeholder="留空复用上方接口地址" autocapitalize="off" spellcheck="false" /></label>
+          <label class="field-group"><span>看图 API Key（可选，留空复用上方密钥）</span><input type="password" id="brain-vision-key" value="${escAttr(init.visionKey)}" placeholder="留空复用上方密钥" autocapitalize="off" spellcheck="false" autocomplete="off" /></label>
+        </div>
+        <footer class="brain-form-foot"><button type="button" data-brain-cancel>取消</button><button type="submit" class="accent-sm">${editing ? '保存修改' : '保存并切换'}</button></footer>
+      </form>`;
+      document.body.appendChild(dlg);
+      const q = s => dlg.querySelector(s);
+      const cleanKey = v => String(v || '').replace(/[\u200B-\u200D\uFEFF\s]+/g, '').replace(/^Bearer/i, '');
+      let activePreset = '';
+      for (const b of dlg.querySelectorAll('[data-brain-preset]')) {
+        b.onclick = () => {
+          const ps = BRAIN_PRESETS.find(x => x.id === b.dataset.brainPreset);
+          if (!ps) return;
+          // 切换推荐方案时，接口地址 / 模型 / 看图配置始终跟随所选方案刷新（自定义则清空手动填写）
+          const preset = ps.id === 'custom' ? { name: '', textUrl: '', textModel: '', visionUrl: '', visionModel: '' } : ps;
+          q('#brain-name').value = preset.name ? preset.name.split(' · ')[0] : '';
+          q('#brain-text-url').value = preset.textUrl || '';
+          q('#brain-text-model').value = preset.textModel || '';
+          q('#brain-vision-url').value = preset.visionUrl || '';
+          q('#brain-vision-model').value = preset.visionModel || '';
+          // 不同服务商的 API Key 不通用，切换方案时清空密钥避免误用上一家的 Key
+          if (activePreset !== ps.id) {
+            q('#brain-text-key').value = '';
+            q('#brain-vision-key').value = '';
+          }
+          activePreset = ps.id;
+          for (const x of dlg.querySelectorAll('[data-brain-preset]')) x.setAttribute('aria-pressed', String(x === b));
+        };
+      }
+      const closeDlg = () => { if (dlg.open) dlg.close(); };
+      q('[data-brain-close]').onclick = closeDlg;
+      q('[data-brain-cancel]').onclick = closeDlg;
+      dlg.onclick = e => { if (e.target === dlg) closeDlg(); };
+      dlg.onclose = () => dlg.remove();
+      q('form').onsubmit = async e => {
+        e.preventDefault();
+        const cur = readBrainStore();
+        const profile = {
+          id: editing ? editing.id : 'bp-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+          name: String(q('#brain-name').value || '').trim() || '自定义方案',
+          textUrl: String(q('#brain-text-url').value || '').trim(),
+          textKey: cleanKey(q('#brain-text-key').value),
+          textModel: String(q('#brain-text-model').value || '').trim(),
+          visionUrl: String(q('#brain-vision-url').value || '').trim(),
+          visionKey: cleanKey(q('#brain-vision-key').value),
+          visionModel: String(q('#brain-vision-model').value || '').trim()
+        };
+        if (!profile.textUrl || !profile.textKey || !profile.textModel) {
+          showToast('请填写控机接口地址、API Key 和纯文本控机模型', true);
+          return;
+        }
+        if (editing) cur.profiles = cur.profiles.map(x => x.id === editing.id ? profile : x);
+        else cur.profiles.push(profile);
+        cur.activeId = profile.id;
+        await saveBrainStore(cur);
+        showToast(editing ? `已保存方案「${profile.name}」` : `已添加并切换到方案「${profile.name}」`);
+        closeDlg();
+        redraw();
+      };
+      dlg.showModal();
+      setTimeout(() => { try { q('#brain-name').focus(); } catch { /* ignore */ } }, 60);
+    };
     if(name==='settings' && nativeVoice()) {
       const revision=voiceRevision;
       PhoneAgent.getWakeWordConfig().then(cfg=>{
@@ -1278,11 +1404,14 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
             await PhoneAgent.setVdEnabled?.({enabled:enable}).catch?.(()=>null);
             setPref(key,enable);
           } else if(key==='customBrain') {
-            const cur = readCustomBrain();
-            const next = { ...cur, enabled: enable };
-            writeCustomBrain(next);
-            await PhoneAgent.setCustomBrainConfig?.(next).catch?.(()=>null);
-            showToast(enable ? '已开启自定义控机大脑' : '已切回默认控机大脑');
+            const store = readBrainStore();
+            store.enabled = enable;
+            await saveBrainStore(store);
+            const p = brainProfile(store);
+            showToast(enable
+              ? (p ? `已开启自定义控机大脑 · 当前方案：${p.name}` : '已开启自定义控机大脑 · 当前方案：内置智谱（默认）')
+              : '已切回默认控机大脑');
+            if (enable) { navigate('brain', button); return; }
             redraw();
             return;
           } else {setPref(key,enable);refresh();}
@@ -1324,6 +1453,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
             redraw();
             break;
           }
+          case 'brain-open': navigate('brain',button);break;
           case 'model-cfg': navigate('relay',button,'config');break;
           case 'chats': navigate('relay',button,'chat');document.querySelector('#chat-list-btn')?.click();break;
           case 'days': case 'score': case 'vault': navigate(action,button);break;
@@ -1332,24 +1462,30 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
           case 'permission': case 'channel': await net.notices.permission(action==='permission');redraw();break;
           case 'sync': await net.syncSchedules();redraw();break;
           case 'auth-refresh': await refreshAuth();showToast('已刷新权限状态');break;
-          case 'custom-brain-save': {
-            const cur = readCustomBrain();
-            const next = {
-              enabled: true,
-              textUrl: (pane.querySelector('#cb-text-url')?.value || '').trim(),
-              textKey: (pane.querySelector('#cb-text-key')?.value || '').replace(/[\u200B-\u200D\uFEFF\s]+/g, '').replace(/^Bearer/i, ''),
-              textModel: (pane.querySelector('#cb-text-model')?.value || '').trim(),
-              visionUrl: (pane.querySelector('#cb-vision-url')?.value || '').trim(),
-              visionKey: (pane.querySelector('#cb-vision-key')?.value || '').replace(/[\u200B-\u200D\uFEFF\s]+/g, '').replace(/^Bearer/i, ''),
-              visionModel: (pane.querySelector('#cb-vision-model')?.value || '').trim()
-            };
-            if (!next.textUrl || !next.textKey || !next.textModel) {
-              showToast('请至少填写控机接口地址、API Key 和纯文本控机模型', true);
-              break;
-            }
-            writeCustomBrain(next);
-            await PhoneAgent.setCustomBrainConfig?.(next).catch?.(()=>null);
-            showToast('已保存自定义控机大脑配置');
+          case 'brain-pick': {
+            const id = button.dataset.brainId || BRAIN_DEFAULT;
+            const store = readBrainStore();
+            if (id !== BRAIN_DEFAULT && !store.profiles.some(p => p.id === id)) break;
+            store.activeId = id;
+            await saveBrainStore(store);
+            const picked = brainProfile(store);
+            showToast(id === BRAIN_DEFAULT ? '已切换到内置智谱（默认方案）' : `已切换到方案「${picked ? picked.name : ''}」`);
+            redraw();
+            break;
+          }
+          case 'brain-add': openBrainDialog(''); button.disabled = false; break;
+          case 'brain-edit': openBrainDialog(button.dataset.brainId || ''); button.disabled = false; break;
+          case 'brain-del': {
+            const id = button.dataset.brainId || '';
+            const store = readBrainStore();
+            const target = store.profiles.find(p => p.id === id);
+            if (!target) { button.disabled = false; break; }
+            if (!await confirmAction('删除这个控机方案？', target.name, '删除后不可恢复；如果它正在使用，会切回内置智谱（默认方案）。', '删除')) { button.disabled = false; break; }
+            store.profiles = store.profiles.filter(p => p.id !== id);
+            if (store.activeId === id) store.activeId = BRAIN_DEFAULT;
+            await saveBrainStore(store);
+            showToast('已删除方案：' + target.name);
+            redraw();
             break;
           }
           case 'auth-a11y': await PhoneAgent.openAccessibilitySettings?.().catch?.(() => Device.open({ page: 'accessibility' }));break;

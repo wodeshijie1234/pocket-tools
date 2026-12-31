@@ -213,6 +213,8 @@ body.in-tool {overflow:hidden}
 .station-meta {font-size:0.8rem;color:var(--text-2);gap:7px;white-space:nowrap}
 .station-meta .dot {width:6px;height:6px}
 .station-item [data-edit-station] {flex:none}
+#tool-content .station-item [data-del-station] {flex:none;color:var(--danger,#dc2626);background:#ffffffdf}
+#tool-content .station-restore-btn {margin:8px 0 2px;color:var(--violet);background:var(--violet-soft)}
 .station-edit-head {display:grid;grid-template-columns:55px 1fr 55px;align-items:center;text-align:center;margin:-4px -6px 10px}
 .station-editor,.station-editor + .tool-card {
   --accent:var(--violet);--accent-lo:var(--violet);--soft:var(--violet-soft);--raise:#f4f1f9;

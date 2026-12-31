@@ -10,9 +10,13 @@ import {renderChatMarkdown, stripToolMarkup} from './chat-markdown.js';
 import {bindChatSelection} from './chat-selection.js';
 import {DevTools, WORK_MODES, workMode, setWorkMode, isPlanApproval, loadWorkspaceContext, loadPersonalize, composeAgentBlock, getTodos, createCheckpoint} from './agent-kit.js';
 import {prefs as readPrefs} from './system-preferences.js';
-import {listMcpTools, isMcpToolName} from './mcp-client.js';
+import {listMcpTools, isMcpToolName, parseMcpServers} from './mcp-client.js';
 import {listProjects, getProject, findProjectByDir, createProject, renameProject, removeProject, pickFolder, storageStatus, openAllFilesSettings} from './projects.js';
 import {bindDictation} from './chat-dictation.js';
+import {CHAT_PLACEHOLDER, bindChatSlash, showSlashDialog} from './chat-slash.js';
+import {bindChatOutline} from './chat-outline.js';
+import {buildStandaloneExport, snapshotRenderedBubbles} from './html-export.js';
+import {screenCardMarkup, armScreenAutoOpen} from './screen-session.js';
 
 const CHAT_MODE_KEY = 'pocket.chat.exec_mode.v1';
 const CHAT_MODES = [
@@ -390,7 +394,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   async function sendPhoneGoal(st,t,d,goal) {
     if (pending.has(t.id)) return;
     const user = {id:uid('m'),role:'user',content:goal,ts:Date.now()};
-    const replyMsg = {id:uid('m'),role:'assistant',model:'手机助手',content:'📱 手机助手执行中…',streaming:true,ts:Date.now(),userGoal:goal};
+    const replyMsg = {id:uid('m'),role:'assistant',model:'手机助手',content:'📱 手机助手执行中…',streaming:true,ts:Date.now(),streamStartedAt:Date.now(),userGoal:goal};
     const run=beginTurn(st,t,replyMsg,true);
     run.task={};
     run.delivering=isFileDeliveryRequest(goal);
@@ -1463,8 +1467,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   }
   function metrics(m) {
     if (m.streaming) {
-      if (m.model==='手机助手') return '执行中，可随时停止';
-      return m.ttftMs ? `首字 TTFT ${m.ttftMs}ms · 流式生成中…` : '最多等待 5 分钟，可随时停止';
+      const streamStart=Number(m.streamStartedAt)||Number(m.ts)||Date.now();
+      const timer='已用时 '+Math.max(0,(Date.now()-streamStart)/1000).toFixed(1)+'s';
+      if (m.model==='手机助手') return `执行中，可随时停止 · ${timer}`;
+      return m.ttftMs ? `首字 TTFT ${m.ttftMs}ms · 流式生成中… · ${timer}` : `最多等待 5 分钟，可随时停止 · ${timer}`;
     }
     const ms=m.procMs ?? m.totalMs;
     const elapsed=Number.isFinite(ms) && ms>=0 ? '耗时 '+(ms<100 ? ms+'ms' : (ms/1000).toFixed(2)+'s') : '';
@@ -1509,16 +1515,15 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         if (line) lines.push(String(line));
       }
     }
+    const think = String(m.reasoning || '');
     const linkCards = Array.isArray(m.toolCards) ? m.toolCards.filter(c => c?.kind === 'links' && Array.isArray(c.items) && c.items.length) : [];
-    if (!lines.length && !linkCards.length) return '';
-    const runningLog = Array.isArray(m.toolLogs) && m.toolLogs.find(l => l.state === 'running');
+    if (!lines.length && !linkCards.length && !think) return '';
     const procDurMs = m.procMs ?? m.totalMs;
     const procDurText = !m.streaming && Number.isFinite(procDurMs) && procDurMs >= 0
       ? ` · 耗时 ${procDurMs < 100 ? procDurMs + 'ms' : (procDurMs / 1000).toFixed(2) + 's'}`
       : '';
-    const summaryLabel = runningLog
-      ? `过程 · 正在${toolLabel(runningLog.name)}…`
-      : `过程${procDurText}`;
+    const stepCount = lines.length + (think ? 1 : 0);
+    const summaryLabel = `过程 · ${stepCount} 步已折叠${procDurText}`;
     const linksHtml = linkCards.length ? `<div class="chat-process-links">${linkCards.map(card => `
       <div class="chat-process-link-group">
         <div class="chat-process-link-title">${esc(card.title || '🌐 相关来源')} (${card.items.length})</div>
@@ -1528,12 +1533,44 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const schedBtn = hasSchedTask
       ? `<button type="button" class="sched-entry" data-open-sched="${esc(schedTaskId)}" data-sched-goal="${esc(schedTaskGoal)}" style="margin:6px 0 2px;width:100%">⏰ 编辑当前定时任务</button>`
       : '';
-    return `<details class="chat-process"><summary>${esc(summaryLabel)}</summary>${lines.length ? `<pre>${esc(lines.join('\n'))}</pre>` : ''}${linksHtml}</details>${schedBtn}`;
+    return `<details class="chat-process"><summary>${esc(summaryLabel)}</summary><div class="chat-process-body">${think ? `<div class="chat-process-sec"><div class="chat-process-sec-title">思考</div><pre class="chat-process-think">${esc(think)}</pre></div>` : ''}${lines.length ? `<div class="chat-process-sec"><div class="chat-process-sec-title">步骤</div><pre>${esc(lines.join('\n'))}</pre></div>` : ''}${linksHtml}</div></details>${schedBtn}`;
+  }
+  // 流式期间：推理 / 工具调用 / 原生执行过程按步骤实时呈现（时间线）
+  const hasLiveSteps = m => Boolean(m && (String(m.reasoning || '').trim() || (m.toolLogs && m.toolLogs.length) || (m.process && m.process.length)));
+  function renderLiveSteps(m) {
+    const parts = [];
+    let no = 0;
+    const think = String(m.reasoning || '');
+    // 已经开始调用工具 / 输出正文，说明这一段思考结束
+    const thinkDone = Boolean((m.toolLogs && m.toolLogs.length) || (m.process && m.process.length) || String(m.content || '').trim());
+    if (think) {
+      no++;
+      parts.push(`<div class="chat-step is-think ${thinkDone ? 'is-ok' : 'is-live'}" data-step="think"><span class="chat-step-rail"><i class="chat-step-dot"></i></span><div class="chat-step-body"><div class="chat-step-title"><span class="chat-step-no">${no}</span><b>思考</b><span class="chat-step-state">${thinkDone ? '已完成' : '生成中…'}</span></div><div class="chat-step-think" data-step-think>${esc(think)}</div></div></div>`);
+    }
+    for (const log of (m.toolLogs || [])) {
+      no++;
+      const running = log.state === 'running';
+      const failed = !running && log.ok === false;
+      const meta = CHAT_TOOL_META[log.name] || { label: toolLabel(log.name) };
+      const state = running ? '执行中…' : (failed ? '失败' : '完成');
+      const extra = !running ? [log.thinkMs ? `思考 ${log.thinkMs}ms` : '', log.execMs ? `执行 ${log.execMs}ms` : ''].filter(Boolean).join(' · ') : '';
+      parts.push(`<div class="chat-step is-tool ${running ? 'is-live' : failed ? 'is-fail' : 'is-ok'}"><span class="chat-step-rail"><i class="chat-step-dot"></i></span><div class="chat-step-body"><div class="chat-step-title"><span class="chat-step-no">${no}</span><b>${esc(meta.label || toolLabel(log.name))}</b><span class="chat-step-state">${state}</span></div>${log.summary ? `<div class="chat-step-desc">${esc(log.summary)}</div>` : ''}${extra ? `<div class="chat-step-meta">${esc(extra)}</div>` : ''}</div></div>`);
+    }
+    for (const line of (m.process || [])) {
+      if (!line) continue;
+      parts.push(`<div class="chat-step is-proc"><span class="chat-step-rail"><i class="chat-step-dot"></i></span><div class="chat-step-body"><div class="chat-step-line">${esc(String(line))}</div></div></div>`);
+    }
+    if (!parts.length) return '';
+    const runningLog = (m.toolLogs || []).find(l => l.state === 'running');
+    const headState = runningLog ? `正在${toolLabel(runningLog.name)}…`
+      : (m.streamingToolHint || (String(m.content || '').trim() ? '正在生成回答…' : '执行中'));
+    return `<div class="chat-steps" aria-live="polite"><div class="chat-steps-head"><span>执行过程 · ${parts.length} 步</span><small>${esc(headState)}</small></div>${parts.join('')}</div>`;
   }
   function renderToolCards(cards) {
     const visual = Array.isArray(cards) ? cards.filter(c => c && c.kind !== 'links') : [];
     if (!visual.length) return '';
     return `<div class="chat-tool-cards">${visual.map(card => {
+      if (card.kind === 'screen') return screenCardMarkup(card);
       if (card.kind === 'image' && card.dataUrl) {
         return `<div class="chat-tool-card is-image">
           <img src="${esc(card.dataUrl)}" alt="${esc(card.prompt || 'AI 生成图片')}" class="chat-tool-img" loading="lazy" />
@@ -1683,11 +1720,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       <header class="chat-role">${ai?icon(Sparkles):''}<span>${ai?esc(m.model || '助手'):'你'}</span>
         ${ai&&!m.streaming&&m.content&&m.ok!==false&&!m.stopped&&!m.error?'<small>已完成</small>':''}
       </header>
-      ${ai?`<details class="chat-reasoning" ${m.reasoning?'':'hidden'}><summary>推理内容</summary><pre>${esc(m.reasoning)}</pre></details>`:''}
-      ${ai?`<div class="chat-tool-slot">${renderProcessDrawer(m)}${renderToolCards(m.toolCards)}</div>`:''}
+      ${ai?`<div class="chat-tool-slot">${m.streaming ? renderLiveSteps(m) : renderProcessDrawer(m)}</div>`:''}
       ${m.files?.length?`<div class="chat-attachments">${chips(m.files)}</div>`:''}
-      <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content, { streaming: !!m.streaming }) : esc(m.streaming?streamingPlaceholder:'')) : renderUserText(m.content || '')}</div>
-      ${ai ? renderSavedFileCards(m) : ''}
+      <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content, { streaming: !!m.streaming }) : esc(m.streaming && !hasLiveSteps(m) ? streamingPlaceholder : '')) : renderUserText(m.content || '')}</div>
+      ${ai ? `<div class="chat-deliverables">${renderToolCards(m.toolCards)}${renderSavedFileCards(m)}</div>` : ''}
       ${failure?`<div class="chat-failure">${esc(failure)}</div>`:''}
       ${ai?`<footer class="chat-telemetry">${esc(metrics(m))}</footer>`:userFoot}
       ${aiFootBtns ? `<div class="chat-ai-foot">${aiFootBtns}</div>` : ''}
@@ -1788,7 +1824,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         </div>
         <div class="chat-attachments" id="chat-tray" hidden></div>
         <div class="chat-note" aria-live="polite" hidden></div>
-        <textarea id="relay-chat-input" rows="1" aria-label="对话消息输入" placeholder="发消息，或者添加一份文件…"></textarea>
+        <textarea id="relay-chat-input" rows="1" aria-label="对话消息输入" placeholder="${CHAT_PLACEHOLDER}"></textarea>
         <div class="chat-actions">
           <input type="file" id="chat-album" accept="image/*" multiple hidden />
           <input type="file" id="chat-camera" accept="image/*" capture="environment" hidden />
@@ -1922,37 +1958,36 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const msgEl = el.querySelector('.chat-msg-text');
       if (msgEl) {
         if (m.content) msgEl.innerHTML = renderChatMarkdown(m.content, { streaming: true });
-        else msgEl.textContent = placeholder;
-      }
-      const details=el.querySelector('details.chat-reasoning');
-      if (details) {
-        details.hidden=!m.reasoning;
-        details.querySelector('pre').textContent=m.reasoning;
+        else msgEl.textContent = hasLiveSteps(m) ? '' : placeholder;
       }
       const slot=el.querySelector('.chat-tool-slot');
       if (slot) {
-        const sig = JSON.stringify([
-          (m.toolLogs || []).map(l => [l.id, l.state, l.ok, l.summary]),
-          (m.process || []).length,
-          (m.toolCards || []).length
-        ]);
+        const steps = m.toolLogs || [], proc = m.process || [];
+        const sig = JSON.stringify([m.reasoning ? 1 : 0, steps.map(l => [l.id, l.state, l.ok, l.summary]), proc.length, String(m.content || '').trim() ? 1 : 0]);
         if (slot.dataset.sig !== sig) {
-          const procOpen = Boolean(slot.querySelector('details.chat-process')?.open);
+          const livePrev = slot.querySelector('.chat-steps');
+          const near = livePrev ? (livePrev.scrollHeight - livePrev.scrollTop - livePrev.clientHeight < 36) : true;
           slot.dataset.sig = sig;
-          slot.innerHTML = renderProcessDrawer(m) + renderToolCards(m.toolCards);
-          const nextProc = slot.querySelector('details.chat-process');
-          if (nextProc && procOpen) nextProc.open = true;
+          slot.innerHTML = renderLiveSteps(m);
+          const liveNext = slot.querySelector('.chat-steps');
+          if (liveNext && near) liveNext.scrollTop = liveNext.scrollHeight;
+        } else {
+          const thinkEl = slot.querySelector('[data-step-think]');
+          if (thinkEl && thinkEl.textContent !== (m.reasoning || '')) {
+            const near = thinkEl.scrollHeight - thinkEl.scrollTop - thinkEl.clientHeight < 24;
+            thinkEl.textContent = m.reasoning || '';
+            if (near) thinkEl.scrollTop = thinkEl.scrollHeight;
+          }
         }
+      }
+      const deliv=el.querySelector('.chat-deliverables');
+      if (deliv) {
+        const cards=renderToolCards(m.toolCards);
+        if (deliv.dataset.cards !== cards) { deliv.dataset.cards = cards; deliv.innerHTML = cards; }
       }
       el.querySelector('.chat-telemetry').textContent=metrics(m);
     } else {
-      const expanded=Boolean(el.querySelector('details.chat-reasoning')?.open);
-      const procExpanded=Boolean(el.querySelector('details.chat-process')?.open);
       el.insertAdjacentHTML('afterend',bubble(m,true));
-      const nextReason = el.nextElementSibling?.querySelector('details.chat-reasoning');
-      if (nextReason) nextReason.open=expanded;
-      const nextProc = el.nextElementSibling?.querySelector('details.chat-process');
-      if (nextProc && procExpanded) nextProc.open=true;
       el.remove();
     }
     if (follow) scrollToEnd(list);
@@ -2029,7 +2064,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const phoneRoute = chatExecMode()==='fg' ? withExecMode(goalText) : goalText;
       if (goalText && !(prevUser?.files?.length)
           && (original.model === '手机助手' || original.model === '语音助手' || !hasChatApi || isDirectPhoneCommand(phoneRoute))) {
-        const replyMsg = {id:retryId,role:'assistant',model:'手机助手',content:'📱 手机助手执行中…',streaming:true,ts:Date.now()};
+        const replyMsg = {id:retryId,role:'assistant',model:'手机助手',content:'📱 手机助手执行中…',streaming:true,ts:Date.now(),streamStartedAt:Date.now()};
         const run = beginTurn(st, t, replyMsg, true);
         run.task = {};
         run.delivering = isFileDeliveryRequest(goalText);
@@ -2062,7 +2097,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const files=retryId ? [] : d.files.slice();
     const user=retryId ? t.messages[position-1] : {id:uid('m'),role:'user',content:composedText || '请分析这些附件。',defaultPrompt:!composedText,
       files:files.map(metadata),ts:Date.now()};
-    const reply={id:retryId || uid('m'),role:'assistant',model,effort,content:'',reasoning:'',toolLogs:[],toolCards:[],streaming:true,ts:Date.now()};
+    const reply={id:retryId || uid('m'),role:'assistant',model,effort,content:'',reasoning:'',toolLogs:[],toolCards:[],streaming:true,ts:Date.now(),streamStartedAt:Date.now()};
     reply.workMode = effMode;
     const turnTraceId = 'chat_' + reply.id;
     const startedAt = performance.now();
@@ -2125,7 +2160,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         const qb=getRoot()?.querySelector('#chat-quote-bar');
         if (qb) qb.hidden=true;
         const inp=getRoot()?.querySelector('#relay-chat-input');
-        if (inp) inp.placeholder='发消息，或者添加一份文件…';
+        if (inp) inp.placeholder=CHAT_PLACEHOLDER;
       }
       window.__activeChatTraceId = turnTraceId;
       if (visible(st,t)) {
@@ -2219,13 +2254,16 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         } else {
           let streamedToolBytes = 0;
           let streamedToolName = '';
+          // 多轮工具调用：保留前面轮次的推理，避免新一轮的空 reasoningText 把已展示的思考步骤抹掉
+          const reasoningBefore = reply.reasoning || '';
+          const mergeReasoning = text => (text ? (reasoningBefore ? reasoningBefore + '\n\n' + text : text) : reasoningBefore);
           reply.streamingToolHint = '';
           run.task = streamConversation({
             url, apiKey, payload,
             onDelta(delta) {
               if (!active()) return;
               if (delta.fullText !== undefined) reply.content = delta.fullText;
-              if (delta.reasoningText !== undefined) reply.reasoning = delta.reasoningText;
+              if (delta.reasoningText !== undefined) reply.reasoning = mergeReasoning(delta.reasoningText);
               if (delta.model) reply.model = delta.model;
               if (Array.isArray(delta.toolCalls) && delta.toolCalls.length) {
                 for (const tc of delta.toolCalls) {
@@ -2477,7 +2515,20 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             if (execRes.result.id) logEntry.taskId = String(execRes.result.id);
             if (execRes.result.goal) logEntry.taskGoal = String(execRes.result.goal);
           }
-          if (execRes?.card) reply.toolCards.push(execRes.card);
+          if (execRes?.card) {
+            const nextCard = execRes.card;
+            const prevCard = reply.toolCards[reply.toolCards.length - 1];
+            if (nextCard.kind === 'screen' && prevCard?.kind === 'screen'
+                && (!nextCard.title || prevCard.title === nextCard.title || nextCard.title === '屏幕会话')) {
+              // 同一次回答中模型分多次续画：合并到同一张屏幕会话，画布操作按顺序追加
+              prevCard.ops = [...(prevCard.ops || []), ...(nextCard.ops || [])];
+              prevCard.caption = nextCard.caption || prevCard.caption || '';
+              armScreenAutoOpen(prevCard.id);
+            } else {
+              reply.toolCards.push(nextCard);
+              if (nextCard.kind === 'screen') armScreenAutoOpen(nextCard.id);
+            }
+          }
           if (Array.isArray(execRes?.result?.process) && execRes.result.process.length) {
             reply.process = [...(reply.process || []), ...execRes.result.process];
           }
@@ -2505,13 +2556,16 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           ...baseMessages.map(m => ({ ...m })),
           { role: 'user', content: '以下是系统已执行的工具返回结果，请直接基于这些结果用清晰简洁的中文回答我的问题：\n' + collectedToolTranscript.join('\n') }
         ];
+        const synthReasoningBefore = reply.reasoning || '';
         run.task = streamConversation({
           url, apiKey,
           payload: { model, messages: synthMessages, ...options, stream: true },
           onDelta(delta) {
             if (!active()) return;
             if (delta.fullText !== undefined) reply.content = delta.fullText;
-            if (delta.reasoningText !== undefined) reply.reasoning = delta.reasoningText;
+            if (delta.reasoningText !== undefined) reply.reasoning = delta.reasoningText
+              ? (synthReasoningBefore ? synthReasoningBefore + '\n\n' + delta.reasoningText : delta.reasoningText)
+              : synthReasoningBefore;
             if (delta.model) reply.model = delta.model;
             run.paint();
           }
@@ -2530,7 +2584,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       reply.status=result.status;
       reply.model=result.model || reply.model;
       reply.content=result.text || reply.content || (reply.toolLogs.length && result.ok && !run.cancelled && !result.aborted && !reply.toolCards.length ? reply.toolLogs.map(l => `${toolLabel(l.name)}：${l.summary}`).join('\n') : '');
-      reply.reasoning=result.reasoning || reply.reasoning;
+      reply.reasoning=reply.reasoning || result.reasoning || '';
       // 控机回执失败时，最终汇报文本由模型总结，但整轮状态必须沿用原生回执，不能标成「已完成」。
       if (phoneToolOk === false) reply.ok=false;
       if (result.aborted || run.cancelled) reply.stopped=true;
@@ -2869,18 +2923,20 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const filename=`${safeName}-${stamp}.${format}`;
       let content,mime;
       if(format==='html'){
-        const escapeHtml=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
         const modelList=[...new Set(rows.map(m=>m.model).filter(Boolean))];
         const metaParts=['导出自 口袋妖怪',`${rows.length} 条消息`];
         if(modelList.length)metaParts.push(`模型：${modelList.join('、')}`);
-        const exportCss=':root{color-scheme:light}*{box-sizing:border-box}body{margin:0;padding:24px;max-width:820px;margin-inline:auto;color:#172033;background:#f5f7fb;font:16px/1.75 system-ui,-apple-system,"Segoe UI",sans-serif}h1{font-size:1.35rem;margin:0 0 6px}.export-meta{margin:0 0 20px;color:#64748b;font-size:.84rem}.message{margin:0 0 14px;padding:16px 18px;border-radius:16px;background:#fff;box-shadow:0 2px 12px #14213d0c;overflow-wrap:anywhere}.message header{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px;color:#2563eb;font-size:.84rem;font-weight:650}.message.is-user header{color:#0f766e}.message header .model{padding:1px 8px;border-radius:999px;background:#eef2ff;color:#4338ca;font-size:.78rem;font-weight:600}.message header time{margin-left:auto;color:#94a3b8;font-weight:500;font-size:.78rem}.md-p{margin:0 0 8px}.md-p:last-child{margin-bottom:0}.md-list{margin:6px 0 10px;padding-left:1.4em}.md-list li{margin:2px 0}.md-task-item{list-style:none;display:flex;gap:6px;align-items:flex-start}.md-task-box{flex:none;width:1.05em;height:1.05em;margin-top:.3em;border:1.5px solid #94a3b8;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;font-size:.75em;line-height:1}.md-task-box.is-checked{border-color:#2563eb;color:#2563eb}.md-inline-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:rgba(15,23,42,.07);border-radius:5px;padding:1px 5px;font-size:.9em}.md-link{color:#2563eb;text-decoration:underline;text-underline-offset:2px}.md-img{max-width:100%;height:auto;border-radius:8px}.md-h{margin:14px 0 6px;line-height:1.35}.md-h1{font-size:1.15em}.md-h2{font-size:1.08em}.md-h3,.md-h4{font-size:1em}.md-hr{border:0;border-top:1px solid #e2e8f0;margin:12px 0}.md-mark{background:#fef08a;color:#172033;padding:0 3px;border-radius:3px}.md-quote{margin:8px 0;padding:8px 12px;border-left:3px solid #cbd5e1;border-radius:0 8px 8px 0;background:rgba(15,23,42,.03);color:#475569}.md-callout-title{font-weight:650;margin-bottom:2px}.md-code-block{margin:8px 0;border-radius:11px;overflow:hidden;border:1px solid rgba(15,23,42,.12);background:#0f172a;color:#e2e8f0}.md-code-head{display:flex;justify-content:space-between;align-items:center;padding:6px 12px;background:#1e293b;color:#94a3b8;font-size:.75rem;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.md-code-copy{display:none}.md-code-block pre{margin:0;padding:10px 12px;overflow-x:auto;font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre}.md-table-wrap{margin:10px 0;overflow-x:auto;border-radius:10px;border:1px solid rgba(15,23,42,.12);background:#fff}.md-table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:260px}.md-table th,.md-table td{padding:7px 10px;border-bottom:1px solid rgba(15,23,42,.08);border-right:1px solid rgba(15,23,42,.06);vertical-align:top;line-height:1.5}.md-table th{background:rgba(15,23,42,.03);font-weight:650}.md-table th:last-child,.md-table td:last-child{border-right:0}.md-table tbody tr:last-child td{border-bottom:0}.md-html-card{margin:10px 0;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;background:#fff}.md-html-head{display:flex;justify-content:space-between;align-items:center;padding:6px 12px;background:#f8fafc;color:#64748b;font-size:.78rem}.md-html-actions{display:none}.md-html-frame{display:block;width:100%;height:220px;border:0;background:#fff}.md-html-code{display:none}.files{margin:9px 0 0;color:#64748b;font-size:.9rem}@media(prefers-color-scheme:dark){:root{color-scheme:dark}body{background:#111827;color:#e5e7eb}.message{background:#1f2937}.message.is-user header{color:#5eead4}.message header .model{background:#312e81;color:#c7d2fe}.message header time{color:#94a3b8}.md-inline-code{background:rgba(255,255,255,.1)}.md-quote{background:rgba(255,255,255,.04);color:#cbd5e1}.md-table-wrap{background:#111827;border-color:rgba(255,255,255,.14)}.md-table th{background:rgba(255,255,255,.05)}.md-table th,.md-table td{border-color:rgba(255,255,255,.1)}.md-html-card{background:#111827;border-color:rgba(255,255,255,.14)}.md-html-head{background:#1f2937}.files{color:#9ca3af}.md-link{color:#93c5fd}}';
-        const body=rows.map(m=>{
-          const isAi=m.role==='助手';
-          const label=isAi?(m.model?`助手<span class="model">${escapeHtml(m.model)}</span>`:'助手'):'你';
-          const text=isAi?renderChatMarkdown(m.body):`<p class="md-p">${escapeHtml(m.body).replace(/\n/g,'<br>')}</p>`;
-          return `<article class="message ${isAi?'is-ai':'is-user'}"><header>${label}${m.ts?`<time>${escapeHtml(dateStamp(m.ts))}</time>`:''}</header><div class="md">${text}${m.files.length?`<p class="files">附件：${m.files.map(escapeHtml).join('、')}</p>`:''}</div></article>`;
-        }).join('\n');
-        content=`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(titleText)}</title><style>${exportCss}</style></head><body><h1>${escapeHtml(titleText)}</h1><p class="export-meta">${escapeHtml(metaParts.join(' · '))}</p>${body}<script>window.addEventListener('message',function(e){var d=e.data;if(!d||d.type!=='pocket-html-height')return;var f=document.querySelector('[data-frame-id="'+String(d.id)+'"]');if(f&&d.height>0)f.style.height=Math.min(2000,Math.ceil(d.height)+2)+'px';});<\/script></body></html>`;
+        // 所见即所得：直接快照当前对话页已渲染的气泡 DOM，并内嵌 App 真实样式表
+        let body=snapshotRenderedBubbles(root);
+        if(!body){
+          const escapeHtml=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+          body=rows.map(m=>{
+            const isAi=m.role==='助手';
+            const text=isAi?renderChatMarkdown(m.body):`<p class="md-p">${escapeHtml(m.body).replace(/\n/g,'<br>')}</p>`;
+            return `<article class="chat-bubble ${isAi?'is-ai':'is-user'}"><header class="chat-role"><span>${isAi?escapeHtml(m.model||'助手'):'你'}</span></header><div class="chat-msg-text ${isAi?'is-md':''}">${text}</div></article>`;
+          }).join('\n');
+        }
+        content=buildStandaloneExport({title:titleText,meta:metaParts.join(' · '),bodyHtml:body});
         mime='text/html;charset=utf-8';
       }else{
         content=`# ${titleText}\n\n${rows.map(m=>`## ${m.role}${m.model?`（${m.model}）`:''}${m.ts?` · ${dateStamp(m.ts)}`:''}\n\n${m.body}${m.files.length?`${m.body?'\n\n':''}附件：${m.files.join('、')}`:''}`).join('\n\n---\n\n')}\n`;
@@ -3351,6 +3407,41 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       }
     };
     form.onsubmit=e=>{e.preventDefault();cancelDictation();send(st,t);};
+    bindChatSlash({
+      input, form, pane,
+      getProjectDir: () => (t.projectId ? (getProject(t.projectId)?.dir || '') : ''),
+      onNewThread: () => openThread(st),
+      onRun: run => {
+        if (run === 'plan-mode') {
+          setWorkMode('plan');
+          showToast('已开启计划模式：先只读调研出方案，回复「批准执行」后再动手');
+          return;
+        }
+        if (run === 'dev-tools') {
+          if (st.devToolsEnabled === true) { showToast('开发工具已开启，可在「设置 → Agent 中心」调整'); return; }
+          st.devToolsEnabled = true;
+          save();
+          showToast('已开启开发工具：可读写工作副本、抓日志截屏、打包轻应用');
+          return;
+        }
+        if (run === 'mcp-list') {
+          const servers = parseMcpServers(st);
+          showSlashDialog({
+            title: '已有的 MCP 服务',
+            hint: servers.length
+              ? `当前站点「${esc(st.name || '')}」配置了 <b>${servers.length}</b> 个远程 MCP 服务，对话时会自动读取工具列表并按需调用。`
+              : '还没有配置 MCP 服务。在「设置 → Agent 中心 → MCP 服务器」按行填写「名称=https://example.com/mcp」即可接入。',
+            sections: [{
+              label: '已配置的 MCP 服务',
+              items: servers.map(s => ({ icon: 'mcp', title: s.name, desc: s.url })),
+              empty: '暂无 MCP 服务'
+            }]
+          });
+          return;
+        }
+      }
+    });
+    if (list) bindChatOutline({ wrap: list.closest('.chat-scroll-wrap'), list });
     $('#relay-stop-btn').onclick=()=>pending.get(t.id)?.cancel();
     for (const modal of root.querySelectorAll('dialog')) {
       modal.onclick=e=>{
@@ -3365,7 +3456,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const q=String(d.quote||'').trim();
       if (quoteBar) quoteBar.hidden=!q;
       if (quoteText) quoteText.textContent=q ? `追问引用：${q.replace(/\s+/g,' ')}` : '';
-      input.placeholder=q ? '针对选中内容追问…' : '发消息，或者添加一份文件…';
+      input.placeholder=q ? '针对选中内容追问…' : CHAT_PLACEHOLDER;
       controls(root,st,t);
     };
     selectionMenu?.dispose();
@@ -3422,6 +3513,25 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       window.__pocketChatResumeBound=true;
       window.addEventListener('frame-resume',()=>{try{window.__pocketChatRefreshPending?.();}catch{}});
       document.addEventListener('visibilitychange',()=>{if(!document.hidden){try{window.__pocketChatRefreshPending?.();}catch{}}});
+    }
+    if (!window.__pocketChatTimer) {
+      window.__pocketChatTimer=setInterval(()=>{
+        try {
+          if (document.hidden) return;
+          const st=station();
+          if (!st || state.subTab!=='chat') return;
+          const root=getRoot();
+          if (!root) return;
+          for (const run of pending.values()) {
+            const reply=run?.reply;
+            if (!reply?.streaming) continue;
+            const el=root.querySelector('.chat-bubble[data-msg-id="'+CSS.escape(reply.id)+'"] .chat-telemetry');
+            if (!el) continue;
+            const next=metrics(reply);
+            if (el.textContent!==next) el.textContent=next;
+          }
+        } catch { /* ignore */ }
+      },100);
     }
   }
   return {html,bind,resetStation,back};

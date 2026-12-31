@@ -252,6 +252,23 @@ export async function loadWorkspaceContext(projectRoot = '') {
   return ctx;
 }
 
+// 只读取已安装的技能包（工作副本 + 项目目录合并、同名去重），供输入框的「/ 技能」菜单使用
+export async function listWorkspaceSkills(projectRoot = '') {
+  const scopes = projectRoot ? [projectRoot, ''] : [''];
+  const files = (await Promise.all(scopes.map(async scope =>
+    (await listSkillFiles(scope)).map(path => ({ path, root: scope }))
+  ))).flat();
+  const out = [];
+  const seen = new Set();
+  for (const entry of files.slice(0, 40)) {
+    const s = await readSkill(entry.path, entry.root);
+    if (!s || seen.has(s.name.toLowerCase())) continue;
+    seen.add(s.name.toLowerCase());
+    out.push({ name: s.name, description: s.description, path: s.path, root: entry.root });
+  }
+  return out;
+}
+
 // 长期记忆条目解析与增删改（对话工具 save_memory 与手动编辑共用同一份 MEMORY.md）
 // root 为空 = 工作副本里的 MEMORY.md；root=项目文件夹 = 该项目的 MEMORY.md（上游 v5.14.25 起支持项目级）
 const MEMORY_BULLET_RE = /^- \[(\d{4}-\d{2}-\d{2})\]\s*(.*)$/;

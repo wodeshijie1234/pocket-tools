@@ -12,6 +12,8 @@ import { analyzeSkillText } from './skill-compat.js';
 import { isMcpToolName, callMcpTool } from './mcp-client.js';
 import { authorizeToolCall, PLAN_MODE_TOOL_NAMES, DEV_TOOL_NAMES, PROJECT_FILE_TOOL_NAMES } from './tool-policy.js';
 import { formatJsErrors, getJsErrors } from './app-diag.js';
+import { analyzeScreenSession } from './screen-session.js';
+import { buildMarkdownExportHtml } from './html-export.js';
 
 export { PLAN_MODE_TOOL_NAMES, DEV_TOOL_NAMES, PROJECT_FILE_TOOL_NAMES };
 
@@ -61,6 +63,7 @@ export const CHAT_TOOL_META = {
   parse_watermark_free: { label: '全网去水印解析', icon: '🎬' },
   search_cinema: { label: '口袋影院搜片', icon: '🍿' },
   generate_image: { label: 'AI 绘图/表情生图', icon: '🎨' },
+  screen_session: { label: '屏幕会话', icon: '🖥️' },
   check_service_monitor: { label: '服务监控状态巡检', icon: '📡' },
   manage_countdown: { label: '纪念日与倒计时', icon: '📅' },
   control_phone: { label: '跨应用手机操控', icon: '📱' },
@@ -679,14 +682,61 @@ export const CHAT_TOOL_SCHEMAS = [
         required: ['id']
       }
     }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'screen_session',
+      description: '【画图优先】在对话里的「屏幕会话」画布上实时作画并打印文字（像把手机屏幕当画板）。用户要求画东西（小猫、太阳、图标、示意图、流程图、板书、图解、手绘过程等）时，一律优先调用本工具现场画出来；除非用户明确要写实照片、复杂插画或海报，否则不要用生图工具，也不要只用文字描述或直接输出代码块。重要：一次调用内把整幅画完整画完（所有 ops 放在同一次调用，不要拆成多次调用，同一轮多次调用也会合并到同一画布）；流程图、示意图、图解必须真的用 rect/line/path 画出方框、箭头、连接线和图标，不能只用 print 把文字打出来。只打印文字时也可以只用 print 操作（画布会自动隐藏）。ops 按播放顺序执行：print 打印一行文字（逐字输出，可带 color 颜色、align 对齐、speed 语速倍率）；path 用 SVG path 逐笔勾线；polyline/polygon 用 points 坐标串画折线/多边形；line 画线段(x1,y1,x2,y2)；circle(cx,cy,r)/ellipse(cx,cy,rx,ry)/rect(x,y,w,h,rx) 画轮廓；dot(cx,cy,r) 画实心圆点；text(x,y,text) 写标注；wait(ms) 停顿。画布左上角为原点，默认宽 400 高 460。轮廓类只描边（不传 fill），需要填充时传 fill；颜色用 #rrggbb 可省略（默认深蓝灰）。坐标尽量用整数，整体脚本不超过 40KB，操作不超过 120 项；单条 path 保持简洁，避免超长小数。先 print 1~2 行说明要画什么，再从整体到细节安排多笔 path/circle/ellipse 等，最后 print 一句完成语并给 caption。例如画小猫：ellipse 画脸、path 画尖耳朵/身体/尾巴、dot 画眼睛鼻子、line/path 画胡须，再用 fill 给耳朵/身体上色。',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: '画布标题，如「画一只小猫」' },
+          width: { type: 'number', description: '画布宽，默认 400' },
+          height: { type: 'number', description: '画布高，默认 460' },
+          background: { type: 'string', description: '画布底色，默认 #ffffff' },
+          caption: { type: 'string', description: '画完后显示的一句话说明' },
+          ops: {
+            type: 'array',
+            description: '按播放顺序排列的操作列表，最多 120 项；整体序列化后不超过 40KB',
+            items: {
+              type: 'object',
+              properties: {
+                op: { type: 'string', enum: ['print', 'path', 'polyline', 'polygon', 'line', 'circle', 'ellipse', 'rect', 'dot', 'text', 'wait'] },
+                text: { type: 'string', description: 'print 的文字 / text 标注内容' },
+                d: { type: 'string', description: 'path 的 SVG 路径，如 M 120 180 C ...' },
+                points: { type: 'string', description: 'polyline/polygon 的坐标点，如 "120,180 160,90 200,180"' },
+                x: { type: 'number' }, y: { type: 'number' },
+                x1: { type: 'number' }, y1: { type: 'number' }, x2: { type: 'number' }, y2: { type: 'number' },
+                cx: { type: 'number' }, cy: { type: 'number' },
+                r: { type: 'number' }, rx: { type: 'number' }, ry: { type: 'number' },
+                w: { type: 'number', description: 'rect 宽' }, h: { type: 'number', description: 'rect 高' },
+                width: { type: 'number', description: '线宽，默认 4' },
+                stroke: { type: 'string', description: '描边颜色 #rrggbb' },
+                fill: { type: 'string', description: '填充颜色，不填为无填充' },
+                size: { type: 'number', description: 'text 字号' },
+                color: { type: 'string', description: 'text 颜色；print 时也可用作文字颜色 #rrggbb' },
+                align: { type: 'string', enum: ['left', 'center', 'right'], description: 'print 对齐，默认 left' },
+                speed: { type: 'number', description: 'print 打印速度倍率：0.5 慢、1 正常、2 快、3 很快' },
+                anchor: { type: 'string', enum: ['start', 'middle', 'end'] },
+                ms: { type: 'number', description: 'wait 毫秒数' },
+                duration: { type: 'number', description: '可选：该笔绘制时长（毫秒）' }
+              },
+              required: ['op']
+            }
+          }
+        },
+        required: ['title', 'ops']
+      }
+    }
   }
 ];
 
 export const FALLBACK_TOOL_PROMPT = [
-  '【可用工具协议】当需要实时信息、网页读取、去水印解析、影院搜片、AI生图、查监控、管理倒计时、生成二维码、牌局计分、打开内置工具、保存文件到手机或操控手机时，可输出工具调用块（可输出多个）：',
+  '【可用工具协议】当需要实时信息、网页读取、去水印解析、影院搜片、AI生图、屏幕会话作画与打印、查监控、管理倒计时、生成二维码、牌局计分、打开内置工具、保存文件到手机或操控手机时，可输出工具调用块（可输出多个）：',
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
   '禁止输出 <tool_calls>、<invoke>、<parameter> 等 XML/HTML 标签来调用工具；只能使用上面的 <<<TOOL_CALL>>> 格式，或系统提供的原生工具调用。',
-  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)。',
+  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)、screen_session(title,ops,width,height,background,caption)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。',
   '若已开启开发工具，遵守 DEV_TOOL_GUARD_PROMPT：只改工作副本；HTML/JS 轻应用用 build_app 打包并由用户确认安装；原生工程不自行编译安装。'
 ].join('\n');
@@ -2213,78 +2263,9 @@ function escapeHtmlDoc(s) {
     .replace(/"/g, '&quot;');
 }
 
+// 所见即所得：把 Markdown 渲染为与 App 对话内一致的独立 HTML 文档
 function markdownToStandaloneHtml(title, mdText) {
-  const lines = String(mdText || '').replace(/\r\n/g, '\n').split('\n');
-  const out = [];
-  let inCode = false;
-  let codeBuf = [];
-  let inList = false;
-  const closeList = () => { if (inList) { out.push('</ul>'); inList = false; } };
-  const inlineFmt = raw => escapeHtmlDoc(raw)
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>');
-
-  for (const line of lines) {
-    if (/^\s*```/.test(line)) {
-      closeList();
-      if (!inCode) { inCode = true; codeBuf = []; }
-      else {
-        out.push(`<pre><code>${escapeHtmlDoc(codeBuf.join('\n'))}</code></pre>`);
-        inCode = false;
-        codeBuf = [];
-      }
-      continue;
-    }
-    if (inCode) { codeBuf.push(line); continue; }
-    const h = line.match(/^(#{1,6})\s+(.+)$/);
-    if (h) {
-      closeList();
-      const lvl = h[1].length;
-      out.push(`<h${lvl}>${inlineFmt(h[2])}</h${lvl}>`);
-      continue;
-    }
-    const li = line.match(/^\s*[-*+]\s+(.+)$/);
-    if (li) {
-      if (!inList) { out.push('<ul>'); inList = true; }
-      out.push(`<li>${inlineFmt(li[1])}</li>`);
-      continue;
-    }
-    if (/^\s*---+\s*$/.test(line)) {
-      closeList();
-      out.push('<hr>');
-      continue;
-    }
-    if (!line.trim()) {
-      closeList();
-      continue;
-    }
-    closeList();
-    out.push(`<p>${inlineFmt(line)}</p>`);
-  }
-  if (inCode && codeBuf.length) out.push(`<pre><code>${escapeHtmlDoc(codeBuf.join('\n'))}</code></pre>`);
-  closeList();
-  return `<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${escapeHtmlDoc(title || '导出文档')}</title>
-<style>
-body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.75;color:#1e293b;max-width:860px;margin:0 auto;padding:24px 20px;background:#fff}
-h1,h2,h3,h4{color:#0f172a;margin-top:1.5em;margin-bottom:.6em;line-height:1.35}
-p{margin:.65em 0;white-space:pre-wrap}
-ul{padding-left:1.5em;margin:.6em 0}
-li{margin:.35em 0}
-code{background:#f1f5f9;padding:2px 5px;border-radius:4px;font-size:.92em}
-pre{background:#0f172a;color:#e2e8f0;padding:14px 16px;border-radius:10px;overflow-x:auto;line-height:1.55}
-pre code{background:none;padding:0;color:inherit}
-hr{border:none;border-top:1px solid #e2e8f0;margin:1.5em 0}
-</style>
-</head>
-<body>
-${out.join('\n')}
-</body>
-</html>`;
+  return buildMarkdownExportHtml(title, mdText);
 }
 
 export function resolveSaveFileContent(args, request = '', previousReplyContent = '') {
@@ -2550,6 +2531,52 @@ function runOpenAppTool(args) {
   return { ok: true, summary: `已为你打开「${TOOL_LABELS[tool]}」`, result: { ok: true, tool, label: TOOL_LABELS[tool] } };
 }
 
+function runScreenSession(rawArgs) {
+  const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
+  const rawOps = Array.isArray(args.ops) ? args.ops : (Array.isArray(args.steps) ? args.steps : []);
+  const analysis = analyzeScreenSession({
+    id: 'scr_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    title: args.title || args.name || '屏幕会话',
+    width: args.width,
+    height: args.height,
+    background: args.background,
+    caption: args.caption,
+    ops: rawOps
+  });
+  const card = analysis.card;
+  const invalid = analysis.invalid || [];
+  if (!card) {
+    const detail = invalid.slice(0, 4).map(x => `第 ${x.index} 项（${x.op}）：${x.reason}`).join('；');
+    return {
+      ok: false,
+      summary: `屏幕会话内容无法播放：${detail || 'ops 为空'}。请按工具说明重新生成有效的绘图/打印操作。`,
+      result: { error: 'invalid or empty ops', invalid: invalid.slice(0, 8), hint: `屏幕会话内容无法播放：${detail || 'ops 为空'}。请按工具说明重新生成有效的绘图/打印操作。` }
+    };
+  }
+  const bytes = analysis.bytes || JSON.stringify(card).length;
+  if (bytes > 40000) {
+    const hint = `屏幕会话内容过大（约 ${Math.round(bytes / 1024)}KB，上限 40KB）：请精简路径坐标（保留整数、减少多余节点、合并或删减次要线条）后重试。`;
+    return {
+      ok: false,
+      summary: hint,
+      result: { error: 'screen session payload too large', bytes, limit: 40000, hint }
+    };
+  }
+  const strokes = card.ops.filter(o => ['path', 'line', 'circle', 'ellipse', 'rect'].includes(o.op)).length;
+  const prints = card.ops.filter(o => o.op === 'print').length;
+  const parts = [];
+  if (strokes) parts.push(`绘制 ${strokes} 笔`);
+  if (prints) parts.push(`打印 ${prints} 行`);
+  const warnings = invalid.slice(0, 6).map(x => `第 ${x.index} 项 ${x.op} 无效已忽略：${x.reason}`);
+  const extra = warnings.length ? `；${warnings.join('；')}${invalid.length > 6 ? ` 等共 ${invalid.length} 项` : ''}` : '';
+  return {
+    ok: true,
+    summary: `屏幕会话${parts.length ? '：' + parts.join('，') : '已准备'}${extra}`,
+    result: { ok: true, screenId: card.id, title: card.title, strokes, prints, bytes, ...(invalid.length ? { invalid: invalid.slice(0, 8), warnings } : {}) },
+    card: { kind: 'screen', ...card }
+  };
+}
+
 export async function executeChatTool(name, rawArgs, request='', abortHook) {
   const mode = abortHook?.workMode || 'craft';
   const args = parseToolArguments(rawArgs);
@@ -2583,6 +2610,7 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
       case 'parse_watermark_free': return await runParseWatermarkFree(args.url || args.link || args.text || args.share_text || args.input);
       case 'search_cinema': return await runSearchCinema(args.keyword || args.query || args.wd || args.name || args.title || args.q);
       case 'generate_image': return await runGenerateImage(args.prompt || args.description || args.text || args.content, args.size || args.resolution, abortHook, { saveTo: args.save_to || args.saveTo || '', root });
+      case 'screen_session': return runScreenSession(args);
       case 'check_service_monitor': return runCheckServiceMonitor();
       case 'manage_countdown': return runManageCountdown(args);
       case 'control_phone': return await runControlPhone(args.goal || args.command || args.instruction || args.action || args.text, abortHook, request, null, args.mode || '');

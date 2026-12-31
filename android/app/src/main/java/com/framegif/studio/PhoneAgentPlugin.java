@@ -55,6 +55,13 @@ public class PhoneAgentPlugin extends Plugin {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private SpeechRecognizer recognizer;
     private volatile boolean dictating;
+    // 云端听写兜底（本地录音 + SiliconFlow 听写）：系统语音引擎缺失/被 ROM 屏蔽时使用
+    private volatile boolean cloudDictating;
+    private volatile boolean cloudStopRequested;
+    private volatile boolean cloudAbort;
+    private volatile AudioRecord cloudDictationRecorder;
+    private volatile Thread cloudDictationThread;
+    private int sysRetryCount;
     private final Runnable dictationTimeout = () -> {
         if (!dictating) return;
         JSObject event = new JSObject();
@@ -970,132 +977,398 @@ public class PhoneAgentPlugin extends Plugin {
         final boolean hasCloud = SpeechRecognizer.isRecognitionAvailable(getContext());
         final boolean hasOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                 && SpeechRecognizer.isOnDeviceRecognitionAvailable(getContext());
+        // 没有任何系统语音服务时，直接走「本地录音 + 云端听写」，保证全机型可用
         if (!hasCloud && !hasOnDevice) {
-            call.reject("未检测到系统语音引擎，请直接点击键盘输入或安装讯飞/百度/系统语音服务");
+            startCloudDictation(call);
             return;
         }
         mainHandler.post(() -> {
-            if (dictating || (nativeRunner != null && nativeRunner.isActivelyListening())
-                    || (recordingAudio.get() && (nativeRunner == null || !nativeRunner.isWaitingForWakeWord()))) {
+            if (isDictationBusy()) {
                 call.reject("麦克风正在使用，请先结束录音或语音控机");
                 return;
             }
-            try {
-                // 暂让待命录音，作废尚未执行的抢麦重试。保留唤醒会话本身。
-                dictating = true;
-                listenReqSeq.incrementAndGet();
-                stopAudioCaptureInternal(true);
-                if (hasCloud) {
-                    recognizer = SpeechRecognizer.createSpeechRecognizer(getContext());
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(getContext());
-                }
-                if (recognizer == null) {
-                    finishDictation();
-                    call.reject("无法初始化语音识别器");
+            // 暂让待命录音，作废尚未执行的抢麦重试。保留唤醒会话本身。
+            dictating = true;
+            listenReqSeq.incrementAndGet();
+            stopAudioCaptureInternal(true);
+            sysRetryCount = 0;
+            launchSystemRecognizer();
+            mainHandler.removeCallbacks(dictationTimeout);
+            mainHandler.postDelayed(dictationTimeout, 65000L);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        });
+    }
+
+    private boolean isDictationBusy() {
+        return dictating || cloudDictating || (nativeRunner != null && nativeRunner.isActivelyListening())
+                || (recordingAudio.get() && (nativeRunner == null || !nativeRunner.isWaitingForWakeWord()));
+    }
+
+    private void notifyVoiceError(final String message) {
+        mainHandler.post(() -> {
+            JSObject e = new JSObject();
+            e.put("message", message);
+            notifyListeners("voiceError", e);
+        });
+    }
+
+    private Intent buildRecognizerIntent() {
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "zh-CN");
+        intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getContext().getPackageName());
+        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 900L);
+        return intent;
+    }
+
+    /** 只销毁系统 SpeechRecognizer，不动听写状态与超时计时（用于重建重试）。 */
+    private void destroySystemRecognizerOnly() {
+        SpeechRecognizer old = recognizer;
+        recognizer = null;
+        if (old != null) {
+            try { old.cancel(); } catch (Throwable ignored) {}
+            try { old.destroy(); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** 创建系统识别器并延后 startListening：部分 ROM（小米/荣耀/鸿蒙）绑定未完成就开录会立刻回调 ERROR_CLIENT(5)。 */
+    private void launchSystemRecognizer() {
+        destroySystemRecognizerOnly();
+        if (!dictating || cloudDictating) return;
+        try {
+            if (SpeechRecognizer.isRecognitionAvailable(getContext())) {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(getContext());
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(getContext());
+            }
+        } catch (Throwable t) {
+            recognizer = null;
+        }
+        if (recognizer == null) {
+            fallbackToCloudDictation();
+            return;
+        }
+        final SpeechRecognizer owner = recognizer;
+        owner.setRecognitionListener(new RecognitionListener() {
+            @Override public void onReadyForSpeech(Bundle params) {
+                if (recognizer != owner) return;
+                JSObject e = new JSObject();
+                e.put("state", "ready");
+                notifyListeners("voiceState", e);
+            }
+            @Override public void onBeginningOfSpeech() {
+                if (recognizer != owner) return;
+                JSObject e = new JSObject();
+                e.put("state", "speaking");
+                notifyListeners("voiceState", e);
+            }
+            @Override public void onRmsChanged(float rmsdB) {
+                if (recognizer != owner) return;
+                float norm = Math.max(0f, Math.min(1f, (rmsdB + 2f) / 12f));
+                JSObject e = new JSObject();
+                e.put("level", norm);
+                notifyListeners("voiceLevel", e);
+            }
+            @Override public void onBufferReceived(byte[] buffer) {}
+            @Override public void onEndOfSpeech() {
+                if (recognizer != owner) return;
+                JSObject e = new JSObject();
+                e.put("state", "processing");
+                notifyListeners("voiceState", e);
+            }
+            @Override public void onError(int error) {
+                if (recognizer != owner) return;
+                // ERROR_CLIENT(5)：多数是系统服务尚未就绪就开录，重建识别器重试一次
+                if (error == SpeechRecognizer.ERROR_CLIENT && sysRetryCount < 1 && !cloudDictating) {
+                    sysRetryCount++;
+                    mainHandler.postDelayed(() -> {
+                        if (dictating && !cloudDictating && recognizer == owner) launchSystemRecognizer();
+                    }, 260L);
                     return;
                 }
-                final SpeechRecognizer owner = recognizer;
-                recognizer.setRecognitionListener(new RecognitionListener() {
-                    @Override public void onReadyForSpeech(Bundle params) {
-                        if (recognizer != owner) return;
-                        JSObject e = new JSObject();
-                        e.put("state", "ready");
-                        notifyListeners("voiceState", e);
-                    }
-                    @Override public void onBeginningOfSpeech() {
-                        if (recognizer != owner) return;
-                        JSObject e = new JSObject();
-                        e.put("state", "speaking");
-                        notifyListeners("voiceState", e);
-                    }
-                    @Override public void onRmsChanged(float rmsdB) {
-                        if (recognizer != owner) return;
-                        float norm = Math.max(0f, Math.min(1f, (rmsdB + 2f) / 12f));
-                        JSObject e = new JSObject();
-                        e.put("level", norm);
-                        notifyListeners("voiceLevel", e);
-                    }
-                    @Override public void onBufferReceived(byte[] buffer) {}
-                    @Override public void onEndOfSpeech() {
-                        if (recognizer != owner) return;
-                        JSObject e = new JSObject();
-                        e.put("state", "processing");
-                        notifyListeners("voiceState", e);
-                    }
-                    @Override public void onError(int error) {
-                        if (recognizer != owner) return;
-                        JSObject e = new JSObject();
-                        e.put("code", error);
-                        e.put("recoverable", error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT);
-                        e.put("message", mapSpeechError(error));
-                        notifyListeners("voiceError", e);
-                        finishDictation();
-                    }
-                    @Override public void onResults(Bundle results) {
-                        if (recognizer != owner) return;
-                        ArrayList<String> list = results == null ? null
-                                : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                        float[] scores = results == null ? null
-                                : results.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES);
-                        String best = "";
-                        if (list != null && !list.isEmpty()) {
-                            int bestIdx = 0;
-                            if (scores != null && scores.length == list.size()) {
-                                float maxScore = scores[0];
-                                for (int i = 1; i < scores.length; i++) {
-                                    if (scores[i] > maxScore) { maxScore = scores[i]; bestIdx = i; }
-                                }
-                            }
-                            best = list.get(bestIdx) == null ? "" : list.get(bestIdx).trim();
-                        }
-                        JSObject e = new JSObject();
-                        e.put("text", best);
-                        e.put("final", true);
-                        notifyListeners("voiceResult", e);
-                        finishDictation();
-                    }
-                    @Override public void onPartialResults(Bundle partialResults) {
-                        if (recognizer != owner) return;
-                        ArrayList<String> list = partialResults == null ? null
-                                : partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                        String text = (list != null && !list.isEmpty()) ? list.get(0) : "";
-                        if (!text.isEmpty()) {
-                            JSObject e = new JSObject();
-                            e.put("text", text);
-                            e.put("final", false);
-                            notifyListeners("voiceResult", e);
-                        }
-                    }
-                    @Override public void onEvent(int eventType, Bundle params) {}
-                });
-                Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
-                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "zh-CN");
-                intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getContext().getPackageName());
-                intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-                intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
-                intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L);
-                intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
-                intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 900L);
-                mainHandler.postDelayed(dictationTimeout, 65000L);
-                recognizer.startListening(intent);
-                JSObject ret = new JSObject();
-                ret.put("ok", true);
-                call.resolve(ret);
-            } catch (Throwable t) {
+                // 系统识别器仍不可用（引擎被 ROM 屏蔽 / 无可用引擎 / 繁忙）→ 自动切到「本地录音 + 云端听写」
+                if (shouldFallbackToCloud(error)) {
+                    fallbackToCloudDictation();
+                    return;
+                }
+                JSObject e = new JSObject();
+                e.put("code", error);
+                e.put("recoverable", error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT);
+                e.put("message", mapSpeechError(error));
+                notifyListeners("voiceError", e);
                 finishDictation();
-                call.reject("启动语音识别失败: " + t.getMessage());
+            }
+            @Override public void onResults(Bundle results) {
+                if (recognizer != owner) return;
+                ArrayList<String> list = results == null ? null
+                        : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                float[] scores = results == null ? null
+                        : results.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES);
+                String best = "";
+                if (list != null && !list.isEmpty()) {
+                    int bestIdx = 0;
+                    if (scores != null && scores.length == list.size()) {
+                        float maxScore = scores[0];
+                        for (int i = 1; i < scores.length; i++) {
+                            if (scores[i] > maxScore) { maxScore = scores[i]; bestIdx = i; }
+                        }
+                    }
+                    best = list.get(bestIdx) == null ? "" : list.get(bestIdx).trim();
+                }
+                JSObject e = new JSObject();
+                e.put("text", best);
+                e.put("final", true);
+                notifyListeners("voiceResult", e);
+                finishDictation();
+            }
+            @Override public void onPartialResults(Bundle partialResults) {
+                if (recognizer != owner) return;
+                ArrayList<String> list = partialResults == null ? null
+                        : partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                String text = (list != null && !list.isEmpty()) ? list.get(0) : "";
+                if (!text.isEmpty()) {
+                    JSObject e = new JSObject();
+                    e.put("text", text);
+                    e.put("final", false);
+                    notifyListeners("voiceResult", e);
+                }
+            }
+            @Override public void onEvent(int eventType, Bundle params) {}
+        });
+        final Intent intent = buildRecognizerIntent();
+        mainHandler.postDelayed(() -> {
+            if (recognizer != owner || !dictating || cloudDictating) return;
+            try {
+                owner.startListening(intent);
+            } catch (Throwable t) {
+                fallbackToCloudDictation();
+            }
+        }, 180L);
+    }
+
+    private boolean shouldFallbackToCloud(int error) {
+        if (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_AUDIO
+                || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_SERVER) {
+            return true;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED || error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
+                    || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) return true;
+        }
+        return false;
+    }
+
+    /** 系统识别器不可用时，无缝切到本地录音 + 云端听写（不依赖任何系统语音引擎）。 */
+    private void fallbackToCloudDictation() {
+        if (cloudDictating) return;
+        destroySystemRecognizerOnly();
+        dictating = true;
+        cloudAbort = false;
+        cloudStopRequested = false;
+        startCloudDictationInternal(null);
+    }
+
+    private void startCloudDictation(final PluginCall call) {
+        mainHandler.post(() -> {
+            if (isDictationBusy()) {
+                call.reject("麦克风正在使用，请先结束录音或语音控机");
+                return;
+            }
+            dictating = true;
+            cloudAbort = false;
+            cloudStopRequested = false;
+            startCloudDictationInternal(call);
+        });
+    }
+
+    private void startCloudDictationInternal(final PluginCall call) {
+        cloudDictating = true;
+        listenReqSeq.incrementAndGet();
+        stopAudioCaptureInternal(true);
+        final int sampleRate = 16000;
+        int minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        if (minBuf <= 0) minBuf = 6400;
+        final int bufBytes = Math.max(minBuf * 2, 6400);
+        AudioRecord opened = null;
+        final int[] sources = new int[] {
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.DEFAULT
+        };
+        for (int src : sources) {
+            opened = openAudioRecord(src, sampleRate, bufBytes);
+            if (opened != null) break;
+            try { Thread.sleep(80L); } catch (InterruptedException ignored) {}
+        }
+        if (opened == null) {
+            cloudDictating = false;
+            dictating = false;
+            notifyVoiceError("麦克风初始化失败，请检查是否被其他应用占用");
+            if (call != null) call.reject("麦克风初始化失败");
+            return;
+        }
+        final AudioRecord recorder = opened;
+        cloudDictationRecorder = recorder;
+        mainHandler.removeCallbacks(dictationTimeout);
+        mainHandler.postDelayed(dictationTimeout, 65000L);
+        if (call != null) {
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        }
+        Thread t = new Thread(() -> runCloudDictation(recorder, sampleRate), "cloud-dictation");
+        t.setDaemon(true);
+        cloudDictationThread = t;
+        t.start();
+    }
+
+    /** 本机直接录音（16k 单声道）→ 静音自动断句（或手动停止）→ 云端听写，全机型可用 */
+    private void runCloudDictation(AudioRecord recorder, int sampleRate) {
+        final java.io.ByteArrayOutputStream pcm = new java.io.ByteArrayOutputStream(96000);
+        final java.util.ArrayDeque<byte[]> preRoll = new java.util.ArrayDeque<>();
+        final short[] frame = new short[1600]; // 100ms
+        boolean speaking = false;
+        double noiseFloor = -1;
+        long silenceMs = 0, totalMs = 0, speechMs = 0;
+        boolean micSilent = false;
+        try {
+            JSObject ready = new JSObject();
+            ready.put("state", "ready");
+            notifyListeners("voiceState", ready);
+            while (!cloudAbort && !cloudStopRequested) {
+                int n = recorder.read(frame, 0, frame.length);
+                if (n < 0) { micSilent = true; break; }
+                if (n == 0) continue;
+                long ms = Math.max(1L, n * 1000L / sampleRate);
+                totalMs += ms;
+                double sum = 0, sq = 0;
+                for (int i = 0; i < n; i++) { sum += frame[i]; sq += (double) frame[i] * frame[i]; }
+                double mean = sum / n;
+                double rms = Math.sqrt(Math.max(0, sq / n - mean * mean));
+                byte[] raw = new byte[n * 2];
+                for (int i = 0; i < n; i++) {
+                    raw[2 * i] = (byte) frame[i];
+                    raw[2 * i + 1] = (byte) (frame[i] >> 8);
+                }
+                if (noiseFloor < 0) noiseFloor = Math.max(10, Math.min(400, rms));
+                if (!speaking) {
+                    preRoll.addLast(raw);
+                    while (preRoll.size() > 6) preRoll.removeFirst(); // 600ms 预录，避免吞掉首字
+                    double onset = Math.max(noiseFloor * 2.4, 55);
+                    if (rms >= onset) {
+                        speechMs += ms;
+                        if (speechMs >= 160) {
+                            speaking = true;
+                            for (byte[] chunk : preRoll) pcm.write(chunk, 0, chunk.length);
+                            preRoll.clear();
+                            JSObject st = new JSObject();
+                            st.put("state", "speaking");
+                            notifyListeners("voiceState", st);
+                        }
+                    } else {
+                        speechMs = 0;
+                        noiseFloor = noiseFloor * 0.92 + Math.min(rms, 400) * 0.08;
+                    }
+                } else {
+                    pcm.write(raw, 0, raw.length);
+                    double hold = Math.max(noiseFloor * 2.0, 45);
+                    if (rms >= hold) silenceMs = 0; else silenceMs += ms;
+                    if (silenceMs >= 1300 && pcm.size() > 6400) break;
+                }
+                if (totalMs >= 55000) break;
+            }
+            if (!speaking && cloudStopRequested && pcm.size() == 0) {
+                for (byte[] chunk : preRoll) pcm.write(chunk, 0, chunk.length);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            try { recorder.stop(); } catch (Throwable ignored) {}
+            try { recorder.release(); } catch (Throwable ignored) {}
+            if (cloudDictationRecorder == recorder) cloudDictationRecorder = null;
+        }
+        if (cloudAbort) return;
+        final byte[] raw = pcm.toByteArray();
+        if (raw.length < 3200) {
+            notifyVoiceError(micSilent ? "麦克风没有声音，请检查是否被其他应用占用" : "没有听清，请再说一次");
+            completeCloudDictation();
+            return;
+        }
+        final byte[] wav = VoicePcm.toWav(raw);
+        if (wav == null) {
+            notifyVoiceError("没有听清，请再说一次");
+            completeCloudDictation();
+            return;
+        }
+        JSObject st = new JSObject();
+        st.put("state", "processing");
+        notifyListeners("voiceState", st);
+        IO.execute(() -> {
+            try {
+                final String text = DictationStt.transcribe(wav);
+                if (cloudAbort) return;
+                mainHandler.post(() -> {
+                    if (cloudAbort) return;
+                    JSObject e = new JSObject();
+                    e.put("text", text == null ? "" : text.trim());
+                    e.put("final", true);
+                    notifyListeners("voiceResult", e);
+                    completeCloudDictation();
+                });
+            } catch (Throwable err) {
+                if (cloudAbort) return;
+                String msg = err.getMessage() == null ? "网络异常" : err.getMessage();
+                if (msg.length() > 24) msg = msg.substring(0, 24);
+                notifyVoiceError("语音识别失败，请重试（" + msg + "）");
+                completeCloudDictation();
             }
         });
+    }
+
+    private void completeCloudDictation() {
+        cloudDictating = false;
+        cloudStopRequested = false;
+        mainHandler.post(this::finishDictation);
+    }
+
+    private void abortCloudDictation() {
+        cloudAbort = true;
+        cloudStopRequested = true;
+        AudioRecord r = cloudDictationRecorder;
+        cloudDictationRecorder = null;
+        if (r != null) {
+            try { r.stop(); } catch (Throwable ignored) {}
+        }
+        cloudDictating = false;
+        mainHandler.removeCallbacks(dictationTimeout);
     }
 
     @PluginMethod
     public void stopVoiceInput(PluginCall call) {
         mainHandler.post(() -> {
+            final boolean cancel = Boolean.TRUE.equals(call.getBoolean("cancel", false));
+            if (cloudDictating) {
+                if (cancel) {
+                    abortCloudDictation();
+                    finishDictation();
+                } else {
+                    cloudStopRequested = true;
+                    mainHandler.removeCallbacks(dictationTimeout);
+                    mainHandler.postDelayed(dictationTimeout, 12000L);
+                }
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+                return;
+            }
             if (recognizer != null) {
-                if (Boolean.TRUE.equals(call.getBoolean("cancel", false))) {
+                if (cancel) {
                     finishDictation();
                 } else {
                     mainHandler.removeCallbacks(dictationTimeout);
@@ -1944,6 +2217,7 @@ public class PhoneAgentPlugin extends Plugin {
             try { old.cancel(); } catch (Throwable ignored) {}
             try { old.destroy(); } catch (Throwable ignored) {}
         }
+        if (cloudDictating) abortCloudDictation();
         dictating = false;
     }
 

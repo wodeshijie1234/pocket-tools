@@ -111,12 +111,13 @@ async function main(){
     assert.match(htmlDownload.suggestedFilename(),/\.html$/);
     assert.match(sharedHtml,/布局测试回复/);
     assert.match(sharedHtml,/<!doctype html>/i);
-    // 导出话题：正文按 markdown 渲染直出，并显示模型、导出元信息、时间
+    // 导出话题：所见即所得，直接复用 App 内已渲染的聊天气泡与样式表
     assert.match(sharedHtml,/<strong>布局测试回复<\/strong>/);
-    assert.ok(sharedHtml.includes('<span class="model">'+longModel+'</span>'));
-    assert.match(sharedHtml,/class="export-meta">导出自 口袋妖怪 · \d+ 条消息 · 模型：/);
-    assert.match(sharedHtml,/<time>\d{1,2}:\d{2}<\/time>/);
-    assert.match(sharedHtml,/\.md-code-block\{/);
+    assert.ok(sharedHtml.includes('<span>'+longModel+'</span>'));
+    assert.match(sharedHtml,/<p>导出自 口袋妖怪 · \d+ 条消息 · 模型：/);
+    assert.match(sharedHtml,/chat-sent-time/);
+    assert.match(sharedHtml,/\.md-code-block/);
+    assert.ok(sharedHtml.includes('class="chat-bubble is-ai"'));
     await page.locator('#relay-chat-input').fill('留在第一个服务的草稿');
     await picker.click();await page.locator('[data-picker=relay-quick-station]').click();
     await page.locator('.choice-dialog[open]').last().locator('[data-choice=b]').click();
