@@ -126,6 +126,18 @@ const toggle=(key,title,checked,note='',disabled=false)=>`<button type="button" 
 const choice=(p,key,title)=>`<div class="sys-option"><strong>${title}</strong><div class="sys-pick" role="group" aria-label="${title}">${Object.entries(choices[key]).map(([id,name])=>`<button type="button" aria-pressed="${p[key]===id}" data-pref-choice="${key}" data-value="${id}">${name}</button>`).join('')}</div></div>`;
 const categories=(name,symbol,color,note)=>row(settingsTitles[name],'','navigate',note,symbol,color,'data-q-tool="'+name+'"');
 const voiceHelpBtn=(id,title)=>`<button type="button" class="sys-help-title" data-sys-help="${id}"><span>${title}</span><i class="sys-help-dot" aria-hidden="true">?</i></button>`;
+// Agent 中心各设置项的「?」说明（收起长说明，点问号再展开看）
+const AGENT_HELP = {
+  personalize: { title: '个性化', body: '设置助手怎么称呼你、怎么称呼它、回复风格，以及给助手的长期指令、人设和长期记忆。点进去逐项修改。' },
+  workMode: { title: '工作模式', body: '默认：直接执行并调用工具。\n计划：先只读调研、出方案，等你回复「批准执行」后再动手。\n问答：只回答，不调用任何工具。\n对话输入框旁也能随时切换。' },
+  devTools: { title: '开发工具', body: '开启后，助手可读写 App 私有目录里的「工作副本」（代码/配置/工作区文件），可抓本机日志、截屏，并在工作副本里打包 HTML/JS 轻应用。\n工作副本根目录的 AGENTS.md（项目规则）、skills/<名称>/SKILL.md（技能包）、MEMORY.md（长期记忆）会自动带入对话；改写前自动创建检查点，可在对话里要求回退。\n开关按站点分别保存。' },
+  importExport: { title: '导入 / 导出工作副本', body: '导入：把 dev_workspace.zip 放到 /sdcard/Download/ 后点「导入工作副本」（会覆盖旧工作副本）。\n导出：把当前工作副本打包到 /sdcard/Download/dev_workspace_out.zip。' },
+  projects: { title: '本地项目文件夹', body: '在侧边栏「对话」里新建项目并指定手机上的任意文件夹作为项目根。\n项目组下的话题，其文件读写、生图保存、检查点与轻应用打包都以该文件夹为根。\n需先在系统设置里打开「所有文件访问权限」。' },
+  mcp: { title: 'MCP 服务器（远程工具）', body: '每行填一个「名称=https://example.com/mcp」，保存后对话时会自动读取对方工具列表并由助手按需调用（支持 JSON 与 SSE 响应）。\n未填写或连不上时静默跳过，不影响正常对话。需 https 或允许跨域的地址，只填写你信任的服务器。' },
+  workspace: { title: '技能、规则与记忆', body: '这三项都放在工作副本根目录里，助手可读写，也可在「开发工具」里导入/导出工作副本：\n· AGENTS.md / CLAUDE.md：项目规则（自动带入对话）\n· skills/<名称>/SKILL.md：技能包（按需加载）\n· MEMORY.md：长期记忆（跨会话保留）' },
+  capabilities: { title: '能力与反馈', body: '查看已实现与规划中的 Agent 能力清单，提交功能建议或 Bug 反馈。' }
+};
+const helpDot = (key) => `<button type="button" class="sys-help-dot is-btn" data-sys-help="${escAttr(key)}" aria-label="说明">?</button>`;
 function showVoiceHelpDialog(topic) {
   const wake = getWakeWordCfg();
   const map = {
@@ -142,13 +154,13 @@ function showVoiceHelpDialog(topic) {
       body: '安静时选「灵敏」，日常选「均衡」，嘈杂环境选「强抗干扰」。所有档位都会隔离外放声音；播放时点波形或悬浮条的「语音」，等显示「正在聆听」后再说。'
     }
   };
-  const info = map[topic];
+  const info = AGENT_HELP[topic] || map[topic];
   if (!info) return;
   const dlg = document.createElement('dialog');
   dlg.className = 'sys-help-dialog';
   dlg.innerHTML = `<div class="sys-help-card">
     <header><h3>${escAttr(info.title)}</h3><button type="button" data-help-close aria-label="关闭">×</button></header>
-    <p>${escAttr(info.body)}</p>
+    <p style="white-space:pre-line">${escAttr(info.body)}</p>
     <div class="sys-help-foot"><button type="button" class="sys-hero-btn is-primary" data-help-close>知道了</button></div>
   </div>`;
   dlg.addEventListener('click', e => {
@@ -302,39 +314,46 @@ function agentPage(net) {
   const stats = capabilityStats();
   const persNote = personalizeSummary();
   const projRows = projects.length
-    ? projects.map(p => `<div class="sys-item">${glyph(FolderOpen,'teal')}${label(escAttr(p.name), escAttr(p.dir))}<button type="button" class="agent-link-btn" data-sys="agent-project-remove" data-agent-project="${escAttr(p.id)}">移除</button></div>`).join('')
+    ? projects.map(p => `<div class="sys-item agent-proj">${glyph(FolderOpen,'teal')}<span class="sys-label agent-ellip"><strong>${escAttr(p.name)}</strong><small>${escAttr(p.dir)}</small></span><button type="button" class="agent-link-btn" data-sys="agent-project-remove" data-agent-project="${escAttr(p.id)}">移除</button></div>`).join('')
     : `<div class="sys-item"><span class="sys-label"><small>还没有项目：到侧边栏「对话」点「＋ 新建项目」创建。</small></span></div>`;
+  const help = key => helpDot(key);
   return [
+    // 个性化
     section('个性化',
-      row('个性化', persNote || '未设置', 'navigate', '称呼、回复风格、首页任务推荐、给助手的指令、人设设定与长期记忆', UserRound, 'violet', 'data-q-tool="personalize"')),
+      row('个性化', persNote || '未设置', 'navigate', '', UserRound, 'violet', 'data-q-tool="personalize"')),
+    // 工作模式
     section('工作模式',
-      `<div class="sys-option"><strong>助手处理每轮对话的方式</strong>
+      `<div class="sys-option"><div class="agent-field-head"><strong>助手处理每轮对话的方式</strong>${help('workMode')}</div>
         <div class="sys-pick" role="group" aria-label="工作模式">${WORK_MODES.map(([id,name]) =>
           `<button type="button" data-agent-mode="${id}" aria-pressed="${mode===id}">${name}</button>`).join('')}</div>
         <p class="sys-note" id="agent-mode-note">${escAttr(curMode[2])}</p>
-      </div>`,
-      '默认：直接执行并调用工具；计划：先只读调研出方案，等你批准后再执行；问答：只回答不动手，不调用任何工具。对话输入框旁也能随时切换。'),
-    section('开发工具',
-      `<button type="button" role="switch" aria-checked="${Boolean(cfg.devToolsEnabled)}" data-agent-toggle="devTools" class="sys-item">${label('启用开发工具', '允许助手读写 App 私有目录里的代码工作副本、抓本机日志与截屏，并把 HTML/JS 轻应用打包成可安装的 APK')}<i class="sys-toggle"></i></button>` +
-      `<div class="agent-field"><div class="agent-actions"><button type="button" class="sys-hero-btn" data-sys="agent-dev-import">导入工作副本</button><button type="button" class="sys-hero-btn" data-sys="agent-dev-export">导出改动</button></div><p class="sys-note">导入：把 dev_workspace.zip 放到 /sdcard/Download/ 后点导入（覆盖旧工作副本）；导出：打包到 /sdcard/Download/dev_workspace_out.zip。开关按站点分别保存，当前站点「${escAttr(cfg.stationName || '默认站点')}」。</p></div>`,
-      '工作副本根目录的 AGENTS.md（项目规则）、skills/<名称>/SKILL.md（技能包）、MEMORY.md（长期记忆）会自动带入对话；改写前自动创建检查点，可在对话里要求回退。'),
-    section('本地项目文件夹',
-      `<div class="agent-field"><p class="sys-note" id="agent-allfiles-status">正在检查「所有文件访问权限」…</p><div class="agent-actions is-single"><button type="button" class="sys-hero-btn" id="agent-open-allfiles" data-sys="agent-open-allfiles">开启所有文件访问权限</button></div></div>` +
-      projRows,
-      '在侧边栏「对话」里新建项目并指定手机上的任意文件夹作为项目根；项目组下的话题，其文件读写、生图保存、检查点与轻应用打包都以该文件夹为根。需先在系统设置里打开「所有文件访问权限」。'),
-    section('MCP 服务器',
-      `<div class="agent-field"><strong class="agent-field-title">远程工具（Streamable HTTP）</strong>
-        <textarea id="agent-mcp" rows="3" placeholder="每行一个：名称=https://example.com/mcp" autocapitalize="off" spellcheck="false">${escAttr(cfg.mcpServers || '')}</textarea>
-        <div class="agent-actions is-single"><button type="button" class="sys-hero-btn is-primary" data-sys="agent-save-mcp">保存 MCP 配置</button></div>
-        <p class="sys-note">对话时会自动读取对方工具列表并由助手按需调用；未填写或连不上时静默跳过，不影响正常对话。需 https 或允许跨域的地址，只填写你信任的服务器。</p>
       </div>`),
+    // 开发工具
+    section('开发工具',
+      `<button type="button" role="switch" aria-checked="${Boolean(cfg.devToolsEnabled)}" data-agent-toggle="devTools" class="sys-item">${label('启用开发工具', '读写工作副本、抓日志截屏、打包轻应用')}<i class="sys-toggle"></i></button>` +
+      `<div class="agent-field"><div class="agent-field-head"><span class="agent-field-title">工作副本</span>${help('importExport')}<span class="agent-field-tail">${escAttr(cfg.stationName || '默认站点')}</span></div>
+        <div class="agent-actions"><button type="button" class="sys-hero-btn" data-sys="agent-dev-import">导入工作副本</button><button type="button" class="sys-hero-btn" data-sys="agent-dev-export">导出改动</button></div>
+      </div>`),
+    // 本地项目文件夹
+    section('本地项目文件夹',
+      `<div class="agent-field"><div class="agent-field-head"><span class="agent-field-title">所有文件访问权限</span>${help('projects')}</div><p class="sys-note" id="agent-allfiles-status">正在检查…</p><div class="agent-actions is-single"><button type="button" class="sys-hero-btn" id="agent-open-allfiles" data-sys="agent-open-allfiles">开启所有文件访问权限</button></div></div>` +
+      projRows),
+    // MCP 服务器
+    section('MCP 服务器',
+      `<div class="agent-field"><div class="agent-field-head"><span class="agent-field-title">远程工具（Streamable HTTP）</span>${help('mcp')}</div>
+        <textarea id="agent-mcp" rows="2" placeholder="每行一个：名称=https://example.com/mcp" autocapitalize="off" spellcheck="false">${escAttr(cfg.mcpServers || '')}</textarea>
+        <div class="agent-actions is-single"><button type="button" class="sys-hero-btn is-primary" data-sys="agent-save-mcp">保存 MCP 配置</button></div>
+      </div>`),
+    // 技能、规则与记忆
     section('技能、规则与记忆',
-      row('项目规则（AGENTS.md / CLAUDE.md）', '读取中…', '', '', FileText, 'blue', 'id="agent-ws-rules"') +
-      row('技能包（skills/）', '读取中…', '', '', Sparkles, 'violet', 'id="agent-ws-skills"') +
-      row('长期记忆（MEMORY.md）', '读取中…', '', '', Database, 'teal', 'id="agent-ws-memory"'),
-      '都存放在开发工具的工作副本根目录里，可让助手用工具读写，或在「开发工具」里导入 / 导出工作副本。'),
+      `<div class="agent-ws">` +
+        `<div class="sys-item agent-ws-row" id="agent-ws-rules">${glyph(FileText,'blue')}<span class="sys-label"><strong>项目规则</strong><small>AGENTS.md / CLAUDE.md</small></span><span class="sys-value">读取中…</span></div>` +
+        `<div class="sys-item agent-ws-row" id="agent-ws-skills">${glyph(Sparkles,'violet')}<span class="sys-label"><strong>技能包</strong><small>skills/</small></span><span class="sys-value">读取中…</span></div>` +
+        `<div class="sys-item agent-ws-row" id="agent-ws-memory">${glyph(Database,'teal')}<span class="sys-label"><strong>长期记忆</strong><small>MEMORY.md</small></span><span class="sys-value">读取中…</span></div>` +
+      `</div><p class="sys-note agent-ws-note">工作副本 skills/ 目录下的说明文件<span class="agent-ws-help">${help('workspace')}</span></p>`),
+    // 能力与反馈
     section('能力与反馈',
-      row('Agent 能力清单与反馈', `已实现 ${stats.ready} 项`, 'navigate', '查看已实现与规划中的 Agent 能力，提交功能建议或 Bug 反馈', ShieldCheck, 'blue', 'data-q-tool="capabilities"'))
+      row('Agent 能力清单与反馈', `已实现 ${stats.ready} 项`, 'navigate', '', ShieldCheck, 'blue', 'data-q-tool="capabilities"'))
   ].join('');
 }
 function authPage(st, p) {
@@ -604,12 +623,12 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
         try {
           const ctx = await loadWorkspaceContext();
           if (!active()) return;
-          const setVal = (sel, text) => { const el = pane.querySelector(sel + ' .sys-value'); if (el) el.textContent = text; };
-          setVal('#agent-ws-rules', ctx.rulesFile ? `已加载 ${ctx.rulesFile}（${ctx.rules.split('\n').length} 行）` : '未设置');
+          const setVal = (sel, text, meta='') => { const el = pane.querySelector(sel + ' .sys-value'); if (el) el.textContent = text; if (meta) { const row = pane.querySelector(sel); if (row) row.title = meta; } };
+          setVal('#agent-ws-rules', ctx.rulesFile ? `已加载 ${ctx.rules.split('\n').length} 行` : '未设置', ctx.rulesFile || '');
           const skillNames = ctx.skills.map(s => s.name).filter(Boolean);
-          setVal('#agent-ws-skills', skillNames.length ? `${skillNames.length} 个：${skillNames.slice(0, 3).join('、')}${skillNames.length > 3 ? '…' : ''}` : '暂无');
+          setVal('#agent-ws-skills', skillNames.length ? `${skillNames.length} 个` : '暂无', skillNames.join('、'));
           const memCount = (ctx.memory || '').split('\n').filter(l => /^- \[/.test(l.trim())).length;
-          setVal('#agent-ws-memory', ctx.memory ? `${memCount} 条记忆` : '暂无');
+          setVal('#agent-ws-memory', ctx.memory ? `${memCount} 条` : '暂无', '');
         } catch {
           if (!active()) return;
           for (const sel of ['#agent-ws-rules', '#agent-ws-skills', '#agent-ws-memory']) {

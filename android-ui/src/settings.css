@@ -245,6 +245,21 @@ html[data-font=larger] .home-latest b{font-size:17px}
 .agent-field{display:grid;gap:8px;padding:12px 0;border-bottom:1px solid var(--stroke)}
 .agent-field:last-child{border-bottom:0}
 .agent-field-title{font-size:0.88rem;font-weight:600;color:var(--text)}
+.agent-field-head{display:flex;align-items:center;gap:6px;min-height:24px}
+.agent-field-head .sys-help-dot{flex:none}
+.agent-field-tail{margin-left:auto;font-size:0.74rem;color:var(--text-3)}
+.sys-help-dot.is-btn{border:1px solid var(--stroke-2);background:transparent;color:var(--text-3);cursor:pointer;padding:0}
+.sys-help-dot.is-btn:active{opacity:.6}
+.agent-ellip{min-width:0}
+.agent-ellip strong,.agent-ellip small{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agent-proj .sys-label{flex:1}
+.agent-ws{display:flex;flex-direction:column}
+.agent-ws-row{min-height:52px;gap:10px}
+.agent-ws-row .sys-label small{color:var(--text-3)}
+.agent-ws-row .sys-value{max-width:none;flex:none}
+.agent-ws-note{display:flex;align-items:center;gap:6px;margin:6px 6px 0;color:var(--text-3)}
+.agent-ws-help{display:inline-flex}
+.sys-section>.sys-note{margin-top:-1px}
 .agent-field textarea{width:100%;box-sizing:border-box;border:1px solid var(--stroke-2);border-radius:12px;background:var(--bg);color:var(--text);padding:10px 12px;font-size:0.82rem;line-height:1.5;resize:vertical;font-family:var(--mono,monospace)}
 .agent-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .agent-actions.is-single{grid-template-columns:1fr}
