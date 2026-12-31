@@ -10,11 +10,13 @@ const RELAY_STORE_KEY = 'frame_relay_v1';
 const MONITOR_STORE_KEY = 'frame_monitor_v1';
 
 // 内置免费的智谱对话模型：默认站点开箱即用，用户也可以改成自己的站点 API
+const RUNTIME_ZHIPU_KEY = typeof window !== 'undefined' ? String(window.__POCKET_RUNTIME_ZHIPU_KEY__ || '') : '';
 export const BUILTIN_MODEL = {
   name: '内置免费 API',
   baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
   model: 'glm-4-flash',
-  key: typeof __POCKET_ZHIPU_KEY__ !== 'undefined' ? String(__POCKET_ZHIPU_KEY__ || '') : ''
+  // 正式构建用编译期常量替换；本地预览（serve）由 vite 插件注入 window.__POCKET_RUNTIME_ZHIPU_KEY__
+  key: typeof __POCKET_ZHIPU_KEY__ !== 'undefined' ? String(__POCKET_ZHIPU_KEY__ || '') : RUNTIME_ZHIPU_KEY
 };
 const BUILTIN_MODELS = ['glm-4-flash'];
 
@@ -243,7 +245,8 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
       }
     }
     if (!stations.some(st => st && st.builtin)) {
-      const placeholder = stations.find(st => st && !st.baseUrl && !st.apiKey && !(st.threads || []).some(th => (th?.messages || []).length) && !(st.models && st.models.length));
+      // 旧版默认站点为空（没配过接口、没有模型）时直接升级为内置免费站点；即使已有历史会话也保留会话
+      const placeholder = stations.find(st => st && !st.baseUrl && !st.apiKey && !(st.models && st.models.length));
       if (placeholder) {
         const keepName = placeholder.name && placeholder.name !== '默认站点' ? placeholder.name : BUILTIN_MODEL.name;
         const keepSystem = placeholder.systemPrompt || blankStation().systemPrompt;

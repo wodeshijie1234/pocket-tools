@@ -35,8 +35,23 @@ function loadLocalSecrets() {
 
 const secrets = loadLocalSecrets();
 
+// 本地预览（vite serve）不会替换 define 常量，这里把内置免费接口密钥注入到页面全局，保证预览也能开箱对话
+function injectRuntimeKeys() {
+  return {
+    name: 'inject-runtime-keys',
+    apply: 'serve',
+    transformIndexHtml(html) {
+      const zhipu = String(secrets.ZHIPU_KEY || process.env.POCKET_ZHIPU_KEY || '');
+      return {
+        html,
+        tags: [{ tag: 'script', attrs: { 'data-runtime-keys': '1' }, children: `window.__POCKET_RUNTIME_ZHIPU_KEY__=${JSON.stringify(zhipu)};`, injectTo: 'head-prepend' }]
+      };
+    }
+  };
+}
+
 export default defineConfig({
-  plugins: [copyPdfjsAssets()],
+  plugins: [copyPdfjsAssets(), injectRuntimeKeys()],
   // 构建前清空 outDir，避免旧 hash 资源长期残留（此前因 sandbox 对批量删除的限制关掉了清空）
   build: { emptyOutDir: true },
   define: {

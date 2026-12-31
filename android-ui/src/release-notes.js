@@ -1,9 +1,18 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.16.0';
+export const APP_VERSION = '5.16.1';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.16.1',
+    date: '2027-01-01',
+    title: '内置免费对话开箱即用修复',
+    items: [
+      '修复内置免费对话服务在部分情况下仍提示“先配置对话接口”的问题，安装后无需配置即可直接对话；',
+      '旧版本已有的空白默认站点会自动升级为内置免费站点，并保留原有历史会话。'
+    ]
+  },
   {
     version: '5.16.0',
     date: '2027-01-01',
