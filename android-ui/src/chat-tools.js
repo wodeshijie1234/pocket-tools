@@ -562,7 +562,11 @@ export const CHAT_TOOL_SCHEMAS = [
               properties: {
                 title: { type: 'string', description: '页标题' },
                 subtitle: { type: 'string', description: '可选：标题下的小标题（主题色强调）' },
-                bullets: { type: 'array', items: { type: 'string' }, description: '要点段落数组（每项一段；以 "- " 开头表示二级要点）' },
+                bullets: { type: 'array', items: { type: 'string' }, description: '纯文字要点（兜底用；能卡片/步骤化就别只堆 bullets，每条 ≤30 字，不要以 • 开头）' },
+                cards: { type: 'array', description: '卡片式要点（首选，版式好看）：2 张=一行两列，3 张=一行三列，4 张=2×2；适合并列的场景/模块/要点', items: { type: 'object', properties: { title: { type: 'string', description: '卡片标题，≤10 字' }, desc: { type: 'string', description: '一句说明，≤30 字' } }, required: ['title'] } },
+                steps: { type: 'array', description: '编号步骤/流程（圆形序号+标题+说明），2-5 步；适合实施步骤、行动路径', items: { type: 'object', properties: { title: { type: 'string', description: '步骤名，2-6 字' }, desc: { type: 'string', description: '一句说明，≤30 字' } }, required: ['title'] } },
+                stats: { type: 'array', description: '页面顶部大数字指标，1-4 个（如 ≥99.9%、1–2 周、8 路）', items: { type: 'object', properties: { value: { type: 'string', description: '数字/指标值' }, label: { type: 'string', description: '指标说明' } }, required: ['value'] } },
+                takeaway: { type: 'string', description: '页面底部一句话结论条（建议每页都有，≤40 字）' },
                 image: { type: 'string', description: '可选：把工作区里某张图片放到该页上方（填图片相对路径）' }
               },
               required: ['title']
@@ -2832,7 +2836,9 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
         const slides = [];
         const imgErr = [];
         for (const s of slidesIn) {
-          const one = { title: String(s.title || '').trim(), subtitle: String(s.subtitle || '').trim(), bullets: Array.isArray(s.bullets) ? s.bullets.map(String) : (Array.isArray(s.paragraphs) ? s.paragraphs.map(String) : []) };
+          const one = { title: String(s.title || '').trim(), subtitle: String(s.subtitle || '').trim(), bullets: Array.isArray(s.bullets) ? s.bullets.map(String) : (Array.isArray(s.paragraphs) ? s.paragraphs.map(String) : []),
+            cards: Array.isArray(s.cards) ? s.cards : [], steps: Array.isArray(s.steps) ? s.steps : [], stats: Array.isArray(s.stats) ? s.stats : [],
+            takeaway: String(s.takeaway || s.conclusion || '').trim() };
           const imgRel = String(s.image || '').trim().replace(/\\/g, '/');
           if (imgRel) {
             if (!/\.(png|jpe?g|gif|webp)$/i.test(imgRel)) imgErr.push(`${imgRel}（不支持的图片格式）`);

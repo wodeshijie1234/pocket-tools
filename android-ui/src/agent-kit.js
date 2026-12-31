@@ -234,6 +234,50 @@ export async function readSkillByName(name, root = '') {
   return { ok: false, error: `未找到技能「${name}」，现有技能：${entries.map(e => e.path.split('/').slice(-2, -1)[0]).join('、')}` };
 }
 
+// 随包自带的手机端技能（首次使用时写进工作副本 skills/，所有用户出厂可见；不属于个性化）
+const BUILTIN_SKILLS = [
+  {
+    rel: 'skills/pptx-design/SKILL.md',
+    name: 'pptx-design',
+    desc: '手机端 PPT 新页设计规范（pptx_insert_slides 的版式与字段选择：cards / steps / stats / takeaway）',
+    md: `---
+name: pptx-design
+description: 手机端 PPT 新页设计规范（用 pptx_insert_slides 加页/扩写时遵循）：一页一个观点；优先用 cards / steps / stats / takeaway 版式，别把文字一条条堆上去；配色跟随原 PPT 主题色；每条 ≤30 字。
+---
+
+# 手机端 PPT 页设计规范（配 pptx_insert_slides 使用）
+
+## 原则
+- 每页只讲 1 个观点；标题写成结论句（不是「XX 介绍」），12-18 字内。
+- 不要整页纯 bullets：并列要点用 cards；流程/步骤用 steps；有数字用 stats；每页底部用 takeaway。
+- 每条文字 ≤ 30 字；一张卡片只放一句说明；一页内容块不超过 5 个。
+- 颜色跟原 PPT 走（工具自动取主题 accent）：浅色卡片底、深色标题、灰色描述；不要一页多色、不要花哨渐变。
+
+## 字段怎么选（pptx_insert_slides 的 slides[]）
+- cards：2-4 张并列卡片，每张 {title（≤10字）, desc（≤30字）}。2 张=一行两列；3 张=一行三列；4 张=2×2。适合三大场景 / 四类能力 / 几个模块。
+- steps：2-5 个编号步骤，每步 {title（2-6字）, desc（≤30字）}。适合「怎么落地」「三步走」「实施流程」。
+- stats：顶部 1-4 个大数字，每个 {value, label}（如 ≥99.9% / 1–2 周 / 8 路）。适合亮点指标。
+- takeaway：底部一句话结论条（≤40 字），建议每页都有。
+- image：把原图/截图放到页顶（先用 read_image 看懂它，再展开写后面的页）。
+- subtitle：标题下一行小字（点题，≤20 字）。
+- bullets：只在无法卡片/步骤化时兜底。
+
+## 一页的固定节奏
+标题 → subtitle 小字 →（stats 大数字行）→（image 原图）→（cards 或 steps）→ takeaway 结论条。
+
+## 扩写一张图的标准做法（4 页）
+1. 总览页：image=原图 + 3 张 cards（图上每个要点一张）+ takeaway 总结。
+2. 要点拆解页：每个要点一页，用 steps（怎么做，3-4 步）或 cards（3 个支撑点），配 takeaway。
+3. 收尾页：stats（3 个可量化指标）+ cards（部署/接入/合规 2-3 点）+ takeaway。
+
+## 不要做
+- 整页文字罗列；一张卡片写两句话以上；标题和正文重复；
+- 同一页超过 5 个块；每页都用同一种版式（按内容换 cards/steps/stats）；
+- 自造与主题不搭的颜色；堆 emoji 当图标。
+`
+  }
+];
+
 export async function loadWorkspaceContext(projectRoot = '') {
   const ctx = { rules: '', rulesFile: '', memory: '', skills: [] };
   const [projectRules, projectMemory, projectSkills, ruleTexts, memory, skillFiles] = await Promise.all([
@@ -247,6 +291,13 @@ export async function loadWorkspaceContext(projectRoot = '') {
   const useProjectRules = Boolean(projectRoot && projectRules.some(text => text.trim()));
   const selectedRules = useProjectRules ? projectRules : ruleTexts;
   // 项目技能与工作副本技能合并（项目在前、同名项目优先）；这样在工作副本装的「通用技能」在任何项目话题里也看得到
+  // 内置技能：工作副本没有就写入（随包出厂），本次即可用
+  for (const bs of BUILTIN_SKILLS) {
+    if (!skillFiles.includes(bs.rel)) {
+      try { DevTools.writeFile({ path: bs.rel, content: bs.md, overwrite: false }); } catch { /* ignore */ }
+      skillFiles.push(bs.rel);
+    }
+  }
   const selectedFiles = [
     ...projectSkills.map(path => ({ path, root: projectRoot })),
     ...skillFiles.map(path => ({ path, root: '' }))
@@ -268,6 +319,11 @@ export async function loadWorkspaceContext(projectRoot = '') {
     if (s && !seenSkillNames.has(s.name.toLowerCase())) {
       seenSkillNames.add(s.name.toLowerCase());
       ctx.skills.push({ name: s.name, description: s.description, path: s.path, root: entry.root });
+    }
+  }
+  for (const bs of BUILTIN_SKILLS) {
+    if (!ctx.skills.some(s => s.name.toLowerCase() === bs.name.toLowerCase())) {
+      ctx.skills.push({ name: bs.name, description: bs.desc, path: bs.rel, root: '' });
     }
   }
   return ctx;
@@ -493,7 +549,8 @@ export function composeAgentBlock({ rules, rulesFile, memory, skills, todos, mod
 · 压缩包（.rar/.zip）先用 extract_archive 解压到当前目录，再用 read_office 解析 docx/xlsx/pdf；Word/PDF/Markdown 等用 save_file；写文件不要用 XML 标签或占位文字冒充工具调用；写文件只落在工作区/项目目录内。
 · 文档解析：Word/Excel/PPT/PDF 用 read_office；读大文档时每次把 max_chars 传到 20000 并按 nextStart 连续读完，不要用小段反复读；扫描件 PDF 会自动用视觉模型识图，不要自己 OCR，也不要只读开头就下结论。
 · 招标/招文分析（常见模板）：压缩包先 extract_archive 解压 → read_office 读招标文件/技术规范书/报价表/评估表 → 按板块整理（项目速览、关键时间、资格门槛、评分办法、否决红线、报价与结算、需求与合同风险、待澄清清单、我方缺口、行动清单）→ Excel 交付时一个板块一个工作表（## sheet: 板块名），合计/占比等写公式。
-· 改现有 PPT / 读图：先 read_office 读原 .pptx（返回按「第 N 张幻灯片」列页）；用户给的图片/截图放在工作区时先用 read_image 识别内容（不要盲猜图上文字）；再用 pptx_insert_slides 在原文件指定页之后插入新页（after 传页码或页面上的文字片段），默认另存新文件、不覆盖原文件；新页标题/要点是可选中的文字，可用 image 字段把原图放进新页。
+· 改现有 PPT / 读图：先 read_office 读原 .pptx（返回按「第 N 张幻灯片」列页）；用户给的图片/截图放在工作区时先用 read_image 识别内容（不要盲猜图上文字）；再用 pptx_insert_slides 在原文件指定页之后插入新页（after 传页码或页面上的文字片段），默认另存新文件、不覆盖原文件。
+· PPT 新页不要只堆文字要点：优先用结构化版式——并列内容用 cards（2-4 张卡片 title+desc）、流程用 steps（2-5 步）、关键数字用 stats（1-4 个大数字）、每页底部加 takeaway 一句话结论；有原图放 image 字段；title 写结论句，每条 ≤30 字。详细版式规范见内置技能 pptx-design（可用 load_skill 读取）。
 生成的表格/文档默认按以上规范做；用户或项目规则另有格式要求时，以用户要求为准。`);
   const perBlock = personalizePrompt(personalize || loadPersonalize());
   if (perBlock) parts.push(perBlock);

@@ -130,15 +130,84 @@ function spXml(id, box, bodyPr, parasXml) {
     + `<p:txBody><a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="${bodyPr?.anchor || 't'}">${bodyPr?.autofit === false ? '' : '<a:normAutofit/>'}</a:bodyPr><a:lstStyle/>${parasXml}</p:txBody></p:sp>`;
 }
 
+function mixHex(hex, ratio) {
+  // ratio: 0 = 原色，1 = 白色
+  const h = String(hex || '4472C4').replace(/^#/, '');
+  const n = /^[0-9a-fA-F]{6}$/.test(h) ? h : '4472C4';
+  const mix = [0, 2, 4].map(i => {
+    const v = parseInt(n.slice(i, i + 2), 16);
+    const t = Math.max(0, Math.min(1, ratio));
+    return Math.round(v + (255 - v) * t);
+  });
+  return mix.map(v => v.toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+
+function runX(text, sz, color, bold) {
+  return `<a:r><a:rPr lang="zh-CN" altLang="en-US" sz="${sz}"${bold ? ' b="1"' : ''} dirty="0">`
+    + `<a:solidFill><a:srgbClr val="${color}"/></a:solidFill>`
+    + `<a:latin typeface="微软雅黑"/><a:ea typeface="微软雅黑"/></a:rPr><a:t>${escXml(text)}</a:t></a:r>`;
+}
+
+function pX(runs, opts = {}) {
+  const { algn = 'l', sz = 1200, spaceAfter = 0, spaceBefore = 0 } = opts;
+  let pPr = `<a:pPr${algn !== 'l' ? ` algn="${algn}"` : ''}>`;
+  if (spaceBefore) pPr += `<a:spcBef><a:spcPts val="${spaceBefore}"/></a:spcBef>`;
+  if (spaceAfter) pPr += `<a:spcAft><a:spcPts val="${spaceAfter}"/></a:spcAft>`;
+  pPr += '</a:pPr>';
+  const inner = (Array.isArray(runs) ? runs : [runs]).filter(Boolean).join('');
+  return `<a:p>${pPr}${inner || `<a:endParaRPr lang="zh-CN" altLang="en-US" sz="${sz}" dirty="0"/>`}</a:p>`;
+}
+
+function shapeX(id, box, { geom = 'rect', fill = '', adj = null, lIns = 0, tIns = 0, rIns = 0, bIns = 0, anchor = 't', paras = '' } = {}) {
+  let prst;
+  if (geom === 'roundRect' && adj != null) prst = `<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${adj}"/></a:avLst></a:prstGeom>`;
+  else if (geom === 'roundRect') prst = `<a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>`;
+  else if (geom === 'ellipse') prst = `<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>`;
+  else prst = `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>`;
+  const fillXml = fill ? `<a:solidFill><a:srgbClr val="${fill}"/></a:solidFill>` : '<a:noFill/>';
+  const boxPr = `<a:xfrm><a:off x="${Math.round(box.x)}" y="${Math.round(box.y)}"/><a:ext cx="${Math.round(box.w)}" cy="${Math.round(box.h)}"/></a:xfrm>`;
+  return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Shape ${id}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>`
+    + `<p:spPr>${boxPr}${prst}${fillXml}</p:spPr>`
+    + `<p:txBody><a:bodyPr wrap="square" lIns="${lIns}" tIns="${tIns}" rIns="${rIns}" bIns="${bIns}" anchor="${anchor}"/><a:lstStyle/>${paras}</p:txBody></p:sp>`;
+}
+
+function normPairs(arr) {
+  if (!Array.isArray(arr)) return [];
+  return arr.map(c => {
+    if (c == null) return null;
+    if (typeof c === 'string') {
+      const t = c.trim();
+      return t ? { title: t, desc: '' } : null;
+    }
+    if (typeof c !== 'object') return null;
+    const title = String(c.title || c.name || c.head || '').trim();
+    const desc = String(c.desc || c.description || c.text || '').trim();
+    return (title || desc) ? { title: title || desc, desc: title ? desc : '' } : null;
+  }).filter(Boolean);
+}
+
+function normStats(arr) {
+  if (!Array.isArray(arr)) return [];
+  return arr.map(c => {
+    if (!c || typeof c !== 'object') return null;
+    const value = String(c.value ?? c.num ?? c.number ?? '').trim();
+    const label = String(c.label || c.desc || c.name || '').trim();
+    return value ? { value, label } : null;
+  }).filter(Boolean).slice(0, 4);
+}
+
 function buildSlideXml(slide, { accent }) {
   const title = String(slide.title || '').trim() || '新幻灯片';
   const sub = String(slide.subtitle || '').trim();
+  const cards = normPairs(slide.cards);
+  const steps = normPairs(slide.steps);
+  const stats = normStats(slide.stats);
+  const takeaway = String(slide.takeaway || slide.conclusion || '').trim();
   const rawBullets = Array.isArray(slide.bullets) ? slide.bullets
     : (Array.isArray(slide.paragraphs) ? slide.paragraphs : []);
   const bullets = rawBullets.map(b => String(b == null ? '' : b).replace(/\r\n?/g, '\n').trim()).filter(Boolean);
-  const flatLines = bullets.reduce((n, b) => n + Math.max(1, Math.ceil(b.length / 38)), 0);
-  const sz = flatLines > 14 ? 1300 : flatLines > 10 ? 1400 : flatLines > 7 ? 1500 : 1600;
   const textColor = '262626';
+  const cardBg = mixHex(accent, 0.92);
   const items = [];
   let id = 2;
 
@@ -149,14 +218,19 @@ function buildSlideXml(slide, { accent }) {
   id++;
 
   if (sub) {
-    items.push(spXml(id++, { x: 922855, y: 830000, w: 10330000, h: 340000 }, { anchor: 't', autofit: false },
-      paraXml(sub, { sz: 1350, bold: true, color: accent, bullet: false })));
+    items.push(shapeX(id++, { x: 922855, y: 830000, w: 10330000, h: 340000 },
+      { paras: pX(runX(sub, 1350, accent, true), { algn: 'l', sz: 1350 }) }));
   }
 
-  let contentTop = sub ? 1250000 : 980000;
+  let top = sub ? 1250000 : 980000;
+  const takeH = 560000;
+  let bottom = takeaway ? (SLIDE_H - takeH - 220000 - 130000) : (SLIDE_H - 260000);
+
+  // 图片（置于标题下方，顶部通栏）
   const img = slide._image;
   if (img && img.rid) {
-    const box = { x: 627057, y: contentTop + 40000, w: 10937886, h: 2000000 };
+    const imgH = (cards.length >= 3 || steps.length >= 4) ? 1500000 : 1900000;
+    const box = { x: 627057, y: top + 40000, w: 10937886, h: imgH };
     const iw = img.w > 0 ? img.w : 1600;
     const ih = img.h > 0 ? img.h : 900;
     const scale = Math.min(box.w / iw, box.h / ih);
@@ -168,11 +242,68 @@ function buildSlideXml(slide, { accent }) {
       + `<p:blipFill><a:blip r:embed="${escXml(img.rid)}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>`
       + `<p:spPr><a:xfrm><a:off x="${px}" y="${py}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`);
     id++;
-    contentTop = box.y + box.h + 100000;
+    top = box.y + box.h + 130000;
   }
 
-  if (bullets.length) {
-    const h = Math.max(460000, SLIDE_H - contentTop - 260000);
+  // 大数字指标行
+  if (stats.length) {
+    const n = stats.length;
+    const gap = 140000;
+    const w = Math.floor((10937886 - gap * (n - 1)) / n);
+    const h = 780000;
+    stats.forEach((st, i) => {
+      const x = 627057 + i * (w + gap);
+      const paras = pX(runX(st.value, 2800, accent, true), { sz: 2800 })
+        + pX(runX(st.label || '', 1050, '4B5563', false), { sz: 1050, spaceBefore: 200 });
+      items.push(shapeX(id++, { x, y: top, w, h }, { paras }));
+    });
+    top += h + 110000;
+  }
+
+  const contentW = 10937886;
+  const contentLeft = 627057;
+
+  if (cards.length) {
+    const n = Math.min(4, cards.length);
+    const cols = n <= 2 ? Math.max(1, n) : (n === 3 ? 3 : 2);
+    const rows = Math.ceil(n / cols);
+    const gap = 150000;
+    const cw = Math.floor((contentW - gap * (cols - 1)) / cols);
+    const ch = Math.floor((bottom - top - gap * (rows - 1)) / rows);
+    cards.slice(0, n).forEach((c, i) => {
+      const r = Math.floor(i / cols);
+      const col = i % cols;
+      const x = contentLeft + col * (cw + gap);
+      const y = top + r * (ch + gap);
+      const tsz = ch >= 1350000 ? 1500 : (ch >= 900000 ? 1350 : 1200);
+      const dsz = ch >= 1350000 ? 1150 : (ch >= 900000 ? 1050 : 950);
+      const paras = pX(runX(c.title, tsz, '1F2937', true), { sz: tsz, spaceAfter: c.desc ? 500 : 0 })
+        + (c.desc ? pX(runX(c.desc, dsz, '4B5563', false), { sz: dsz }) : '');
+      items.push(shapeX(id++, { x, y, w: cw, h: Math.max(420000, ch) },
+        { geom: 'roundRect', adj: 5200, fill: cardBg, lIns: 150000, tIns: 115000, rIns: 130000, bIns: 80000, anchor: 't', paras }));
+    });
+  } else if (steps.length) {
+    const n = Math.min(5, steps.length);
+    const rowH = Math.min(980000, Math.floor((bottom - top) / Math.max(1, n)));
+    const d = 380000;
+    for (let i = 0; i < n; i++) {
+      const st = steps[i];
+      const cy = top + i * rowH;
+      const circleY = cy + Math.max(0, Math.floor((Math.min(rowH, 760000) - d) / 2));
+      items.push(shapeX(id++, { x: contentLeft, y: circleY, w: d, h: d },
+        { geom: 'ellipse', fill: accent, lIns: 0, tIns: 0, rIns: 0, bIns: 0, anchor: 'ctr',
+          paras: pX(runX(String(i + 1), 1300, 'FFFFFF', true), { algn: 'ctr', sz: 1300 }) }));
+      const tx = contentLeft + d + 180000;
+      const tw = contentW - d - 180000;
+      const tsz = st.desc ? 1400 : 1500;
+      const paras = pX(runX(st.title, tsz, '1F2937', true), { sz: tsz })
+        + (st.desc ? pX(runX(st.desc, 1050, '4B5563', false), { sz: 1050, spaceBefore: 200 }) : '');
+      items.push(shapeX(id++, { x: tx, y: cy + 30000, w: tw, h: Math.max(360000, rowH - 60000) },
+        { lIns: 0, tIns: 0, rIns: 0, bIns: 0, anchor: 't', paras }));
+    }
+  } else if (bullets.length) {
+    const flatLines = bullets.reduce((n, b) => n + Math.max(1, Math.ceil(b.length / 38)), 0);
+    const sz = flatLines > 14 ? 1300 : flatLines > 10 ? 1400 : flatLines > 7 ? 1500 : 1600;
     const paras = [];
     for (const b of bullets) {
       for (const line of String(b).split('\n').map(x => x.trim()).filter(Boolean)) {
@@ -181,7 +312,15 @@ function buildSlideXml(slide, { accent }) {
         paras.push(paraXml(text, { sz, bold: false, color: textColor, bullet: true, level: isSub ? 1 : 0 }));
       }
     }
-    items.push(spXml(id++, { x: 922855, y: contentTop, w: 10330000, h }, { anchor: 't' }, paras.join('')) );
+    items.push(spXml(id++, { x: 922855, y: top, w: 10330000, h: Math.max(460000, bottom - top) }, { anchor: 't' }, paras.join('')));
+  }
+
+  if (takeaway) {
+    const y = SLIDE_H - takeH - 220000;
+    items.push(shapeX(id++, { x: contentLeft, y, w: contentW, h: takeH },
+      { geom: 'roundRect', adj: 8000, fill: mixHex(accent, 0.90), lIns: 240000, tIns: 0, rIns: 150000, bIns: 0, anchor: 'ctr',
+        paras: pX(runX(takeaway, 1250, '1E3A8A', true), { sz: 1250 }) }));
+    items.push(shapeX(id++, { x: contentLeft + 50000, y: y + 90000, w: 70000, h: takeH - 180000 }, { fill: accent }));
   }
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n`
