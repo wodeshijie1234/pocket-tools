@@ -1,9 +1,18 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.14.28';
+export const APP_VERSION = '5.14.29';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.14.29',
+    date: '2026-12-31',
+    title: '语音操控读取页面能力修复',
+    items: [
+      '修复部分应用（如微信）界面内容无法被语音操控读取的问题：原来的无障碍服务被系统按普通服务对待，现在声明为无障碍工具，可正常识别聊天列表、搜索框、输入框与发送按钮；',
+      '优化语音操控的提示词与反馈，避免把示例文字当成回复内容空转一轮。'
+    ]
+  },
   {
     version: '5.14.28',
     date: '2026-12-31',
