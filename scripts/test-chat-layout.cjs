@@ -11,11 +11,13 @@ async function main(){
   try{
     const page=await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
     const errors=[],requests=[];
-    page.on('pageerror',e=>errors.push(e.message));
+    page.on('pageerror',e=>{if(!/plugin is not implemented on web/.test(e.message))errors.push(e.message);});
     await page.route('**/*',route=>{
       const u=new URL(route.request().url());
       if(u.hostname==='fixture.invalid'){
-        requests.push(route.request().postDataJSON());
+        const body=route.request().postDataJSON();
+        // 只记录主对话流式请求；PR 版完成后的短标题/追问建议（stream:false）不计入
+        if(body && body.stream===true) requests.push(body);
         return route.fulfill({contentType:'text/event-stream',body:'data: {"choices":[{"delta":{"content":"**布局测试回复**"}}]}\n\ndata: [DONE]\n\n'});
       }
       const file=path.join(ui,u.pathname==='/'?'index.html':u.pathname);

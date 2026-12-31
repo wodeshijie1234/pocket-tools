@@ -27,7 +27,7 @@ public class ScheduledTaskPlugin extends Plugin {
             return;
         }
         String type = call.getString("type", "agent");
-        String repeat = call.getString("repeat", "once");
+        String repeat = ScheduledTaskStore.correctRepeat(call.getString("repeat", "once"));
         String source = call.getString("source", "chat");
         try {
             JSONObject data = call.getData();
@@ -42,13 +42,28 @@ public class ScheduledTaskPlugin extends Plugin {
             if ("chat".equals(source) && !request.isEmpty()) {
                 if (!FileDelivery.validSchedule(request, goal, "notify".equals(type)))
                     throw new IllegalArgumentException("未能核对定时指令、目标或收件人（request=" + request + " / goal=" + goal + "），未创建任务");
-                repeat = request.matches("(?s).*(每天|每日).*") ? "daily" : "once";
+                if (request.matches("(?s).*(工作日).*")) repeat = "workdays";
+                else if (request.matches("(?s).*(每周|每星期|每礼拜).*")) repeat = "weekly";
+                else if (request.matches("(?s).*(每月|每个月).*")) repeat = "monthly";
+                else repeat = request.matches("(?s).*(每天|每日).*") ? "daily" : "once";
             }
             long triggerAt = TaskTime.resolve(data.optString("time", ""), data.optDouble("delayMinutes", 0),
                     data.optLong("triggerAt", 0), data.optInt("dayOffset", -1), data.optString("request", ""),
-                    "daily".equals(repeat), java.time.ZonedDateTime.now());
+                    !"once".equals(repeat), java.time.ZonedDateTime.now());
+            String weekdays = data.optString("weekdays", "").trim();
+            int monthday = data.optInt("monthday", 0);
+            if ("chat".equals(source)) {
+                String req = data.optString("request", "");
+                if (weekdays.isEmpty() && "weekly".equals(repeat)) weekdays = parseWeekdaysFromText(req);
+                if (monthday <= 0 && "monthly".equals(repeat)) {
+                    java.util.regex.Matcher mm = java.util.regex.Pattern.compile("每(?:个)?月\\s*(\\d{1,2})\\s*[号日]").matcher(req);
+                    if (mm.find()) {
+                        try { monthday = Integer.parseInt(mm.group(1)); } catch (Throwable ignored) {}
+                    }
+                }
+            }
             JSONObject task = ScheduledTaskStore.replaceOrAdd(getContext(), data.optString("replaceId", ""),
-                    goal, type, triggerAt, repeat, source);
+                    goal, type, triggerAt, repeat, weekdays, monthday, source);
             JSObject ret = new JSObject();
             ret.put("ok", true);
             ret.put("id", task.optString("id"));
@@ -203,4 +218,40 @@ public class ScheduledTaskPlugin extends Plugin {
         }
         return true;
     }
+    private static int cnWeekday(String c) {
+        if (c == null) return 0;
+        switch (c) {
+            case "一": return 1;
+            case "二": return 2;
+            case "三": return 3;
+            case "四": return 4;
+            case "五": return 5;
+            case "六": return 6;
+            case "日": case "天": return 7;
+            default: return 0;
+        }
+    }
+
+    private static String parseWeekdaysFromText(String req) {
+        if (req == null || req.isEmpty()) return "";
+        java.util.TreeSet<Integer> set = new java.util.TreeSet<>();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?:周|星期|礼拜)([一二三四五六日天])").matcher(req);
+        while (m.find()) {
+            int v = cnWeekday(m.group(1));
+            if (v > 0) set.add(v);
+        }
+        if (set.isEmpty()) {
+            java.util.regex.Matcher m2 = java.util.regex.Pattern.compile("每(?:周|星期|礼拜)\\s*([一二三四五六日天、,，和及\\s]+)").matcher(req);
+            if (m2.find()) {
+                for (char ch : m2.group(1).toCharArray()) {
+                    int v = cnWeekday(String.valueOf(ch));
+                    if (v > 0) set.add(v);
+                }
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int v : set) { if (sb.length() > 0) sb.append(','); sb.append(v); }
+        return sb.toString();
+    }
+
 }

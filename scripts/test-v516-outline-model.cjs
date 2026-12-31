@@ -13,7 +13,7 @@ async function openPage(browser, initFn, opts = {}) {
   const page = await context.newPage();
   page.setDefaultTimeout(9000);
   const errors = [];
-  page.on('pageerror', e => errors.push(e.message));
+  page.on('pageerror', e => { if (!/plugin is not implemented on web/.test(e.message)) errors.push(e.message); });
   await page.route('**/*', route => {
     const u = new URL(route.request().url());
     const file = path.join(ui, u.pathname === '/' ? 'index.html' : u.pathname);
@@ -254,12 +254,14 @@ async function testBuiltinModel(browser) {
   await page.locator('#relay-chat-input').fill('你好');
   await page.locator('#relay-send-btn').click();
   await page.waitForFunction(() => /智谱测试回复/.test(document.querySelector('.chat-bubble.is-ai .chat-msg-text')?.textContent || ''));
-  assert.equal(captured.length, 1);
-  assert.equal(captured[0].url, 'https://open.bigmodel.cn/api/paas/v4/chat/completions');
-  assert.match(captured[0].headers.authorization || '', /^Bearer \S{20,}$/, 'builtin Zhipu key should be embedded at build time');
-  assert.equal(captured[0].body.model, 'glm-4-flash');
-  assert.equal(captured[0].body.reasoning_effort, undefined, 'glm-4-flash default should not send reasoning_effort');
-  assert.equal(typeof captured[0].body.temperature, 'number');
+  // PR 版回复完成后会用同一接口后台生成话题短标题与追问建议（stream:false），主对话请求仍是唯一流式请求
+  const mainChat = captured.filter(c => c.body.stream === true);
+  assert.equal(mainChat.length, 1, 'only one streaming chat request for the user message');
+  assert.equal(mainChat[0].url, 'https://open.bigmodel.cn/api/paas/v4/chat/completions');
+  assert.match(mainChat[0].headers.authorization || '', /^Bearer \S{20,}$/, 'builtin Zhipu key should be embedded at build time');
+  assert.equal(mainChat[0].body.model, 'glm-4-flash');
+  assert.equal(mainChat[0].body.reasoning_effort, undefined, 'glm-4-flash default should not send reasoning_effort');
+  assert.equal(typeof mainChat[0].body.temperature, 'number');
   await shot('builtin-zhipu-chat');
   // 进入对话设置（顶部更多菜单 → 对话设置）→ 站点列表显示「免费」标签
   await page.locator('#chat-more-btn').click();

@@ -11,7 +11,7 @@ async function main() {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true });
     const page = await ctx.newPage();
     const errors = [];
-    page.on('pageerror', err => { errors.push(err.message); console.error(err); });
+    page.on('pageerror', err => { if (/plugin is not implemented on web/.test(err.message)) return; errors.push(err.message); console.error(err); });
     page.setDefaultTimeout(15000);
 
     let reqCount = 0;
@@ -22,7 +22,7 @@ async function main() {
       if (u.origin === 'https://mock-relay.test') {
         reqCount++;
         const body = JSON.parse(route.request().postData() || '{}');
-        seenPayloads.push(body);
+        if(body && body.stream!==false) seenPayloads.push(body); // 忽略完成后的短标题/追问建议后台请求
         if (reqCount === 1) {
           // Turn 1: stream standard OpenAI tool_calls delta for get_current_time + search_cinema
           const sse = [

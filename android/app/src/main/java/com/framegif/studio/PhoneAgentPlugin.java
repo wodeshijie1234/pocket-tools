@@ -2545,6 +2545,7 @@ public class PhoneAgentPlugin extends Plugin {
         final String rawName = call.getString("filename", "").trim();
         final String content = call.getString("content", "");
         final String docTypeRaw = call.getString("docType", "").trim().toLowerCase(java.util.Locale.ROOT);
+        final String xlsxStyle = call.getString("xlsxStyle", "");
         final boolean openAfter = Boolean.TRUE.equals(call.getBoolean("openAfter", false));
         final boolean shareAfter = Boolean.TRUE.equals(call.getBoolean("shareAfter", false));
         if (content == null || content.trim().isEmpty()) {
@@ -2576,7 +2577,7 @@ public class PhoneAgentPlugin extends Plugin {
                 if (ext.matches("js|css|xml|yaml|yml|log|py|java|sql|ini|ts|sh|rtf")) {
                     file=SimpleDocWriter.buildText(ctx,content,stem+"."+ext);
                 } else {
-                    file=SimpleDocWriter.buildDocument(ctx,ext,stem,content,stem);
+                    file=SimpleDocWriter.buildDocument(ctx,ext,stem,content,stem,"xlsx".equals(ext)?xlsxStyle:"");
                 }
                 String mime = SimpleDocWriter.mimeFor(file.getName());
                 android.net.Uri dlUri = SimpleDocWriter.saveToDownloads(ctx, file, mime);
@@ -2627,6 +2628,39 @@ public class PhoneAgentPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("files", arr);
             call.resolve(ret);
+        });
+    }
+
+    /** 读取交付文件（下载/口袋妖怪 的缓存原文），供 App 内预览。 */
+    @PluginMethod
+    public void readDeliverable(PluginCall call) {
+        final String name = call.getString("filename", "").trim();
+        if (name.isEmpty() || name.contains("/") || name.contains("\\") || name.contains("..")) {
+            call.reject("无效文件名");
+            return;
+        }
+        IO.execute(() -> {
+            try {
+                Context ctx = getContext().getApplicationContext();
+                java.io.File file = new java.io.File(new java.io.File(ctx.getCacheDir(), "agent-docs"), name);
+                if (!file.isFile()) {
+                    call.reject("文件不存在");
+                    return;
+                }
+                if (file.length() > 4L * 1024 * 1024) {
+                    call.reject("文件过大（>4MB），无法预览");
+                    return;
+                }
+                byte[] bytes = java.nio.file.Files.readAllBytes(file.toPath());
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("filename", name);
+                ret.put("text", new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+                ret.put("bytes", bytes.length);
+                call.resolve(ret);
+            } catch (Throwable t) {
+                call.reject("读取失败：" + (t.getMessage() == null ? "未知错误" : t.getMessage()));
+            }
         });
     }
 

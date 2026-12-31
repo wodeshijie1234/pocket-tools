@@ -25,13 +25,22 @@ public final class SimpleDocWriter {
     private SimpleDocWriter() {}
 
     public static File buildXlsx(Context ctx, String sheetTitle, String csvText, String displayName) throws Exception {
-        return SpreadsheetWriter.buildXlsx(ctx.getCacheDir(), sheetTitle, csvText, displayName);
+        return buildXlsx(ctx, sheetTitle, csvText, displayName, "");
+    }
+
+    public static File buildXlsx(Context ctx, String sheetTitle, String csvText, String displayName, String xlsxOpts) throws Exception {
+        return SpreadsheetWriter.buildXlsx(ctx.getCacheDir(), sheetTitle, csvText, displayName, xlsxOpts);
     }
 
     static File buildDocument(Context ctx, String type, String title, String content, String stem) throws Exception {
+        return buildDocument(ctx, type, title, content, stem, "");
+    }
+
+    /** @param xlsxOpts 仅 xlsx 用：形如 theme=plain;zebra=0;freeze=1;filter=1 */
+    static File buildDocument(Context ctx, String type, String title, String content, String stem, String xlsxOpts) throws Exception {
         if (content.trim().isEmpty()) throw new java.io.IOException("文件内容为空");
         switch (type) {
-            case "xlsx": return buildXlsx(ctx,title,content,stem);
+            case "xlsx": return buildXlsx(ctx, title, content, stem, xlsxOpts);
             case "docx": return DocStudioPlugin.buildDocxFromText(ctx,title,content,stem);
             case "pdf": return buildPdf(ctx,content,stem);
             case "json": {

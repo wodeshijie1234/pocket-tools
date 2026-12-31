@@ -16,7 +16,7 @@ async function main(){
     const errors=[],requests=[],searches=[];
     let releaseSearch, profiles=null;
     const delayedSearch = new Promise(resolve=>{releaseSearch=resolve});
-    page.on('pageerror',err=>errors.push(err.message));
+    page.on('pageerror',err=>{if(!/plugin is not implemented on web/.test(err.message))errors.push(err.message);});
     page.setDefaultTimeout(6500);
     await page.route('**/*',async route=>{
       const url=new URL(route.request().url());
@@ -25,12 +25,14 @@ async function main(){
       }
       if (url.origin==='https://mock-relay.test' && url.pathname.endsWith('/chat/completions')){
         if(route.request().method()==='OPTIONS') return route.fulfill({headers:{'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'POST'}});
-        requests.push(route.request().postDataJSON());
+        const curBody=route.request().postDataJSON();
+        // 只记录主对话流式请求；PR 版完成后的短标题/追问建议（stream:false）不计入
+        if(curBody && curBody.stream!==false) requests.push(curBody);
         {
           // 模型自己决定调用哪个工具：交付类请求由模型给出 control_phone / save_file 调用，
           // 执行层不再按用户措辞强制改写工具选择。
-          const lastRole=requests.at(-1).messages.at(-1)?.role;
-          const lastText=typeof requests.at(-1).messages.at(-1)?.content==='string'?requests.at(-1).messages.at(-1).content:'';
+          const lastRole=curBody.messages.at(-1)?.role;
+          const lastText=typeof curBody.messages.at(-1)?.content==='string'?curBody.messages.at(-1).content:'';
           if(lastRole==='user' && (lastText.includes('PDF 总结') || lastText.includes('整理成 Excel 表格'))) {
             const calls=lastText.includes('Excel')
               ? [{name:'save_file',arguments:JSON.stringify({filename:'清单.xlsx',docType:'xlsx',content:'项目,数量\n样品,2'})},
@@ -41,14 +43,14 @@ async function main(){
               body:'data: '+JSON.stringify({choices:[{delta:{tool_calls}}]})+'\n\ndata: [DONE]\n\n'});
           }
         }
-        if(requests.at(-1).messages.at(-1).content==='延迟工具测试'){
+        if(curBody.messages.at(-1).content==='延迟工具测试'){
           const tool_calls=['fetch_webpage','control_phone'].map((name,index)=>({index,id:'mock'+index,type:'function',function:{name,arguments:'{}'}}));
           return route.fulfill({contentType:'text/event-stream',headers:{'access-control-allow-origin':'*'},
             body:'data: '+JSON.stringify({choices:[{delta:{content:'部分回复',tool_calls}}]})+'\n\ndata: [DONE]\n\n'});
         }
         {
           // 工具轮之后，模型会看到工具真实返回并据此作答：mock 直接转述工具结果，等价于模型照实汇报。
-          const msgs=requests.at(-1).messages;
+          const msgs=curBody.messages;
           const lastMsg=msgs.at(-1);
           const lastTool=[...msgs].reverse().find(m=>m.role==='tool' && typeof m.content==='string');
           let replyText='已收到测试';

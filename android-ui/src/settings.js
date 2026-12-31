@@ -353,6 +353,9 @@ function agentPage(net) {
         <div class="sys-pick" role="group" aria-label="工作模式">${WORK_MODES.map(([id,name]) =>
           `<button type="button" data-agent-mode="${id}" aria-pressed="${mode===id}">${name}</button>`).join('')}</div>
       </div>`),
+    // 对话展示
+    section('对话展示',
+      `<button type="button" role="switch" aria-checked="${cfg.chatImagesEnabled !== false}" data-agent-toggle="chatImages" class="sys-item">${label('对话展示图片', '回复里可联网配图/显示照片；关闭后不搜图、回复不显示图片（表格与图形照常）')}<i class="sys-toggle"></i></button>`),
     // 开发工具
     section('开发工具',
       `<button type="button" role="switch" aria-checked="${Boolean(cfg.devToolsEnabled)}" data-agent-toggle="devTools" class="sys-item">${label('启用开发工具', '读写工作副本、抓日志截屏、打包轻应用')}<i class="sys-toggle"></i></button>`),
@@ -1369,6 +1372,14 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
           const next = !cfg.devToolsEnabled;
           if (!net.setAgentConfig?.({ devToolsEnabled: next })) { showToast('保存失败，请检查存储空间后重试', true); return; }
           showToast(next ? '已开启开发工具' : '已关闭开发工具（开发类工具与检查点停止生效）');
+          redraw();
+          return;
+        }
+        if(button.dataset.agentToggle==='chatImages') {
+          const cfg = net.getAgentConfig?.() || {};
+          const next = !(cfg.chatImagesEnabled !== false);
+          if (!net.setAgentConfig?.({ chatImagesEnabled: next })) { showToast('保存失败，请检查存储空间后重试', true); return; }
+          showToast(next ? '已开启对话展示图片' : '已关闭对话展示图片（回复不再配图）');
           redraw();
           return;
         }

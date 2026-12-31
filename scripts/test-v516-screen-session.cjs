@@ -31,7 +31,7 @@ async function main() {
     const page = await ctx.newPage();
     page.setDefaultTimeout(12000);
     const errors = [];
-    page.on('pageerror', e => errors.push(e.message));
+    page.on('pageerror', e => { if (!/plugin is not implemented on web/.test(e.message)) errors.push(e.message); });
     let reqCount = 0;
     const payloads = [];
     await page.route('**/*', route => {

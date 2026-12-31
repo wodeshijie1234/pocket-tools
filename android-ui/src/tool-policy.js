@@ -9,18 +9,19 @@
 // 本模块的入参里没有用户原话，也不允许出现任何措辞匹配：
 // 用户怎么说不会让一次合法调用被拦下，也不会让一次非法调用被放行。
 
-const READ_ONLY_TOOL_NAMES = ['get_current_time', 'web_search', 'fetch_webpage', 'search_github_ai', 'search_cinema', 'check_service_monitor', 'read_file', 'read_office', 'grep', 'list_files', 'load_skill', 'diagnose_app'];
+const READ_ONLY_TOOL_NAMES = ['get_current_time', 'web_search', 'search_images', 'fetch_webpage', 'search_github_ai', 'search_cinema', 'check_service_monitor', 'read_file', 'read_office', 'read_image', 'grep', 'list_files', 'load_skill', 'diagnose_app'];
 
 // 计划模式（先方案后执行）只放行只读工具，防止模型没批准就改文件/控机
 export const PLAN_MODE_TOOL_NAMES = READ_ONLY_TOOL_NAMES;
 
 // 开发类工具（仅工作副本内活动；默认关闭，由 st.devToolsEnabled 总闸控制）
 // 提醒：read_office / manage_skill 是普通用户随时可用的常驻工具，不放进本名单，否则默认关着开发工具时它们不会进入模型工具表。
-export const DEV_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'write_file', 'list_files', 'build_app', 'list_checkpoints', 'restore_checkpoint', 'logcat', 'screencap', 'run_adb'];
+// 同理，内置交付能力 write_file / list_files / html_to_pptx / extract_archive 也常驻（新用户不绑项目、不开开发工具也能做 PPT/Excel/解压），不在本名单。
+export const DEV_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'build_app', 'list_checkpoints', 'restore_checkpoint', 'logcat', 'screencap', 'run_adb'];
 
 // 在已登记项目目录内可直接使用的文件类开发工具（只读 + 项目内写）
 // 注意：logcat 不放进这里，项目文件夹下不应暴露日志读取（App 自带 diagnose_app 已覆盖本进程日志诊断）。
-export const PROJECT_FILE_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'write_file', 'list_files'];
+export const PROJECT_FILE_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'write_file', 'list_files', 'html_to_pptx', 'extract_archive'];
 
 export const SAVE_FILE_MAX_CHARS = 8 * 1024 * 1024;
 
@@ -36,7 +37,7 @@ export function validateSaveFileArgs(rawArgs) {
   let filename = rawName.replace(/\\/g, '/').split('/').pop() || '';
   filename = filename.replace(/[\u0000-\u001f<>\u007c?*":]+/g, '_').replace(/^\.+/, '').trim().slice(0, 120);
   const rawDocType = String(args.docType ?? args.type ?? '').trim().toLowerCase();
-  const docType = rawDocType === 'word' ? 'docx' : rawDocType === 'markdown' ? 'md' : rawDocType;
+  const docType = rawDocType === 'word' ? 'docx' : rawDocType === 'markdown' ? 'md' : rawDocType === 'excel' ? 'xlsx' : rawDocType;
   if (filename && !/\.[a-z0-9]{1,8}$/i.test(filename) && docType) filename = `${filename}.${docType}`;
   const rawContent = args.content ?? args.text ?? args.code;
   const content = rawContent == null ? '' : String(rawContent);

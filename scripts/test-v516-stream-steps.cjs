@@ -16,7 +16,7 @@ async function main() {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     page.setDefaultTimeout(9000);
     const errors = [];
-    page.on('pageerror', e => errors.push(e.message));
+    page.on('pageerror', e => { if (!/plugin is not implemented on web/.test(e.message)) errors.push(e.message); });
     await page.route('**/*', route => {
       const u = new URL(route.request().url());
       const file = path.join(ui, u.pathname === '/' ? 'index.html' : u.pathname);

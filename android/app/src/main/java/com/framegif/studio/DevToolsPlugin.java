@@ -83,7 +83,7 @@ public class DevToolsPlugin extends Plugin {
 
     private static final String WORKSPACE_DIR = "dev_workspace";
     private static final String PROJECTS_PREFS = "dev_projects";
-    private static final int BINARY_MAX_BYTES = 8 * 1024 * 1024;
+    private static final int BINARY_MAX_BYTES = 32 * 1024 * 1024;
     private static final int READ_BINARY_MAX_BYTES = 24 * 1024 * 1024;
     // 当前调用作用的根目录：空 = 工作副本；有值 = 已登记的外部项目文件夹（由每次调用的 root 参数决定）
     private static final ThreadLocal<File> ACTIVE_ROOT = new ThreadLocal<>();
@@ -705,6 +705,23 @@ public class DevToolsPlugin extends Plugin {
         });
     }
 
+    /** 读取工作区内文本文件的原始内容（不截断行、不带行号），供 App 内预览 SVG/HTML 等产出物。 */
+    @PluginMethod
+    public void readWorkspaceText(final PluginCall call) {
+        bg(call, () -> {
+            File f = resolvePath(call.getString("path", ""), false);
+            if (!f.isFile()) return err("文件不存在：" + relPath(f));
+            if (f.length() > 4L * 1024 * 1024) return err("文件过大（>4MB），无法预览");
+            byte[] bytes = Files.readAllBytes(f.toPath());
+            if (isBinary(bytes)) return err("这是二进制文件，无法按文本预览：" + relPath(f));
+            JSObject ret = ok();
+            ret.put("path", relPath(f));
+            ret.put("text", new String(bytes, StandardCharsets.UTF_8));
+            ret.put("bytes", bytes.length);
+            return ret;
+        });
+    }
+
     // ------------------------------------------------------------------
     // grep
     // ------------------------------------------------------------------
@@ -1127,6 +1144,7 @@ public class DevToolsPlugin extends Plugin {
             String path = data.optString("path", data.optString("filename", "")).trim();
             String content = data.optString("content", "");
             String ext = data.optString("docType", "").trim().toLowerCase(Locale.ROOT);
+            String xlsxStyle = data.optString("xlsxStyle", "");
             boolean overwrite = data.optBoolean("overwrite", false);
             boolean openAfter = data.optBoolean("openAfter", false);
             boolean shareAfter = data.optBoolean("shareAfter", false);
@@ -1153,7 +1171,8 @@ public class DevToolsPlugin extends Plugin {
             int finalDot = title.lastIndexOf('.');
             String stem = finalDot > 0 ? title.substring(0, finalDot) : title;
             File generated = SimpleDocWriter.buildDocument(getContext(), ext, stem, content,
-                    "project-export-" + java.util.UUID.randomUUID().toString().replace("-", ""));
+                    "project-export-" + java.util.UUID.randomUUID().toString().replace("-", ""),
+                    "xlsx".equals(ext) ? xlsxStyle : "");
             boolean existed = target.exists();
             if (existed) {
                 String ts = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(new Date());
@@ -1190,6 +1209,42 @@ public class DevToolsPlugin extends Plugin {
             ret.put("filename", target.getName());
             ret.put("bytes", bytes.length);
             ret.put("chooserStarted", chooserStarted);
+            return ret;
+        });
+    }
+
+    /**
+     * 打开/分享当前工作区（工作副本或项目文件夹）里的产出文件，例如 write_file 生成的 index.html。
+     * 只允许工作区内的相对路径；打开前不复制文件，直接通过 FileProvider 授权给目标应用。
+     */
+    @PluginMethod
+    public void openWorkspaceFile(final PluginCall call) {
+        final boolean share = Boolean.TRUE.equals(call.getBoolean("share", false));
+        bg(call, () -> {
+            File target = resolvePath(call.getString("path", ""), false);
+            if (!target.isFile()) return err("文件不存在：" + relPath(target));
+            if (target.length() > 64L * 1024 * 1024) return err("文件过大，无法打开");
+            final String mime = SimpleDocWriter.mimeFor(target.getName());
+            boolean started = false;
+            Activity activity = getActivity();
+            if (activity != null) {
+                CountDownLatch done = new CountDownLatch(1);
+                AtomicReference<Boolean> began = new AtomicReference<>(false);
+                final File saved = target;
+                activity.runOnUiThread(() -> {
+                    try {
+                        began.set(SimpleDocWriter.showChooser(getContext().getApplicationContext(), null, saved, mime, share));
+                    } catch (Throwable ignored) {
+                    } finally {
+                        done.countDown();
+                    }
+                });
+                try { done.await(5, TimeUnit.SECONDS); } catch (Throwable ignored) {}
+                started = Boolean.TRUE.equals(began.get());
+            }
+            if (!started) return err(share ? "没有可用的应用来分享这个文件" : "没有可用的应用来打开这个文件");
+            JSObject ret = ok();
+            ret.put("chooserStarted", true);
             return ret;
         });
     }

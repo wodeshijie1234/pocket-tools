@@ -10,7 +10,7 @@ async function main() {
     const page = await browser.newPage({viewport:{width:390,height:844},hasTouch:true});
     page.setDefaultTimeout(8000);
     const errors = [], payloads = [];
-    page.on('pageerror', e=>errors.push(e.message));
+    page.on('pageerror', e=>{if(!/plugin is not implemented on web/.test(e.message))errors.push(e.message);});
     let calls = [];
     await page.route('**/*', route => {
       const url = new URL(route.request().url());

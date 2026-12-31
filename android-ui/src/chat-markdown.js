@@ -7,6 +7,11 @@ function escHtml(s) {
     .replace(/'/g, '&#39;');
 }
 
+// 「对话展示图片」关闭时（renderChatMarkdown 传入 images:false）：Markdown 图片不渲染成 <img>，改成可点的文字链接
+let allowImages = true;
+// 图片上的「保存 / 分享」小按钮（导出静态 HTML 时传 imageActions:false 不输出按钮）
+let allowImageActions = true;
+
 function renderInline(raw) {
   let s = escHtml(raw);
   // 1) Extract inline code first so *, _, ~, URLs inside code are untouched
@@ -19,9 +24,15 @@ function renderInline(raw) {
   s = s.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code class="md-inline-code">${code}</code>`));
 
   // 2) Markdown images ![alt](https://...)
-  s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt, url) =>
-    stash(`<img class="md-img" src="${url}" alt="${alt}" loading="lazy" />`)
-  );
+  s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt, url) => {
+    if (!allowImages) {
+      return stash(`<a class="md-link md-img-off" href="${url}" target="_blank" rel="noopener noreferrer">${alt || '查看图片'}</a>`);
+    }
+    const acts = allowImageActions
+      ? `<span class="md-img-acts"><button type="button" class="img-act-btn" data-img-save="1" aria-label="保存图片">保存</button><button type="button" class="img-act-btn" data-img-share="1" aria-label="分享图片">分享</button></span>`
+      : '';
+    return stash(`<span class="md-img-wrap"><img class="md-img" src="${url}" alt="${alt}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />${acts}</span>`);
+  });
 
   // 3) Extract Markdown links [label](https://...) into placeholders BEFORE bare-URL & italic rules
   //    so [https://a.com](https://a.com) never creates nested <a> tags and URLs with _/* stay intact!
@@ -82,11 +93,21 @@ function renderTable(lines) {
     return 'left';
   });
   const body = lines.slice(2).map(splitTableRow);
-  return `<div class="md-table-wrap"><table class="md-table"><thead><tr>${
-    head.map((h, i) => `<th style="text-align:${aligns[i] || 'left'}">${renderInline(h)}</th>`).join('')
+  // 长表格（≥6 行或 ≥4 列）右上角加「全屏查看」小按钮
+  const isLong = body.length >= 6 || head.length >= 4;
+  const fsBtn = isLong
+    ? `<button type="button" class="md-table-fs-btn" aria-label="全屏查看表格" title="全屏查看表格"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>`
+    : '';
+  // 单元格按文字长短给版式：短内容不折行（表头/数字/短语保持单行），长文本设最小宽度并换行，避免被挤成一字一行
+  const cellCls = (txt) => {
+    const plain = String(txt == null ? '' : txt).replace(/[*`~]/g, '').trim();
+    return plain.length <= 15 ? ' md-cell-s' : ' md-cell-l';
+  };
+  return `<div class="md-table-wrap${isLong ? ' is-long' : ''}"${isLong ? ' data-table-fs="1"' : ''}>${fsBtn}<div class="md-table-scroll"><table class="md-table"><thead><tr>${
+    head.map((h, i) => `<th class="${cellCls(h).trim()}" style="text-align:${aligns[i] || 'left'}">${renderInline(h)}</th>`).join('')
   }</tr></thead><tbody>${
-    body.map(r => `<tr>${head.map((_, i) => `<td style="text-align:${aligns[i] || 'left'}">${renderInline(r[i] ?? '')}</td>`).join('')}</tr>`).join('')
-  }</tbody></table></div>`;
+    body.map(r => `<tr>${head.map((_, i) => `<td class="${cellCls(r[i]).trim()}" style="text-align:${aligns[i] || 'left'}">${renderInline(r[i] ?? '')}</td>`).join('')}</tr>`).join('')
+  }</tbody></table></div></div>`;
 }
 
 function renderListItem(text, indent) {
@@ -250,6 +271,32 @@ function renderHtmlCard(code, isSvg) {
   + `</div>`;
 }
 
+// 模型用写文件工具生成 .svg（没在回复里直接贴 ```svg）时，App 自动把图渲染成同样的「SVG 预览」卡片
+export function renderStandaloneSvgCard(code, title = '') {
+  const src = String(code || '').trim();
+  if (!/<svg[\s>]/i.test(src)) return '';
+  const frameId = `ph-${++htmlFrameSeq}`;
+  const srcdoc = escHtml(buildHtmlSrcdoc(src, true, frameId));
+  const label = `SVG 预览${title ? ' · ' + title : ''}`;
+  return `<div class="md-html-card" data-lang="svg">`
+    + `<div class="md-html-head">`
+      + `<span class="md-html-badge">${escHtml(label)}</span>`
+      + `<div class="md-html-actions">`
+        + `<button type="button" class="md-html-tab active" data-html-tab="preview">预览</button>`
+        + `<button type="button" class="md-html-tab" data-html-tab="code">代码</button>`
+        + `<button type="button" class="md-html-act" data-html-fullscreen="1">全屏</button>`
+        + `<button type="button" class="md-html-act" data-html-save="1">保存</button>`
+        + `<button type="button" class="md-html-act" data-html-share="1">分享</button>`
+        + `<button type="button" class="md-code-copy" data-copy-code="1">复制</button>`
+      + `</div>`
+    + `</div>`
+    + `<div class="md-html-preview">`
+      + `<iframe class="md-html-frame" data-frame-id="${frameId}" sandbox="allow-scripts allow-forms allow-modals allow-popups" referrerpolicy="no-referrer" srcdoc="${srcdoc}"></iframe>`
+    + `</div>`
+    + `<pre class="md-html-code" hidden><code>${escHtml(src)}</code></pre>`
+  + `</div>`;
+}
+
 function isRenderableHtmlBlock(langRaw, code) {
   const lang = String(langRaw || '').trim().toLowerCase();
   const trimmed = String(code || '').trim();
@@ -273,26 +320,119 @@ function isRenderableHtmlBlock(langRaw, code) {
  */
 /**
  * 把历史消息里残留的文本工具调用标记（DSML / <tool_calls> / <invoke> / 竖线包标签名的
- * <｜tool_calls｜> 变体）清成一行占位，避免气泡里露原始标签。
+ * <｜tool_calls｜> 变体）以及模型从上下文学来的「[已调用工具]」占位文字一并删除，
+ * 避免气泡里露原始标签、也避免把占位符再喂给模型形成模仿循环。
  */
+// 模型自写的「工具名当标签名」XML 调用：<write_file><path>…</path><content>…</content></write_file>
+const NAMED_TOOL_TAGS = 'get_current_time|web_search|search_images|fetch_webpage|search_github_ai|parse_watermark_free|search_cinema|generate_image|check_service_monitor|manage_countdown|control_phone|read_device_data|schedule_task|save_file|generate_qrcode|manage_scoreboard|open_app_tool|read_file|read_office|grep|apply_patch|write_file|list_files|build_app|load_skill|manage_skill|save_memory|todo_write|manage_thread|list_checkpoints|restore_checkpoint|logcat|diagnose_app|screencap|run_adb';
+const NAMED_TOOL_OPEN_RE = new RegExp(`<\\s*\\/?(?:${NAMED_TOOL_TAGS})\\b`, 'i');
+const NAMED_TOOL_BLOCK_RE = new RegExp(`<\\s*(${NAMED_TOOL_TAGS})\\s*(?:\\s[^>]*)?>[\\s\\S]*?<\\/\\s*\\1\\s*>`, 'gi');
+
+// 模型偶发把工具返回 JSON 复述进正文：`read_file` + 空行 + `## 工具调用结果` + JSON（或 ```json 围栏）
+// 识别为「工具结果回显」并整段删掉，避免气泡里出现 {ok:true,path:...} 这种原始返回。
+const ECHO_HEAD_RE = /^[ \t]*(?:#{1,4}[ \t]*|\*\*)?(?:工具调用结果|工具返回结果|工具执行结果|工具结果)(?:\*\*)?[ \t]*[:：]?[ \t]*$/;
+const ECHO_TOOL_NAME_RE = /^[ \t]*[a-z][a-z0-9_]{1,40}[ \t]*$/;
+const ECHO_BRACKET_RE = /^[ \t]*【\s*工具[^】]*】/;
+
+function braceBalance(str) {
+  let depth = 0, inStr = false, esc = false;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === '{' || ch === '[') depth++;
+    else if (ch === '}' || ch === ']') depth--;
+  }
+  return depth;
+}
+
+export function stripToolResultEchoes(rawText) {
+  let s = String(rawText ?? '');
+  if (!/工具调用结果|工具返回结果|工具执行结果|工具结果|【\s*工具/.test(s)) return s;
+  const lines = s.split('\n');
+  const out = [];
+  let changed = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (ECHO_BRACKET_RE.test(line)) {
+      // 【工具 xxx】...{json} 形式：整行 + 后续未闭合的 JSON 一起删
+      changed = true;
+      let j = i;
+      let buf = line;
+      const startAt = Math.max(buf.indexOf('{'), buf.indexOf('['));
+      if (startAt >= 0 && braceBalance(buf.slice(startAt)) > 0) {
+        while (j + 1 < lines.length && braceBalance(buf) > 0) { j++; buf += '\n' + lines[j]; }
+      }
+      i = j;
+      continue;
+    }
+    if (ECHO_HEAD_RE.test(line)) {
+      // 只有标题后面真的跟着 JSON / 代码围栏才算回显
+      let j = i + 1;
+      while (j < lines.length && lines[j].trim() === '') j++;
+      if (j >= lines.length) { out.push(line); continue; }
+      const nxt = lines[j].trim();
+      const fenced = /^```/.test(nxt);
+      const jsonStart = /^[{[]/.test(nxt);
+      if (!fenced && !jsonStart) { out.push(line); continue; }
+      changed = true;
+      // 删除标题前紧邻的「工具名行」（例如 read_file）
+      let k = out.length - 1;
+      while (k >= 0 && out[k].trim() === '') k--;
+      if (k >= 0 && ECHO_TOOL_NAME_RE.test(out[k])) out.splice(k, 1);
+      if (fenced) {
+        j++;
+        while (j < lines.length && !/^```/.test(lines[j].trim())) j++;
+        if (j < lines.length) j++;
+        i = j - 1;
+        continue;
+      }
+      let buf = '';
+      for (; j < lines.length; j++) {
+        buf += lines[j] + '\n';
+        if (braceBalance(buf) <= 0) { j++; break; }
+      }
+      i = j - 1;
+      continue;
+    }
+    out.push(line);
+  }
+  if (!changed) return s;
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 export function stripToolMarkup(rawText) {
   let src = String(rawText ?? '').replace(/\r\n?/g, '\n');
-  if (!/DSML|<\s*\/?\s*[|｜]?\s*(?:tool_calls|invoke|parameter)\b/i.test(src)) return src;
+  // 先清掉「工具调用结果」回显（整段 JSON）
+  const noEcho = stripToolResultEchoes(src);
+  if (noEcho !== src) src = noEcho;
+  if (!/DSML|<\s*\/?\s*[|｜]?\s*(?:(?:tool_)?calls|invoke|parameter)\b|\[已调用工具\]/i.test(src) && !NAMED_TOOL_OPEN_RE.test(src)) return src;
   src = src
-    .replace(/&lt;(?=\s*\/?\s*[|｜]?\s*(?:DSML|tool_calls|invoke|parameter)\b)/gi, '<')
-    .replace(/<\s*(\/?)\s*[|｜]\s*(?=(?:DSML|tool_calls|invoke|parameter)\b)/gi, '<$1')
-    .replace(/(<\/?\s*(?:DSML|tool_calls|invoke|parameter)\b[^>]*?)\s*[|｜]\s*>/gi, '$1>');
+    .replace(/&lt;(?=\s*\/?\s*[|｜]?\s*(?:DSML|(?:tool_)?calls|invoke|parameter)\b)/gi, '<')
+    .replace(/<\s*(\/?)\s*[|｜]\s*(?=(?:DSML|(?:tool_)?calls|invoke|parameter)\b)/gi, '<$1')
+    .replace(/(<\/?\s*(?:DSML|(?:tool_)?calls|invoke|parameter)\b[^>]*?)\s*[|｜]\s*>/gi, '$1>');
   src = src
-    .replace(/<\s*\/?\s*DSML\s*[|｜][\s\S]*?<\s*\/\s*DSML\s*[|｜]\s*tool_calls\s*>/gi, '[已调用工具]')
-    .replace(/<\s*\/?\s*DSML\s*[|｜][\s\S]*$/i, '[已调用工具]')
-    .replace(/<tool_calls\s*>[\s\S]*?(?:<\/tool_calls\s*>|$)/gi, '[已调用工具]')
-    .replace(/<invoke\s+name\s*=\s*(?:"[^"]+"|'[^']+')\s*>[\s\S]*?(?:<\/invoke>|$)/gi, '[已调用工具]')
-    .replace(/<\s*\/?\s*(?:tool_calls|invoke|parameter)\b[^>]*>/gi, '')
+    .replace(NAMED_TOOL_BLOCK_RE, '')
+    .replace(new RegExp(`<\\s*\\/?(?:${NAMED_TOOL_TAGS})\\s*(?:\\s[^>]*)?>`, 'gi'), '')
+    .replace(/<\s*\/?\s*DSML\s*[|｜][\s\S]*?<\s*\/\s*DSML\s*[|｜]\s*tool_calls\s*>/gi, '')
+    .replace(/<\s*\/?\s*DSML\s*[|｜][\s\S]*$/i, '')
+    .replace(/<(?:tool_)?calls\s*>[\s\S]*?(?:<\/\s*(?:tool_)?calls\s*>|$)/gi, '')
+    .replace(/<invoke\s+name\s*=\s*(?:"[^"]+"|'[^']+')\s*>[\s\S]*?(?:<\/invoke>|$)/gi, '')
+    .replace(/<\s*\/?\s*(?:(?:tool_)?calls|invoke|parameter)\b[^>]*>/gi, '')
+    .replace(/^[ \t]*\[已调用工具\][ \t]*$/gm, '')
+    .replace(/\[已调用工具\]/g, '')
     .replace(/\n{3,}/g, '\n\n').trim();
-  return src;
+  return stripToolResultEchoes(src);
 }
 
 export function renderChatMarkdown(rawText, opts = {}) {
+  allowImages = opts?.images !== false;
+  allowImageActions = opts?.imageActions !== false;
   let src = String(rawText ?? '').replace(/\r\n?/g, '\n');
   if (!src.trim()) return '';
   // 历史消息/模型偶发：把 XML 风格的工具调用块 <tool_calls>…</tool_calls> / 裸 <invoke>…</invoke>
