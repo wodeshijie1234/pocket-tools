@@ -2356,6 +2356,39 @@ public class PhoneAgentPlugin extends Plugin {
         });
     }
 
+    /** 读取交付文件（下载/口袋妖怪 的缓存原文），供 App 内预览。 */
+    @PluginMethod
+    public void readDeliverable(PluginCall call) {
+        final String name = call.getString("filename", "").trim();
+        if (name.isEmpty() || name.contains("/") || name.contains("\\") || name.contains("..")) {
+            call.reject("无效文件名");
+            return;
+        }
+        IO.execute(() -> {
+            try {
+                Context ctx = getContext().getApplicationContext();
+                java.io.File file = new java.io.File(new java.io.File(ctx.getCacheDir(), "agent-docs"), name);
+                if (!file.isFile()) {
+                    call.reject("文件不存在");
+                    return;
+                }
+                if (file.length() > 4L * 1024 * 1024) {
+                    call.reject("文件过大（>4MB），无法预览");
+                    return;
+                }
+                byte[] bytes = java.nio.file.Files.readAllBytes(file.toPath());
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("filename", name);
+                ret.put("text", new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+                ret.put("bytes", bytes.length);
+                call.resolve(ret);
+            } catch (Throwable t) {
+                call.reject("读取失败：" + (t.getMessage() == null ? "未知错误" : t.getMessage()));
+            }
+        });
+    }
+
     @PluginMethod
     public void openDeliverable(PluginCall call) {
         final String name = call.getString("filename", "").trim();

@@ -705,6 +705,23 @@ public class DevToolsPlugin extends Plugin {
         });
     }
 
+    /** 读取工作区内文本文件的原始内容（不截断行、不带行号），供 App 内预览 SVG/HTML 等产出物。 */
+    @PluginMethod
+    public void readWorkspaceText(final PluginCall call) {
+        bg(call, () -> {
+            File f = resolvePath(call.getString("path", ""), false);
+            if (!f.isFile()) return err("文件不存在：" + relPath(f));
+            if (f.length() > 4L * 1024 * 1024) return err("文件过大（>4MB），无法预览");
+            byte[] bytes = Files.readAllBytes(f.toPath());
+            if (isBinary(bytes)) return err("这是二进制文件，无法按文本预览：" + relPath(f));
+            JSObject ret = ok();
+            ret.put("path", relPath(f));
+            ret.put("text", new String(bytes, StandardCharsets.UTF_8));
+            ret.put("bytes", bytes.length);
+            return ret;
+        });
+    }
+
     // ------------------------------------------------------------------
     // grep
     // ------------------------------------------------------------------

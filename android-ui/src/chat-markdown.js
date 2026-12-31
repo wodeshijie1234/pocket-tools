@@ -283,19 +283,19 @@ const NAMED_TOOL_BLOCK_RE = new RegExp(`<\\s*(${NAMED_TOOL_TAGS})\\s*(?:\\s[^>]*
 
 export function stripToolMarkup(rawText) {
   let src = String(rawText ?? '').replace(/\r\n?/g, '\n');
-  if (!/DSML|<\s*\/?\s*[|｜]?\s*(?:tool_calls|invoke|parameter)\b|\[已调用工具\]/i.test(src) && !NAMED_TOOL_OPEN_RE.test(src)) return src;
+  if (!/DSML|<\s*\/?\s*[|｜]?\s*(?:(?:tool_)?calls|invoke|parameter)\b|\[已调用工具\]/i.test(src) && !NAMED_TOOL_OPEN_RE.test(src)) return src;
   src = src
-    .replace(/&lt;(?=\s*\/?\s*[|｜]?\s*(?:DSML|tool_calls|invoke|parameter)\b)/gi, '<')
-    .replace(/<\s*(\/?)\s*[|｜]\s*(?=(?:DSML|tool_calls|invoke|parameter)\b)/gi, '<$1')
-    .replace(/(<\/?\s*(?:DSML|tool_calls|invoke|parameter)\b[^>]*?)\s*[|｜]\s*>/gi, '$1>');
+    .replace(/&lt;(?=\s*\/?\s*[|｜]?\s*(?:DSML|(?:tool_)?calls|invoke|parameter)\b)/gi, '<')
+    .replace(/<\s*(\/?)\s*[|｜]\s*(?=(?:DSML|(?:tool_)?calls|invoke|parameter)\b)/gi, '<$1')
+    .replace(/(<\/?\s*(?:DSML|(?:tool_)?calls|invoke|parameter)\b[^>]*?)\s*[|｜]\s*>/gi, '$1>');
   src = src
     .replace(NAMED_TOOL_BLOCK_RE, '')
     .replace(new RegExp(`<\\s*\\/?(?:${NAMED_TOOL_TAGS})\\s*(?:\\s[^>]*)?>`, 'gi'), '')
     .replace(/<\s*\/?\s*DSML\s*[|｜][\s\S]*?<\s*\/\s*DSML\s*[|｜]\s*tool_calls\s*>/gi, '')
     .replace(/<\s*\/?\s*DSML\s*[|｜][\s\S]*$/i, '')
-    .replace(/<tool_calls\s*>[\s\S]*?(?:<\/tool_calls\s*>|$)/gi, '')
+    .replace(/<(?:tool_)?calls\s*>[\s\S]*?(?:<\/\s*(?:tool_)?calls\s*>|$)/gi, '')
     .replace(/<invoke\s+name\s*=\s*(?:"[^"]+"|'[^']+')\s*>[\s\S]*?(?:<\/invoke>|$)/gi, '')
-    .replace(/<\s*\/?\s*(?:tool_calls|invoke|parameter)\b[^>]*>/gi, '')
+    .replace(/<\s*\/?\s*(?:(?:tool_)?calls|invoke|parameter)\b[^>]*>/gi, '')
     .replace(/^[ \t]*\[已调用工具\][ \t]*$/gm, '')
     .replace(/\[已调用工具\]/g, '')
     .replace(/\n{3,}/g, '\n\n').trim();

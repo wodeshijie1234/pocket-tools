@@ -1646,6 +1646,85 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     }
     return names;
   }
+  const OUTPUT_PREVIEWABLE = new Set(['svg', 'html', 'htm', 'md', 'markdown', 'txt', 'csv', 'json', 'js', 'css', 'xml', 'log']);
+  const OUTPUT_THUMBABLE = new Set(['svg', 'html', 'htm']);
+  function outputExt(name) { const m = /\.([a-z0-9]+)$/i.exec(String(name || '')); return m ? m[1].toLowerCase() : ''; }
+  async function readOutputText(item) {
+    const isWork = item.kind === 'workfile';
+    let text = '';
+    if (isWork) {
+      if (typeof DevTools.readWorkspaceText !== 'function') throw new Error('当前版本不支持 App 内预览');
+      const r = await DevTools.readWorkspaceText({ path: item.path, root: item.root || '' });
+      if (!r?.ok) throw new Error(r?.error || '读取失败');
+      text = String(r.text || '');
+    } else {
+      if (!hasPhoneAgent() || typeof PhoneAgent.readDeliverable !== 'function') throw new Error('当前环境无法读取该文件');
+      const r = await PhoneAgent.readDeliverable({ filename: item.filename });
+      if (!r?.ok) throw new Error(r?.error || '读取失败');
+      text = String(r.text || '');
+    }
+    return text;
+  }
+  function outputPreviewDoc(item, text) {
+    const ext = outputExt(item.filename || item.path);
+    if (ext === 'svg') {
+      return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%;background:#0f172a;overflow:hidden}body{display:flex;align-items:center;justify-content:center}svg{max-width:100%;max-height:100%;width:100%;height:100%}</style></head><body>${text}</body></html>`;
+    }
+    if (ext === 'html' || ext === 'htm') return text;
+    return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;background:#fff;color:#0f172a}body{padding:14px}pre{margin:0;white-space:pre-wrap;word-break:break-word;font:12.5px/1.55 ui-monospace,Menlo,Consolas,monospace}</style></head><body><pre>${esc(text)}</pre></body></html>`;
+  }
+  async function openOutputPreview(item) {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'html-fullscreen-modal output-preview-modal';
+    dlg.innerHTML = `<header class="html-fs-head"><strong>${esc(item.filename || '预览')}</strong>
+      <div class="html-fs-acts"><button type="button" class="html-fs-close" aria-label="关闭预览">关闭</button></div></header>
+      <div class="output-preview-body"><p class="output-preview-msg">加载中…</p></div>`;
+    const body = dlg.querySelector('.output-preview-body');
+    dlg.querySelector('.html-fs-close').onclick = () => dlg.close();
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
+    dlg.onclose = () => dlg.remove();
+    document.body.appendChild(dlg);
+    if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+    try {
+      const text = await readOutputText(item);
+      const ext = outputExt(item.filename || item.path);
+      if (ext === 'svg' || ext === 'html' || ext === 'htm') {
+        const frame = document.createElement('iframe');
+        frame.className = 'html-fs-frame output-preview-frame';
+        frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups');
+        frame.setAttribute('referrerpolicy', 'no-referrer');
+        frame.setAttribute('srcdoc', outputPreviewDoc(item, text));
+        body.replaceChildren(frame);
+      } else {
+        const pre = document.createElement('pre');
+        pre.className = 'output-preview-text';
+        pre.textContent = text;
+        body.replaceChildren(pre);
+      }
+    } catch (err) {
+      body.innerHTML = `<p class="output-preview-msg">${esc(err?.message || '无法读取该文件')}</p>`;
+    }
+  }
+  function hydrateOutputThumbs(scope) {
+    const boxes = scope?.querySelectorAll?.('.chat-deliv-thumb[data-thumb-pending]') || [];
+    for (const box of boxes) {
+      box.removeAttribute('data-thumb-pending');
+      const item = {
+        kind: box.dataset.thumbKind === 'workfile' ? 'workfile' : 'file',
+        path: box.dataset.thumbPath || '',
+        root: box.dataset.thumbRoot || '',
+        filename: box.dataset.thumbFile || ''
+      };
+      readOutputText(item).then(text => {
+        const frame = document.createElement('iframe');
+        frame.className = 'chat-deliv-thumb-frame';
+        frame.setAttribute('sandbox', 'allow-scripts');
+        frame.setAttribute('referrerpolicy', 'no-referrer');
+        frame.setAttribute('srcdoc', outputPreviewDoc(item, text));
+        box.replaceChildren(frame);
+      }).catch(() => { box.classList.add('is-failed'); box.textContent = '预览不可用'; });
+    }
+  }
   function collectWorkOutputs(m) {
     const out = [];
     for (const c of m?.toolCards || []) {
@@ -1672,19 +1751,32 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   }
   function outputCardHtml(item) {
     const isWork = item.kind === 'workfile';
+    const ext = outputExt(item.filename || item.path);
+    const previewable = OUTPUT_PREVIEWABLE.has(ext);
+    const thumbable = OUTPUT_THUMBABLE.has(ext);
     const sub = isWork ? `项目文件 · ${item.path || item.filename}` : '下载/口袋妖怪 · 点击直接打开或分享';
-    const acts = isWork
-      ? `<button type="button" class="chat-deliv-open" data-open-work="${esc(item.path)}" data-work-root="${esc(item.root)}">打开</button>
-         <button type="button" class="chat-deliv-share" data-share-work="${esc(item.path)}" data-work-root="${esc(item.root)}">分享</button>`
-      : `<button type="button" class="chat-deliv-open" data-open-deliv="${esc(item.filename)}">打开</button>
-         <button type="button" class="chat-deliv-share" data-share-deliv="${esc(item.filename)}">分享</button>`;
-    return `<div class="chat-deliv-card">
+    const rootAttr = isWork ? `data-work-root="${esc(item.root)}"` : '';
+    const previewAttr = isWork ? `data-preview-work="${esc(item.path)}" ${rootAttr}` : `data-preview-deliv="${esc(item.filename)}"`;
+    const openAttr = isWork ? `data-open-work="${esc(item.path)}" ${rootAttr}` : `data-open-deliv="${esc(item.filename)}"`;
+    const shareAttr = isWork ? `data-share-work="${esc(item.path)}" ${rootAttr}` : `data-share-deliv="${esc(item.filename)}"`;
+    const acts = `${previewable
+      ? `<button type="button" class="chat-deliv-open" ${previewAttr}>预览</button>`
+      : `<button type="button" class="chat-deliv-open" ${openAttr}>打开</button>`}
+         <button type="button" class="chat-deliv-share" ${shareAttr}>分享</button>`;
+    const row = `<div class="chat-deliv-row">
         <span class="chat-deliv-ico">${icon(FileText)}</span>
         <div class="chat-deliv-meta">
           <strong>${esc(item.filename)}</strong>
           <small>${esc(sub)}</small>
         </div>
         <div class="chat-deliv-acts">${acts}</div>
+      </div>`;
+    if (!thumbable) return `<div class="chat-deliv-card">${row}</div>`;
+    const thumbAttrs = isWork
+      ? `data-thumb-kind="workfile" data-thumb-path="${esc(item.path)}" data-thumb-root="${esc(item.root)}"`
+      : `data-thumb-kind="file" data-thumb-file="${esc(item.filename)}"`;
+    return `<div class="chat-deliv-card has-thumb">${row}
+        <div class="chat-deliv-thumb" data-thumb-pending="1" ${thumbAttrs} ${previewAttr}>${icon(FileText)}</div>
       </div>`;
   }
   function renderSavedFileCards(m) {
@@ -1695,6 +1787,14 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   }
   async function handleOutputAction(btn) {
     if (!hasPhoneAgent()) { showToast('请在手机 App 内打开或分享该文件', true); return; }
+    const pvWork = btn.dataset.previewWork || '';
+    const pvDeliv = btn.dataset.previewDeliv || '';
+    if (pvWork || pvDeliv) {
+      await openOutputPreview(pvWork
+        ? { kind: 'workfile', filename: pvWork.split('/').pop() || pvWork, path: pvWork, root: btn.dataset.workRoot || '' }
+        : { kind: 'file', filename: pvDeliv, path: '' });
+      return;
+    }
     const work = btn.dataset.openWork || btn.dataset.shareWork;
     if (work) {
       const share = Boolean(btn.dataset.shareWork);
@@ -1722,11 +1822,12 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     listEl.innerHTML = items.length
       ? items.map(outputCardHtml).join('')
       : '<p class="chat-outputs-empty">当前会话还没有产出物。助手在项目里生成文件后会出现在这里。</p>';
+    hydrateOutputThumbs(listEl);
     const closeBtn = dlg.querySelector('.chat-outputs-close');
     if (closeBtn) closeBtn.onclick = () => dlg.close();
     dlg.onclick = async e => {
       if (e.target === dlg) { dlg.close(); return; }
-      const btn = e.target.closest('[data-open-work],[data-share-work],[data-open-deliv],[data-share-deliv]');
+      const btn = e.target.closest('[data-preview-work],[data-preview-deliv],[data-open-work],[data-share-work],[data-open-deliv],[data-share-deliv]');
       if (btn) await handleOutputAction(btn);
     };
     if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
@@ -2032,6 +2133,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     if (follow) scrollToEnd(list);
   }
   function controls(root,st,t) {
+    hydrateOutputThumbs(root);
     const d=draft(t), run=pending.get(t.id);
     const busy=d.loading || !!(run && !run.task);
     for (const btn of root.querySelectorAll('[data-retry-msg]')) btn.disabled=!!run || d.loading;
@@ -2256,7 +2358,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const chatToolSchemas = effMode === 'plan'
         ? enabledToolSchemas.filter(t=>PLAN_MODE_TOOL_NAMES.includes(t.function?.name))
         : enabledToolSchemas.concat(effMode === 'ask' ? [] : mcpTools);
-      const MAX_TOOL_ROUNDS = 6;
+      const MAX_TOOL_ROUNDS = 12;
       let placeholderNudged = false;
 
       for (let round = 0; round <= MAX_TOOL_ROUNDS + 1; round++) {
@@ -2383,7 +2485,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           loopMessages.push({
             role: 'assistant',
             content: cleanedText || '',
-            tool_calls: toolCalls
+            tool_calls: toolCalls,
+            // 该中转站（thinking 开启时）要求带 tool_calls 的 assistant 消息必须回传 reasoning_content，否则 400
+            reasoning_content: result.reasoning || reply.reasoning || ''
           });
         } else {
           loopMessages.push({ role: 'assistant', content: cleanedText || result.text || '' });
@@ -3120,7 +3224,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         }
         return;
       }
-      const delivBtn=e.target.closest('[data-open-deliv],[data-share-deliv],[data-open-work],[data-share-work]');
+      const delivBtn=e.target.closest('[data-preview-work],[data-preview-deliv],[data-open-deliv],[data-share-deliv],[data-open-work],[data-share-work]');
       if (delivBtn) { await handleOutputAction(delivBtn); return; }
       const schedChip=e.target.closest('[data-open-sched]');
       if (schedChip) {

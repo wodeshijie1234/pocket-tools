@@ -394,7 +394,7 @@ export const CHAT_TOOL_SCHEMAS = [
     type: 'function',
     function: {
       name: 'read_file',
-      description: '读取工作副本（或项目组话题对应的项目文件夹）内的文本文件，返回带行号的内容。只接受相对路径，不能越出工作副本或当前项目根；单次最多返回约 200KB。',
+      description: '读取工作副本（或项目组话题对应的项目文件夹）内的文本文件，返回带行号的内容。只接受相对路径，不能越出工作副本或当前项目根；单次最多返回约 200KB。读整份文件请一次把 limit 设大（如 2000 行），不要分段反复重读同一文件；要修改文件时，读完必要内容就尽快用 apply_patch/write_file 动手。',
       parameters: {
         type: 'object',
         properties: {
@@ -698,7 +698,7 @@ export const FALLBACK_TOOL_PROMPT = [
 const DSML_OPEN = /<\s*[|｜]\s*DSML\s*[|｜]\s*/i;
 const DSML_BLOCK_RE = /<\s*[|｜]?\s*DSML\s*[|｜]?\s*tool_calls\s*>([\s\S]*?)<\s*\/\s*[|｜]?\s*DSML\s*[|｜]?\s*tool_calls\s*>/gi;
 // 也识别「竖线包标签名」的变体：<｜tool_calls｜>…</｜invoke｜>（DeepSeek 内部格式泄漏）
-const PIPE_TAG_OPEN = /<\s*[|｜]\s*(?:tool_calls|invoke|parameter)\b/i;
+const PIPE_TAG_OPEN = /<\s*[|｜]\s*(?:(?:tool_)?calls|invoke|parameter)\b/i;
 // 也识别「工具名当标签名」的 XML 变体（模型自写）：
 //   <write_file><path>projects/x/index.html</path><content>…</content></write_file>
 const NAMED_TAG_SRC = Object.keys(CHAT_TOOL_META).join('|');
@@ -733,14 +733,14 @@ function parseNamedTagCalls(norm) {
 function hasTextToolMarkup(txt) {
   const s = String(txt || '');
   return /DSML/i.test(s) || PIPE_TAG_OPEN.test(s) || NAMED_TAG_OPEN.test(s)
-    || /&lt;\s*\/?\s*[|｜]?\s*(?:tool_calls|invoke|parameter)\b/i.test(s)
-    || /<\s*\/?\s*(?:tool_calls|invoke|parameter)\b[^>]*>/i.test(s);
+    || /&lt;\s*\/?\s*[|｜]?\s*(?:(?:tool_)?calls|invoke|parameter)\b/i.test(s)
+    || /<\s*\/?\s*(?:(?:tool_)?calls|invoke|parameter)\b[^>]*>/i.test(s);
 }
 function normalizeDsmlTags(txt) {
   return String(txt || '')
     .replace(/<\s*(\/?)\s*[|｜]\s*DSML\s*[|｜]\s*/gi, '<$1')
-    .replace(/<\s*(\/?)\s*[|｜]\s*(?=(?:tool_calls|invoke|parameter)\b)/gi, '<$1')
-    .replace(/(<\/?\s*(?:DSML)?(?:tool_calls|invoke|parameter)\b[^>]*?)\s*[|｜]\s*>/gi, '$1>');
+    .replace(/<\s*(\/?)\s*[|｜]\s*(?=(?:(?:tool_)?calls|invoke|parameter)\b)/gi, '<$1')
+    .replace(/(<\/?\s*(?:DSML)?(?:(?:tool_)?calls|invoke|parameter)\b[^>]*?)\s*[|｜]\s*>/gi, '$1>');
 }
 function parseDsmlTextCalls(raw) {
   const calls = [];
@@ -751,7 +751,7 @@ function parseDsmlTextCalls(raw) {
   }
   const norm = normalizeDsmlTags(txt);
   // 块：<tool_calls>…</tool_calls>
-  const blockRe = /<tool_calls\s*>([\s\S]*?)(?:<\/tool_calls\s*>|$)/gi;
+  const blockRe = /<(?:tool_)?calls\s*>([\s\S]*?)(?:<\/\s*(?:tool_)?calls\s*>|$)/gi;
   let bm; let idx = 0;
   while ((bm = blockRe.exec(norm)) !== null) {
     const body = bm[1] || '';
@@ -807,10 +807,10 @@ function parseDsmlTextCalls(raw) {
   // 展示文本：把整段工具调用块清掉（基于归一化后的 norm，兼容 <｜tool_calls｜> 竖线变体）
   let cleaned = norm
     .replace(namedTagRe(), '')
-    .replace(/<tool_calls\s*>[\s\S]*?(?:<\/tool_calls\s*>|$)/gi, '')
+    .replace(/<(?:tool_)?calls\s*>[\s\S]*?(?:<\/\s*(?:tool_)?calls\s*>|$)/gi, '')
     .replace(/<invoke\s+name[\s\S]*?(?:<\/invoke>|$)/gi, '')
-    .replace(/<\s*\/?\s*(?:tool_calls|invoke|parameter)\b[^>]*>[\s\S]*?<\s*\/\s*(?:tool_calls|invoke|parameter)\s*>/gi, '')
-    .replace(/<\s*\/?\s*(?:tool_calls|invoke|parameter)\b[^>]*>/gi, '');
+    .replace(/<\s*\/?\s*(?:(?:tool_)?calls|invoke|parameter)\b[^>]*>[\s\S]*?<\s*\/\s*(?:(?:tool_)?calls|invoke|parameter)\s*>/gi, '')
+    .replace(/<\s*\/?\s*(?:(?:tool_)?calls|invoke|parameter)\b[^>]*>/gi, '');
   return { calls, cleanedText: cleaned.replace(/\n{3,}/g, '\n\n').trim() };
 }
 
