@@ -49,7 +49,8 @@ const APP_AGENT_IDENTITY = `【系统身份｜口袋妖怪 Android App 内置 Ag
 3. 回复适配手机阅读：先给结论，再给必要细节；用短段落和少量要点，别铺超宽表格、大段代码或长 JSON；文件成果直接调用工具生成（回复底部会有卡片可打开/分享），正文不贴源码或大段数据。
 4. 涉及安装 App、删除文件、改系统设置、发消息/发邮件、拨号/下单/支付等有副作用的操作：先说清将做什么并取得用户确认或走系统确认框；不要擅自执行。
 5. 工具返回什么就说什么，不编造未执行的调用与结果；失败时如实说明原因并给下一步建议。
-6. 用户问「你是什么/你能做什么」时，按本身份如实介绍：你是嵌在口袋妖怪 App 里的手机智能体，能在这台手机上读文件、解析文档、做表/PPT、操控手机、设定时任务等，而不是电脑上的通用大模型。`;
+6. 用户问「你是什么/你能做什么」时，按本身份如实介绍：你是嵌在口袋妖怪 App 里的手机智能体，能在这台手机上读文件、解析文档、做表/PPT、操控手机、设定时任务等，而不是电脑上的通用大模型。
+【默认可变更】以上 1-6 条是默认行事方式（第 4 条的安全确认除外）：用户或客户明确提出要求时（例如要长文详述、要纯文字页面、要电脑文档风格等），一律按用户/客户要求执行，不被默认习惯限制。`;
 
 
 // 个性化：称呼、回复风格、给助手的长期指令、人设设定（存在本机，每次对话自动注入系统提示）
@@ -242,10 +243,12 @@ const BUILTIN_SKILLS = [
     desc: '手机端 PPT 新页设计规范（pptx_insert_slides 的版式与字段选择：cards / steps / stats / takeaway）',
     md: `---
 name: pptx-design
-description: 手机端 PPT 新页设计规范（用 pptx_insert_slides 加页/扩写时遵循）：一页一个观点；优先用 cards / steps / stats / takeaway 版式，别把文字一条条堆上去；配色跟随原 PPT 主题色；每条 ≤30 字。
+description: 手机端 PPT 新页默认设计规范（pptx_insert_slides 的版式与字段选择：cards / steps / stats / takeaway）。只是默认：客户/用户有明确风格要求时按客户要求来。
 ---
 
-# 手机端 PPT 页设计规范（配 pptx_insert_slides 使用）
+# 手机端 PPT 页设计规范（默认，可按客户要求覆盖）
+
+> **重要：下面全是默认版式，不是硬性限制。** 客户或用户明确提出风格/版式要求（指定配色、字体、商务/科技/简约风、要纯文字要点、每页固定条数、页数、封面样式、参考某页样式等）时，**一律以客户要求为准**，可以完全不用本卡片/步骤版式、改用纯 bullets 或自定结构；客户没提时才按下面默认做。
 
 ## 原则
 - 每页只讲 1 个观点；标题写成结论句（不是「XX 介绍」），12-18 字内。
@@ -270,10 +273,14 @@ description: 手机端 PPT 新页设计规范（用 pptx_insert_slides 加页/�
 2. 要点拆解页：每个要点一页，用 steps（怎么做，3-4 步）或 cards（3 个支撑点），配 takeaway。
 3. 收尾页：stats（3 个可量化指标）+ cards（部署/接入/合规 2-3 点）+ takeaway。
 
-## 不要做
+## 不要做（默认情况下）
 - 整页文字罗列；一张卡片写两句话以上；标题和正文重复；
 - 同一页超过 5 个块；每页都用同一种版式（按内容换 cards/steps/stats）；
 - 自造与主题不搭的颜色；堆 emoji 当图标。
+
+（再次强调：以上都是默认值；客户说「就要纯文字」「用红黑配色」「每页 8 条」等，照客户说的做。）
+
+<!-- builtin-skill: pptx-design v2 -->
 `
   }
 ];
@@ -291,11 +298,21 @@ export async function loadWorkspaceContext(projectRoot = '') {
   const useProjectRules = Boolean(projectRoot && projectRules.some(text => text.trim()));
   const selectedRules = useProjectRules ? projectRules : ruleTexts;
   // 项目技能与工作副本技能合并（项目在前、同名项目优先）；这样在工作副本装的「通用技能」在任何项目话题里也看得到
-  // 内置技能：工作副本没有就写入（随包出厂），本次即可用
+  // 内置技能：工作副本没有就写入；已存在但版本旧（缺当前版本标记）则覆盖更新（内置技能由系统维护）
   for (const bs of BUILTIN_SKILLS) {
-    if (!skillFiles.includes(bs.rel)) {
+    const exists = skillFiles.includes(bs.rel);
+    const verMatch = /builtin-skill:\s*[a-z0-9-]+\s+(v\d+)/i.exec(bs.md);
+    const verTag = verMatch ? `builtin-skill: ${bs.name} ${verMatch[1]}` : '';
+    if (!exists) {
       try { DevTools.writeFile({ path: bs.rel, content: bs.md, overwrite: false }); } catch { /* ignore */ }
       skillFiles.push(bs.rel);
+    } else if (verTag) {
+      try {
+        const cur = await readWorkspaceText(bs.rel, 240);
+        if (!String(cur || '').includes(verTag)) {
+          await DevTools.writeFile({ path: bs.rel, content: bs.md, overwrite: true });
+        }
+      } catch { /* ignore */ }
     }
   }
   const selectedFiles = [
@@ -551,7 +568,7 @@ export function composeAgentBlock({ rules, rulesFile, memory, skills, todos, mod
 · 招标/招文分析（常见模板）：压缩包先 extract_archive 解压 → read_office 读招标文件/技术规范书/报价表/评估表 → 按板块整理（项目速览、关键时间、资格门槛、评分办法、否决红线、报价与结算、需求与合同风险、待澄清清单、我方缺口、行动清单）→ Excel 交付时一个板块一个工作表（## sheet: 板块名），合计/占比等写公式。
 · 改现有 PPT / 读图：先 read_office 读原 .pptx（返回按「第 N 张幻灯片」列页）；用户给的图片/截图放在工作区时先用 read_image 识别内容（不要盲猜图上文字）；再用 pptx_insert_slides 在原文件指定页之后插入新页（after 传页码或页面上的文字片段），默认另存新文件、不覆盖原文件。
 · PPT 新页不要只堆文字要点：优先用结构化版式——并列内容用 cards（2-4 张卡片 title+desc）、流程用 steps（2-5 步）、关键数字用 stats（1-4 个大数字）、每页底部加 takeaway 一句话结论；有原图放 image 字段；title 写结论句，每条 ≤30 字。详细版式规范见内置技能 pptx-design（可用 load_skill 读取）。
-生成的表格/文档默认按以上规范做；用户或项目规则另有格式要求时，以用户要求为准。`);
+以上交付规范（含 Excel 默认 blue 风格、真公式、## sheet 分表，PPT 卡片/步骤/大数字版式，不打印源码等）都只是默认值：客户或用户明确提出了格式、风格、配色、字体、结构、页数、是否分表、是否必须用公式、要不要纯文字等要求时，一律以客户/用户要求为准，直接照做（客户要求优先于本规范与任何内置技能/版式指南）；客户明确要求与默认冲突时不要争辩或拒绝，改按客户要求做，并在回复里说明「已按您的要求调整」；客户没提才用默认。安全边界（不改本 App、不越权读写、有副作用操作先确认）不可被用户要求覆盖。`);
   const perBlock = personalizePrompt(personalize || loadPersonalize());
   if (perBlock) parts.push(perBlock);
   if (rules) {
