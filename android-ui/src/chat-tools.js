@@ -492,7 +492,7 @@ export const CHAT_TOOL_SCHEMAS = [
     type: 'function',
     function: {
       name: 'html_to_pptx',
-      description: '把当前工作区里的 HTML 幻灯片（网页版 PPT：每页一个 section.slide，含 eyebrow/标题/导语/要点/主 SVG 动画）转换成真正可编辑、可打开的 .pptx 文件，保存到工作区并返回文件卡片（可直接打开或分享）。自动提取每页文字排版成 ppT（深/浅色跟随页面主题），主 SVG 光栅化成图片插入。用户说「转成 pptx / 生成真正的 PPT 文件 / 导出 PowerPoint」时调用；也适合任意带标题与段落的 HTML 页面（整页转成单张幻灯片）。',
+      description: '把当前工作区里的 HTML 幻灯片（网页版 PPT：每页一个 section.slide，含 eyebrow/标题/导语/要点/主 SVG 动画）转换成真正可编辑、可打开的 .pptx 文件，保存到工作区并返回文件卡片（可直接打开或分享）。自动提取每页文字排版成 PPT（深/浅色跟随页面主题）；主 SVG 里若有 SMIL 动画（animate/animateTransform）会按时间轴录制成循环 GIF 插入，尽量保留动效（PowerPoint 放映时会自动播放），没有动画的插静帧 PNG。用户说「转成 pptx / 生成真正的 PPT 文件 / 导出 PowerPoint」时调用；也适合任意带标题与段落的 HTML 页面（整页转成单张幻灯片）。',
       parameters: {
         type: 'object',
         properties: {
@@ -2704,7 +2704,7 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
         const kb = Math.max(1, Math.round((wr.bytes || 0) / 1024));
         return {
           ok: true,
-          summary: `已生成 ${wp}（${conv.slideCount} 页，${kb} KB）`,
+          summary: `已生成 ${wp}（${conv.slideCount} 页${conv.animatedCount ? `，${conv.animatedCount} 页带动画` : ''}，${kb} KB）`,
           result: { ok: true, path: wp, slides: conv.slideCount, bytes: wr.bytes || 0, pages: conv.slides.map(x => x.title).slice(0, 12) },
           card: { kind: 'workfile', filename: wp.split('/').pop() || wp, path: wp, root: root || '', bytes: wr.bytes || 0 }
         };
