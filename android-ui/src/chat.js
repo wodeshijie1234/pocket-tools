@@ -849,7 +849,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       <header class="thread-head">
         <h3 data-sheet-title>会话列表</h3>
         <div class="thread-head-actions">
-          <button type="button" class="text-btn" data-toggle-select>多选</button>
+          <button type="button" class="text-btn" data-toggle-select hidden>完成</button>
           <button type="button" data-close aria-label="关闭">${icon(X)}</button>
         </div>
       </header>
@@ -953,7 +953,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       if (rc) rc.textContent=recentItems.length?String(recentItems.length):'';
       if (vc) vc.textContent=voiceItems.length?String(voiceItems.length):'';
       batchBar.hidden=!selectMode;
-      toggleBtn.textContent=selectMode?'完成':'多选';
+      toggleBtn.hidden=!selectMode;
+      toggleBtn.textContent='完成';
       titleEl.textContent=selectMode?`已选 ${selectedIds.size} 项`:'会话列表';
       for (const [key, items, name] of [['chat', chatItems, '对话'], ['recent', recentItems, '任务'], ['voice', voiceItems, '语音']]) {
         const allChecked=items.length>0 && items.every(t=>selectedIds.has(t.id));
@@ -1097,7 +1098,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           };
           return;
         }
-        row.querySelector('[data-thread]').onclick=()=>openThread(st,t);
+        row.querySelector('[data-thread]').onclick=()=>{ if (Date.now() < lpGuardUntil) return; openThread(st,t); };
         row.querySelector('[data-row-menu]').onclick=(e)=>{ e.stopPropagation(); openMoreMenu('thread', t, container, i, e.currentTarget); };
       });
       const moreBtn=container.querySelector('[data-more-group]');
@@ -1239,10 +1240,40 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     }
 
     toggleBtn.onclick=()=>{
-      selectMode=!selectMode;
+      // 多选态下「完成」退出
+      selectMode=false;
       selectedIds.clear();
       redraw();
     };
+    // 长按任意列表项（会话行）进入多选，并选中该项；不再用顶部「多选」按钮
+    let lpTimer=null, lpStart=null, lpGuardUntil=0;
+    const rowIdOf=(el)=>{ const b=el && el.closest ? el.closest('.thread-row [data-thread]') : null; return b ? b.dataset.thread : ''; };
+    dialog.addEventListener('touchstart',(e)=>{
+      if (selectMode) return;
+      const id=rowIdOf(e.target);
+      if (!id) return;
+      const t=e.touches[0];
+      lpStart={x:t.clientX,y:t.clientY,id};
+      clearTimeout(lpTimer);
+      lpTimer=setTimeout(()=>{
+        if (!lpStart) return;
+        lpGuardUntil=Date.now()+600;
+        try{navigator.vibrate?.(25);}catch{}
+        selectMode=true;
+        selectedIds.clear();
+        selectedIds.add(lpStart.id);
+        lpStart=null;
+        redraw();
+      },480);
+    },{passive:true});
+    dialog.addEventListener('touchmove',(e)=>{
+      if(!lpStart) return;
+      const t=e.touches[0];
+      if(Math.hypot(t.clientX-lpStart.x,t.clientY-lpStart.y)>12){ clearTimeout(lpTimer); lpStart=null; }
+    },{passive:true});
+    const lpEnd=()=>{ clearTimeout(lpTimer); lpStart=null; };
+    dialog.addEventListener('touchend',lpEnd,{passive:true});
+    dialog.addEventListener('touchcancel',lpEnd,{passive:true});
     for (const grpBtn of dialog.querySelectorAll('[data-select-group]')) {
       grpBtn.onclick=()=>{
         const grp=grpBtn.dataset.selectGroup;
