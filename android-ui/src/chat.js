@@ -2276,6 +2276,19 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const im = await loadImageUrl(ctxInfo.svgDataUrl);
       const u = im ? await snapshotRaster(im, marks) : '';
       if (u) out.push(u);
+    } else if (ctxInfo.kind === 'xlsx' && ctxInfo.xlsxGrid) {
+      for (const mk of marks) {
+        if (out.length >= 4) break;
+        const sh = ctxInfo.xlsxGrid.sheets.find(x => x.name === mk.sheet);
+        if (!sh) continue;
+        if (mk.type === 'cells') {
+          const u = await snapshotXlsxRange(sh, mk);
+          if (u) out.push(u);
+        } else if (mk.type === 'sheet') {
+          const u = await snapshotXlsxRange(sh, { sheet: mk.sheet, r1: 0, c1: 0, r2: Math.min(15, sh.rowCount - 1), c2: Math.min(7, sh.colCount - 1) });
+          if (u) out.push(u);
+        }
+      }
     }
     return out.filter(Boolean).slice(0, 6);
   }
@@ -2351,12 +2364,22 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         const r = await op.parseDocx(u8);
         if (!r?.ok) throw new Error('解析失败');
         body.replaceChildren(frameDoc(docxHtmlDoc(r.html || `<pre>${esc(r.text || '')}</pre>`)));
+      } else if (ext === 'docx') {
+        const u8 = await readBin();
+        const op = await import('./office-parse.js');
+        const r = await op.parseDocx(u8);
+        if (!r?.ok) throw new Error('解析失败');
+        body.replaceChildren(frameDoc(docxHtmlDoc(r.html || `<pre>${esc(r.text || '')}</pre>`)));
       } else if (ext === 'xlsx' || ext === 'xlsm') {
         const u8 = await readBin();
         const op = await import('./office-parse.js');
-        const r = await op.parseXlsx(u8, { maxRows: 500, maxCols: 40 });
+        const r = await op.parseXlsxGrid(u8, { maxRows: 200, maxCols: 30 });
         if (!r?.ok) throw new Error('解析失败');
-        body.replaceChildren(frameDoc(xlsxSheetsDoc(r.sheets || [])));
+        const gridView = buildXlsxGridDom(r);
+        const holder = document.createElement('div');
+        holder.className = 'viewer-scroll xlsx-viewer';
+        holder.appendChild(gridView.el);
+        body.replaceChildren(holder);
       } else if (ext === 'pptx' || ext === 'pptm') {
         const u8 = await readBin();
         const pv = await import('./pptx-viewer.js');
@@ -2517,6 +2540,124 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     syncCnt();
   }
 
+  // ===== Excel 网格预览（仿原生表格：列标/行号/合并单元格/列宽）+ 单元格标记 =====
+  function colName(c) {
+    let n = c + 1, s = '';
+    while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); }
+    return s;
+  }
+  function xlsxRangeText(mk) {
+    const a = colName(mk.c1) + (mk.r1 + 1);
+    const b = colName(mk.c2) + (mk.r2 + 1);
+    return a === b ? a : `${a}:${b}`;
+  }
+  // 返回 { el, get sheet, refresh, sheetData, gridWrap, setSheet(name) }
+  function buildXlsxGridDom(grid, opts = {}) {
+    const wrap = document.createElement('div');
+    wrap.className = 'xlsx-view';
+    const tabs = document.createElement('div');
+    tabs.className = 'xlsx-tabs';
+    const gridWrap = document.createElement('div');
+    gridWrap.className = 'xlsx-grid-wrap';
+    wrap.appendChild(tabs);
+    wrap.appendChild(gridWrap);
+    let cur = opts.sheetName && grid.sheets.some(s => s.name === opts.sheetName) ? opts.sheetName : (grid.sheets[0] ? grid.sheets[0].name : '');
+    const renderSheet = () => {
+      tabs.innerHTML = grid.sheets.map(sh => `<button type="button" class="xlsx-tab${sh.name === cur ? ' is-on' : ''}" data-xlsx-sheet="${esc(sh.name)}">${esc(sh.name)}</button>`).join('');
+      const sh = grid.sheets.find(x => x.name === cur) || grid.sheets[0];
+      if (!sh) { gridWrap.innerHTML = '<p class="xlsx-empty">（空工作簿）</p>'; return; }
+      const rows = sh.rows || [];
+      let colCount = 0;
+      for (const r of rows) if (r.length > colCount) colCount = r.length;
+      colCount = Math.max(colCount, Math.min(sh.colCount || 0, 60));
+      const colW = (c) => { const w = (sh.cols && sh.cols[c]) || 0; return Math.max(64, Math.min(260, Math.round((w || 9) * 8 + 16))); };
+      const mergeAt = new Map(), covered = new Set();
+      for (const m of (sh.merges || [])) {
+        mergeAt.set(m.r + ':' + m.c, m);
+        for (let rr = m.r; rr < m.r + m.rs; rr++) for (let cc = m.c; cc < m.c + m.cs; cc++) if (!(rr === m.r && cc === m.c)) covered.add(rr + ':' + cc);
+      }
+      let html = '<table class="xlsx-table"><thead><tr><th class="xlsx-corner"></th>';
+      for (let c = 0; c < colCount; c++) html += `<th class="xlsx-colhead" data-col="${c}" style="width:${colW(c)}px;min-width:${colW(c)}px">${colName(c)}</th>`;
+      html += '</tr></thead><tbody>';
+      for (let r = 0; r < rows.length; r++) {
+        html += `<tr><th class="xlsx-rowhead">${r + 1}</th>`;
+        for (let c = 0; c < colCount; c++) {
+          if (covered.has(r + ':' + c)) continue;
+          const m = mergeAt.get(r + ':' + c);
+          const v = rows[r] && rows[r][c] != null ? rows[r][c] : '';
+          const num = v !== '' && /^-?[\d,]+(\.\d+)?%?$/.test(String(v).trim());
+          const span = m ? ` rowspan="${m.rs}" colspan="${m.cs}"` : '';
+          html += `<td class="xlsx-cell${num ? ' is-num' : ''}" data-r="${r}" data-c="${c}"${span}>${esc(v)}</td>`;
+        }
+        html += '</tr>';
+      }
+      html += '</tbody></table>';
+      if (sh.truncated) html += `<p class="xlsx-trunc">仅显示前 ${rows.length} 行 × ${colCount} 列（原表 ${sh.rowCount} 行 × ${sh.colCount} 列）</p>`;
+      gridWrap.innerHTML = html;
+      if (typeof opts.afterRender === 'function') { try { opts.afterRender(sh, gridWrap); } catch { /* ignore */ } }
+    };
+    tabs.onclick = (e) => {
+      const b = e.target.closest('[data-xlsx-sheet]');
+      if (!b) return;
+      cur = b.dataset.xlsxSheet;
+      renderSheet();
+      if (typeof opts.onSheetChange === 'function') { try { opts.onSheetChange(cur, grid.sheets.find(x => x.name === cur)); } catch { /* ignore */ } }
+    };
+    renderSheet();
+    return {
+      el: wrap, gridWrap,
+      get sheet() { return cur; },
+      sheetData: () => grid.sheets.find(x => x.name === cur),
+      setSheet: (name) => { cur = name; renderSheet(); },
+      refresh: renderSheet
+    };
+  }
+
+  // Excel 标记范围截图（canvas 画一个小表格 + 标记框），供模型按图定位
+  async function snapshotXlsxRange(sh, mk) {
+    if (!sh) return '';
+    const r1 = Math.max(0, Math.min(mk.r1 || 0, sh.rows.length - 1)), r2 = Math.max(r1, Math.min(mk.r2 != null ? mk.r2 : r1, sh.rows.length - 1));
+    const c1 = Math.max(0, Math.min(mk.c1 || 0, 60)), c2 = Math.max(c1, Math.min(mk.c2 != null ? mk.c2 : c1, 60));
+    const rowsN = Math.min(r2 - r1 + 1, 16), colsN = Math.min(c2 - c1 + 1, 8);
+    const cw = 120, rh = 34, hw = 44, hh = 30, pad = 10;
+    const W = Math.round(hw + colsN * cw + pad * 2), H = Math.round(hh + rowsN * rh + pad * 2 + 46);
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const ctx = c.getContext('2d');
+    if (!ctx) return '';
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+    ctx.font = '600 13px "Noto Sans SC","Microsoft YaHei",sans-serif';
+    ctx.fillStyle = '#475569'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#f1f5f9'; ctx.fillRect(pad, pad, hw + colsN * cw + 2, hh);
+    ctx.fillRect(pad, pad, hw + 2, hh + rowsN * rh + 2);
+    ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1;
+    for (let cc = 0; cc <= colsN; cc++) { const x = pad + hw + cc * cw + 0.5; ctx.beginPath(); ctx.moveTo(x, pad); ctx.lineTo(x, pad + hh + rowsN * rh); ctx.stroke(); }
+    for (let rr = 0; rr <= rowsN; rr++) { const y = pad + hh + rr * rh + 0.5; ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(pad + hw + colsN * cw, y); ctx.stroke(); }
+    ctx.fillStyle = '#475569'; ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(248,250,252,0.95)'; ctx.fillRect(pad + hw, pad, colsN * cw, hh); ctx.fillRect(pad, pad + hh, hw, rowsN * rh);
+    ctx.fillStyle = '#475569';
+    for (let cc = 0; cc < colsN; cc++) ctx.fillText(colName(c1 + cc), pad + hw + cc * cw + cw / 2, pad + hh / 2);
+    for (let rr = 0; rr < rowsN; rr++) ctx.fillText(String(r1 + rr + 1), pad + hw / 2, pad + hh + rr * rh + rh / 2);
+    ctx.textAlign = 'left';
+    for (let rr = 0; rr < rowsN; rr++) {
+      for (let cc = 0; cc < colsN; cc++) {
+        const v = (sh.rows[r1 + rr] && sh.rows[r1 + rr][c1 + cc]) != null ? String(sh.rows[r1 + rr][c1 + cc]) : '';
+        ctx.fillStyle = '#111827';
+        ctx.font = '13px "Noto Sans SC","Microsoft YaHei",sans-serif';
+        const txt = v.length > 12 ? v.slice(0, 11) + '…' : v;
+        ctx.fillText(txt, pad + hw + cc * cw + 6, pad + hh + rr * rh + rh / 2, cw - 10);
+      }
+    }
+    // 标记外框 + 序号
+    ctx.strokeStyle = '#2b6ef0'; ctx.lineWidth = 3; ctx.setLineDash([7, 5]);
+    ctx.strokeRect(pad + hw + 1, pad + hh + 1, colsN * cw - 2, rowsN * rh - 2); ctx.setLineDash([]);
+    ctx.fillStyle = '#2b6ef0'; ctx.beginPath(); ctx.arc(pad + hw + 14, pad + hh + 14, 11, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = '700 13px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('1', pad + hw + 14, pad + hh + 15);
+    ctx.textAlign = 'left'; ctx.fillStyle = 'rgba(17,24,39,0.86)'; ctx.fillRect(8, H - 34, W - 16, 26);
+    ctx.fillStyle = '#fff'; ctx.font = '700 13px "Noto Sans SC","Microsoft YaHei",sans-serif';
+    ctx.fillText(`工作表「${sh.name}」 ${xlsxRangeText(mk)} 区域（${r2 - r1 + 1} 行 × ${c2 - c1 + 1} 列）`, 16, H - 20, W - 32);
+    try { return c.toDataURL('image/jpeg', 0.82); } catch { return ''; }
+  }
+
   // ===== 交付物修改模式 v2：一处标记 = 一条修改指令（就地弹出小输入框），底部输入框为整体要求 =====
   let pendingModifyImages = [];
   let pendingModifyMeta = null;
@@ -2525,15 +2666,20 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const ext = outputExt(filename);
     if (ext === 'pptx' || ext === 'pptm') return 'pptx';
     if (ext === 'xlsx' || ext === 'xlsm') return 'xlsx';
+    if (ext === 'docx') return 'docx';
     if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'].includes(ext)) return 'image';
     if (['svg', 'html', 'htm'].includes(ext)) return 'visual';
     return 'text';
   }
-  const MODIFY_KIND_LABEL = { pptx: 'PPT（按页修改）', xlsx: 'Excel（按工作表修改）', image: '图片（框选区域修改）', visual: '可视化文件（框选/选文字修改）', text: '文本文件（选文字修改）' };
+  const MODIFY_KIND_LABEL = { pptx: 'PPT（按页修改）', xlsx: 'Excel（单元格/工作表修改）', docx: 'Word（选文字修改）', image: '图片（框选区域修改）', visual: '可视化文件（框选/选文字修改）', text: '文本文件（选文字修改）' };
 
   function modifyMarkDesc(mk) {
     if (mk.type === 'page') return `第 ${mk.page} 页（整页）`;
     if (mk.type === 'sheet') return `工作表「${mk.sheet}」（整表）`;
+    if (mk.type === 'cells') {
+      const rn = (mk.r2 || 0) - (mk.r1 || 0) + 1, cn = (mk.c2 || 0) - (mk.c1 || 0) + 1;
+      return `工作表「${mk.sheet}」单元格 ${xlsxRangeText(mk)}${rn * cn > 1 ? `（${rn} 行 × ${cn} 列）` : ''}`;
+    }
     if (mk.type === 'rect') {
       const r = mk.rect || {};
       return `${mk.page ? `第 ${mk.page} 页 ` : ''}区域（左上 ${Math.round(r.x * 100)}%,${Math.round(r.y * 100)}%；宽 ${Math.round(r.w * 100)}% 高 ${Math.round(r.h * 100)}%）`;
@@ -2563,7 +2709,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     }
     if (meta?.snapCount) lines.push(`- 附图：附 ${meta.snapCount} 张「当前修改页面的标记截图」，图上的序号圆标对应上面的标记编号。`);
     lines.push(`- 整体要求：${instruction || '（无，只按上面每处标记的指令逐一修改）'}`);
-    lines.push('- 执行要求：必须实际调用工具完成修改并保存成功，才算完成——严禁只在回复里描述改动而不调用工具；工具没执行成功不得声称已改好。PPT 用 pptx_replace_slides 只替换涉及标记的页（承接该页原有内容）；html/svg/文本必须调用 apply_patch 精准修改标记处；Excel 用 save_file 只重做涉及的工作表。除标记处外其余部分保持原样、不要重新生成整份文件；除非内容上下文必须联动，不要动没有标记的页。改完保存（覆盖需 overwrite:true 或另存），最后用一两句话向用户汇报改动，不要在回复里贴整份源码或 diff 全文。');
+    lines.push('- 执行要求：必须实际调用工具完成修改并保存成功，才算完成——严禁只在回复里描述改动而不调用工具；工具没执行成功不得声称已改好。PPT 用 pptx_replace_slides 只替换涉及标记的页（承接该页原有内容）；html/svg/文本/代码用 apply_patch 精准修改标记处；Word 用 save_file（docType:"docx"）按原文重新生成全文，只改标记文字处、其余段落照原文保留；Excel 用 read_office 读原表后 save_file（docType:"xlsx"，同名 + overwrite:true 或另存）重新生成，只改标记的单元格/工作表，其余数据照原表保留。除标记处外其余部分保持原样；除非内容上下文必须联动，不要动没标记的内容。改完保存，最后用一两句话向用户汇报改动，不要在回复里贴整份源码或 diff 全文。');
     return lines.join('\n');
   }
 
@@ -2640,7 +2786,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         card.classList.toggle('is-marked', marks.some(mk => mk.page === page));
       });
     };
-    const repaintMarks = () => { marksEl.innerHTML = renderMarksList(marks, editing?.id); paintMarks(); };
+    const repaintMarks = () => { marksEl.innerHTML = renderMarksList(marks, editing?.id); paintMarks(); if (ctxInfo.paintExtra) { try { ctxInfo.paintExtra(); } catch { /* ignore */ } } };
 
     // ---- 就地小输入框（每处标记一条指令）----
     const closeEditor = () => {
@@ -2929,26 +3075,165 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         if (!bin?.ok) throw new Error(bin?.error || '读取失败');
         const u8 = b64ToU8Local(bin.base64);
         const op = await import('./office-parse.js');
-        const parsed = await op.parseXlsx(u8, { maxRows: 120 });
-        const entries = (parsed.sheets || []).map(sh => ({ key: sh.name, title: sh.name, text: (sh.text || '').slice(0, 4000) }));
-        stage.innerHTML = `<div class="pz-view"><div class="pz-stage pz-list-stage"><div class="modify-pages">${entries.map(en => `
-          <div class="modify-page" data-page-key="${esc(String(en.key))}">
-            <div class="modify-page-head"><span class="modify-page-no">表</span><span class="modify-page-title">${esc(en.title)}</span><button type="button" class="modify-page-chip" data-sheet-chip="${esc(String(en.key))}">整表修改</button></div>
-            <details class="modify-pagetext" data-sheet="${esc(String(en.key))}"><summary>本表文字（长按可选中标记）</summary><pre>${esc(en.text || '（无可解析文本）')}</pre></details>
-          </div>`).join('')}</div></div></div>`;
-        makeZoomable(stage.querySelector('.pz-view'), stage.querySelector('.pz-stage'), { min: 1, max: 3 });
-        stage.querySelectorAll('[data-sheet-chip]').forEach(btn => {
-          btn.onclick = (e) => {
-            e.stopPropagation();
-            const sheet = btn.dataset.sheetChip;
-            const existing = marks.find(mk => mk.type === 'sheet' && mk.sheet === sheet);
-            const br = btn.getBoundingClientRect();
-            const anchor = { left: br.left, top: br.top, width: br.width, height: br.height, right: br.right, bottom: br.bottom };
-            if (existing) { openEditor(existing, anchor); return; }
-            addMark({ type: 'sheet', sheet }, anchor);
-          };
+        const grid = await op.parseXlsxGrid(u8, { maxRows: 200, maxCols: 30 });
+        if (!grid?.ok) throw new Error('解析失败');
+        ctxInfo.xlsxGrid = grid;
+        const view = document.createElement('div');
+        view.className = 'pz-view';
+        const pz = document.createElement('div');
+        pz.className = 'pz-stage pz-xlsx-stage';
+        view.appendChild(pz);
+        stage.replaceChildren(view);
+        let gridView = null;
+        const paintCells = () => {
+          if (!gridView) return;
+          const gw = gridView.gridWrap;
+          gw.querySelectorAll('.xlsx-cell.is-marked').forEach(td => td.classList.remove('is-marked'));
+          for (const mk of marks) {
+            if (mk.type !== 'cells' || mk.sheet !== gridView.sheet) continue;
+            for (let r = mk.r1; r <= mk.r2; r++) for (let c = mk.c1; c <= mk.c2; c++) {
+              const td = gw.querySelector(`td.xlsx-cell[data-r="${r}"][data-c="${c}"]`);
+              if (td) td.classList.add('is-marked');
+            }
+          }
+        };
+        ctxInfo.paintExtra = paintCells;
+        const cellAt = (target) => {
+          const td = target && target.closest ? target.closest('td.xlsx-cell') : null;
+          return td ? { r: Number(td.dataset.r), c: Number(td.dataset.c) } : null;
+        };
+        const cellAtPoint = (x, y) => cellAt(document.elementFromPoint(x, y));
+        const rangeRectOf = (a, b) => {
+          const gw = gridView.gridWrap;
+          const ta = gw.querySelector(`td.xlsx-cell[data-r="${a.r}"][data-c="${a.c}"]`);
+          const tb = gw.querySelector(`td.xlsx-cell[data-r="${b.r}"][data-c="${b.c}"]`);
+          if (!ta || !tb) return null;
+          const ra = ta.getBoundingClientRect(), rb = tb.getBoundingClientRect();
+          const left = Math.min(ra.left, rb.left), top = Math.min(ra.top, rb.top), right = Math.max(ra.right, rb.right), bottom = Math.max(ra.bottom, rb.bottom);
+          return { left, top, width: right - left, height: bottom - top, right, bottom };
+        };
+        const clearSel = () => { gridView?.gridWrap.querySelectorAll('.xlsx-cell.is-marking').forEach(td => td.classList.remove('is-marking')); };
+        const highlightSel = (a, b) => {
+          clearSel();
+          const gw = gridView.gridWrap;
+          for (let r = Math.min(a.r, b.r); r <= Math.max(a.r, b.r); r++) for (let c = Math.min(a.c, b.c); c <= Math.max(a.c, b.c); c++) {
+            const td = gw.querySelector(`td.xlsx-cell[data-r="${r}"][data-c="${c}"]`);
+            if (td) td.classList.add('is-marking');
+          }
+        };
+        const finishSelect = (a, b) => {
+          const r1 = Math.min(a.r, b.r), r2 = Math.max(a.r, b.r), c1 = Math.min(a.c, b.c), c2 = Math.max(a.c, b.c);
+          const sheet = gridView.sheet;
+          clearSel();
+          const existing = marks.find(mk => mk.type === 'cells' && mk.sheet === sheet && mk.r1 === r1 && mk.c1 === c1 && mk.r2 === r2 && mk.c2 === c2);
+          const anchor = rangeRectOf({ r: r1, c: c1 }, { r: r2, c: c2 }) || { left: 8, top: 90, width: 210, height: 30 };
+          if (existing) { openEditor(existing, anchor); return; }
+          addMark({ type: 'cells', sheet, r1, c1, r2, c2 }, anchor);
+        };
+        gridView = buildXlsxGridDom(grid, { afterRender: () => paintCells() });
+        // 手势：单击单元格 / 按住拖选多个单元格
+        let selStart = null, selEnd = null, selActive = false, tapT = 0, tapX = 0, tapY = 0;
+        gridView.gridWrap.addEventListener('touchstart', (e) => {
+          if (e.touches.length > 1) { selStart = null; return; }
+          const cell = cellAt(e.target);
+          if (!cell) { selStart = null; return; }
+          selStart = cell; selEnd = cell; selActive = false;
+          tapT = Date.now(); tapX = e.touches[0].clientX; tapY = e.touches[0].clientY;
+        }, { passive: true });
+        gridView.gridWrap.addEventListener('touchmove', (e) => {
+          if (!selStart) return;
+          const t = e.touches[0];
+          const moved = Math.hypot(t.clientX - tapX, t.clientY - tapY);
+          if (!selActive && moved > 10) selActive = true;
+          if (!selActive) return;
+          const c2 = cellAtPoint(t.clientX, t.clientY);
+          if (c2) { selEnd = c2; highlightSel(selStart, selEnd); }
+          if (e.cancelable) e.preventDefault();
+        }, { passive: false });
+        gridView.gridWrap.addEventListener('touchend', (e) => {
+          if (!selStart) return;
+          const a = selStart, b = selEnd || selStart;
+          const wasActive = selActive;
+          selStart = null; selEnd = null; selActive = false;
+          clearSel();
+          if (wasActive) { finishSelect(a, b); return; }
+          const t = e.changedTouches && e.changedTouches[0];
+          if (t && Date.now() - tapT > 380) return;
+          finishSelect(a, a);
         });
-        dlg.dataset.pageInfo = `${entries.length} 个工作表`;
+        gridView.gridWrap.addEventListener('touchcancel', () => { selStart = null; selEnd = null; selActive = false; clearSel(); });
+        pz.appendChild(gridView.el);
+        makeZoomable(view, pz, { min: 1, max: 3 });
+        const bar = document.createElement('div');
+        bar.className = 'modify-pptp-bar xlsx-bar';
+        bar.innerHTML = `<span class="modify-pptp-no">${grid.sheets.length} 个工作表</span>`;
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'modify-page-chip';
+        chip.textContent = '整表修改';
+        bar.appendChild(chip);
+        gridView.el.insertBefore(bar, gridView.el.firstChild);
+        chip.onclick = (e) => {
+          e.stopPropagation();
+          const sheet = gridView.sheet;
+          const existing = marks.find(mk => mk.type === 'sheet' && mk.sheet === sheet);
+          const br = chip.getBoundingClientRect();
+          const anchor = { left: br.left, top: br.top, width: br.width, height: br.height, right: br.right, bottom: br.bottom };
+          if (existing) { openEditor(existing, anchor); return; }
+          addMark({ type: 'sheet', sheet }, anchor);
+        };
+        dlg.dataset.pageInfo = `${grid.sheets.length} 个工作表`;
+      } else if (kind === 'docx') {
+        const bin = await DevTools.readBinary({ path: item.path, root: item.root || '' });
+        if (!bin?.ok) throw new Error(bin?.error || '读取失败');
+        const u8 = b64ToU8Local(bin.base64);
+        const op = await import('./office-parse.js');
+        const r = await op.parseDocx(u8);
+        if (!r?.ok) throw new Error('解析失败');
+        const view = document.createElement('div');
+        view.className = 'pz-view';
+        const pz = document.createElement('div');
+        pz.className = 'pz-stage pz-frame-stage';
+        const frame = document.createElement('iframe');
+        frame.className = 'html-fs-frame modify-frame';
+        frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups');
+        frame.setAttribute('referrerpolicy', 'no-referrer');
+        frame.setAttribute('srcdoc', docxHtmlDoc(r.html || `<pre>${esc(r.text || '')}</pre>`));
+        pz.appendChild(frame);
+        view.appendChild(pz);
+        stage.replaceChildren(view);
+        const zoomCtl = makeZoomable(view, pz, { min: 1, max: 4 });
+        frame.addEventListener('load', () => {
+          try {
+            const idoc = frame.contentDocument;
+            if (!idoc) return;
+            const mapPt = (t) => {
+              const fr = frame.getBoundingClientRect();
+              const kx = fr.width / Math.max(1, frame.clientWidth), ky = fr.height / Math.max(1, frame.clientHeight);
+              return { clientX: fr.left + t.clientX * kx, clientY: fr.top + t.clientY * ky };
+            };
+            zoomCtl.attach(idoc, mapPt);
+            idoc.addEventListener('selectionchange', () => {
+              if (editing) return;
+              clearTimeout(selTimer);
+              selTimer = setTimeout(() => {
+                const sel = frame.contentWindow.getSelection();
+                const txt = sel ? String(sel.toString()).trim() : '';
+                if (!txt || txt.length < 2 || txt.length > 400 || txt === lastSelText) return;
+                lastSelText = txt;
+                let rr = null;
+                try { rr = sel.getRangeAt(0).getBoundingClientRect(); } catch { /* ignore */ }
+                const fr = frame.getBoundingClientRect();
+                const kx = fr.width / Math.max(1, frame.clientWidth), ky = fr.height / Math.max(1, frame.clientHeight);
+                let anchor;
+                if (rr && rr.width > 0) anchor = { left: fr.left + rr.left * kx, top: fr.top + rr.top * ky, width: rr.width * kx, height: rr.height * ky, right: fr.left + rr.right * kx, bottom: fr.top + rr.bottom * ky };
+                else anchor = { left: fr.left + 12, top: fr.top + 12, width: Math.min(240, fr.width - 24), height: 24, right: fr.left + 252, bottom: fr.top + 36 };
+                try { sel.removeAllRanges(); } catch { /* ignore */ }
+                addMark({ type: 'text', text: txt, page: undefined }, anchor);
+              }, 320);
+            });
+          } catch { /* ignore */ }
+        });
       } else if (kind === 'image') {
         const bin = await DevTools.readBinary({ path: item.path, root: item.root || '' });
         if (!bin?.ok) throw new Error(bin?.error || '读取失败');

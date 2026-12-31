@@ -1564,58 +1564,232 @@ public class DocStudioPlugin extends Plugin {
         }
     }
 
+    // ================= Word（docx）规范排版生成（Markdown → DOCX，系统内置） =================
+    // 规则：文档标题=黑体二号加粗居中；## 一级标题（一、）三号黑体；### 二级（（一））四号黑体；
+    //       #### 三级（1.）小四黑体；正文=宋体小四、首行缩进 2 字符、1.5 倍行距、两端对齐；
+    //       列表="- "→• 悬挂缩进、"1. " 保留序号；Markdown 表格 → 原生 Word 表格（黑色细实线网格、表头加粗居中、跨页重复表头）。
+    private static String docxRun(String text, boolean bold, boolean italic, String eastAsia, String ascii, int halfPt, String color) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("<w:r><w:rPr>");
+        sb.append("<w:rFonts w:ascii=\"").append(ascii).append("\" w:hAnsi=\"").append(ascii)
+            .append("\" w:eastAsia=\"").append(eastAsia).append("\" w:cs=\"").append(ascii).append("\"/>");
+        if (bold) sb.append("<w:b/><w:bCs/>");
+        if (italic) sb.append("<w:i/><w:iCs/>");
+        if (color != null && !color.isEmpty()) sb.append("<w:color w:val=\"").append(color).append("\"/>");
+        sb.append("<w:sz w:val=\"").append(halfPt).append("\"/><w:szCs w:val=\"").append(halfPt).append("\"/>");
+        sb.append("</w:rPr><w:t xml:space=\"preserve\">").append(xmlEsc(text)).append("</w:t></w:r>");
+        return sb.toString();
+    }
+
+    private static String docxInline(String text, String eastAsia, String ascii, int halfPt) {
+        // 解析 **加粗** 为多 run（支持一段里多处加粗）
+        StringBuilder sb = new StringBuilder();
+        String s = text == null ? "" : text;
+        int i = 0;
+        while (i < s.length()) {
+            int b = s.indexOf("**", i);
+            if (b < 0) { sb.append(docxRun(s.substring(i), false, false, eastAsia, ascii, halfPt, null)); break; }
+            if (b > i) sb.append(docxRun(s.substring(i, b), false, false, eastAsia, ascii, halfPt, null));
+            int e = s.indexOf("**", b + 2);
+            if (e < 0) { sb.append(docxRun(s.substring(b), false, false, eastAsia, ascii, halfPt, null)); break; }
+            if (e > b + 2) sb.append(docxRun(s.substring(b + 2, e), true, false, eastAsia, ascii, halfPt, null));
+            i = e + 2;
+        }
+        return sb.toString();
+    }
+
+    private static String docxPara(String runs, String extraPPr) {
+        return "<w:p><w:pPr>" + (extraPPr == null ? "" : extraPPr) + "</w:pPr>" + runs + "</w:p>";
+    }
+
+    private static String cnNum(int n) {
+        String[] d = {"零", "一", "二", "三", "四", "五", "六", "七", "八", "九"};
+        if (n <= 0) return "零";
+        if (n < 10) return d[n];
+        if (n < 20) return "十" + (n % 10 == 0 ? "" : d[n % 10]);
+        if (n < 100) return d[n / 10] + "十" + (n % 10 == 0 ? "" : d[n % 10]);
+        return String.valueOf(n);
+    }
+
+    private static String docxTable(List<String[]> rows) {
+        int cols = 0;
+        for (String[] r : rows) cols = Math.max(cols, r.length);
+        if (cols == 0) return "";
+        int totalW = 8306;
+        int colW = totalW / cols;
+        StringBuilder sb = new StringBuilder();
+        sb.append("<w:tbl><w:tblPr><w:tblW w:w=\"5000\" w:type=\"pct\"/><w:jc w:val=\"center\"/>")
+            .append("<w:tblBorders>")
+            .append("<w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"000000\"/>")
+            .append("<w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"000000\"/>")
+            .append("<w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"000000\"/>")
+            .append("<w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"000000\"/>")
+            .append("<w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"000000\"/>")
+            .append("<w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"000000\"/>")
+            .append("</w:tblBorders>")
+            .append("<w:tblCellMar><w:top w:w=\"40\" w:type=\"dxa\"/><w:left w:w=\"90\" w:type=\"dxa\"/><w:bottom w:w=\"40\" w:type=\"dxa\"/><w:right w:w=\"90\" w:type=\"dxa\"/></w:tblCellMar>")
+            .append("<w:tblLayout w:type=\"fixed\"/></w:tblPr><w:tblGrid>");
+        for (int c = 0; c < cols; c++) sb.append("<w:gridCol w:w=\"").append(colW).append("\"/>");
+        sb.append("</w:tblGrid>");
+        for (int r = 0; r < rows.size(); r++) {
+            String[] cells = rows.get(r);
+            boolean header = r == 0;
+            sb.append("<w:tr>");
+            if (header) sb.append("<w:trPr><w:tblHeader/><w:cantSplit/></w:trPr>");
+            for (int c = 0; c < cols; c++) {
+                String val = c < cells.length && cells[c] != null ? cells[c] : "";
+                String pPr = "<w:spacing w:before=\"20\" w:after=\"20\" w:line=\"260\" w:lineRule=\"auto\"/>"
+                    + (header ? "<w:jc w:val=\"center\"/>" : "");
+                String runs;
+                if (header) {
+                    // 表头加粗（保留单元格内原有 ** 处理）
+                    runs = docxRun(val.replace("**", ""), true, false, "宋体", "Times New Roman", 21, null);
+                } else {
+                    runs = docxInline(val, "宋体", "Times New Roman", 21);
+                }
+                sb.append("<w:tc><w:tcPr><w:tcW w:w=\"").append(colW).append("\" w:type=\"dxa\"/>")
+                    .append("<w:vAlign w:val=\"center\"/></w:tcPr>")
+                    .append("<w:p><w:pPr>").append(pPr).append("</w:pPr>").append(runs).append("</w:p></w:tc>");
+            }
+            sb.append("</w:tr>");
+        }
+        sb.append("</w:tbl>");
+        sb.append("<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"120\"/></w:pPr></w:p>");
+        return sb.toString();
+    }
+
     /**
-     * Static docx builder for the phone agent's make_doc action (reuses the same
-     * hand-rolled OOXML structure as textToDocx; plain paragraphs/headings, no POI).
-     * Safe to call from any background thread.
+     * 手机 Agent 的 Word 交付（save_file docType=docx 等）：Markdown 文本 → 规范排版的 .docx。
+     * 纯手写 OOXML（zip），不依赖 POI；任何线程可调用。
      */
     public static File buildDocxFromText(Context ctx, String title, String text, String displayName) throws Exception {
         if (displayName == null || displayName.trim().isEmpty()) {
             displayName = "汇总文档-" + System.currentTimeMillis() + ".docx";
         }
         StringBuilder body = new StringBuilder();
-        if (title != null && !title.trim().isEmpty()) {
-            body.append("<w:p><w:pPr><w:jc w:val=\"center\"/><w:spacing w:after=\"240\"/></w:pPr>")
-                .append("<w:r><w:rPr><w:b/><w:sz w:val=\"36\"/></w:rPr><w:t>")
-                .append(xmlEsc(title.trim())).append("</w:t></w:r></w:p>");
+        String raw = (text == null ? "" : text).replace("\r\n", "\n").replace("\r", "\n");
+        String[] lines = raw.split("\n", -1);
+
+        // 文档标题：参数 title 优先；若为空且首行是 "# 标题" 则取用它当文档标题
+        String docTitle = title == null ? "" : title.trim();
+        int startIdx = 0;
+        if (docTitle.isEmpty()) {
+            for (int i = 0; i < lines.length; i++) {
+                String t = lines[i].trim();
+                if (t.isEmpty()) continue;
+                if (t.startsWith("# ")) { docTitle = t.substring(2).trim(); startIdx = i + 1; }
+                break;
+            }
         }
-        String[] lines = (text == null ? "" : text).replace("\r\n", "\n").replace("\r", "\n").split("\n", -1);
-        for (String raw : lines) {
-            String line = raw.trim();
-            if (line.isEmpty()) {
-                body.append("<w:p><w:pPr><w:spacing w:after=\"120\"/></w:pPr></w:p>");
+        if (!docTitle.isEmpty()) {
+            body.append(docxPara(docxRun(docTitle, true, false, "黑体", "Times New Roman", 44, null),
+                "<w:jc w:val=\"center\"/><w:spacing w:before=\"0\" w:after=\"240\" w:line=\"360\" w:lineRule=\"auto\"/>"));
+        }
+
+        int[] num = new int[5];
+        int i = startIdx;
+        while (i < lines.length) {
+            String line = lines[i].trim();
+            if (line.isEmpty()) { i++; continue; }
+            // 1) Markdown 表格块
+            if (line.startsWith("|") && line.length() > 1) {
+                List<String[]> rows = new ArrayList<>();
+                int j = i;
+                while (j < lines.length) {
+                    String tl = lines[j].trim();
+                    if (!tl.startsWith("|")) break;
+                    if (tl.matches("^\\|[\\s:|-]+\\|?$") && tl.contains("-")) { j++; continue; }
+                    String[] parts = tl.replaceAll("^\\|", "").replaceAll("\\|$", "").split("\\|", -1);
+                    for (int k = 0; k < parts.length; k++) parts[k] = parts[k].trim();
+                    rows.add(parts);
+                    j++;
+                }
+                if (!rows.isEmpty()) body.append(docxTable(rows));
+                i = j;
                 continue;
             }
-            if (line.startsWith("## ")) {
-                body.append("<w:p><w:pPr><w:spacing w:before=\"180\" w:after=\"120\"/></w:pPr>")
-                    .append("<w:r><w:rPr><w:b/><w:sz w:val=\"28\"/></w:rPr><w:t>")
-                    .append(xmlEsc(line.substring(3).trim())).append("</w:t></w:r></w:p>");
-            } else if (line.startsWith("# ")) {
-                body.append("<w:p><w:pPr><w:spacing w:before=\"220\" w:after=\"140\"/></w:pPr>")
-                    .append("<w:r><w:rPr><w:b/><w:sz w:val=\"32\"/></w:rPr><w:t>")
-                    .append(xmlEsc(line.substring(2).trim())).append("</w:t></w:r></w:p>");
-            } else {
-                boolean bold = line.startsWith("**") && line.endsWith("**") && line.length() > 4;
-                String content = bold ? line.substring(2, line.length() - 2) : line;
-                body.append("<w:p><w:pPr><w:spacing w:after=\"140\" w:line=\"320\" w:lineRule=\"auto\"/></w:pPr>")
-                    .append("<w:r><w:rPr>").append(bold ? "<w:b/>" : "").append("<w:sz w:val=\"24\"/></w:rPr><w:t xml:space=\"preserve\">")
-                    .append(xmlEsc(content)).append("</w:t></w:r></w:p>");
+            // 2) 分隔线
+            if (line.matches("^(-{3,}|\\*{3,}|_{3,})$")) { i++; continue; }
+            // 3) 标题（#/##/###/####）：自动加 一、 / （一） / 1. / （1） 序号
+            int lvl = 0;
+            while (lvl < 4 && lvl < line.length() && line.charAt(lvl) == '#') lvl++;
+            boolean headingOk = lvl > 0 && lvl < line.length()
+                && (line.charAt(lvl) == ' ' || line.charAt(lvl) == '\t' || line.charAt(lvl) == '\u3000');
+            if (!headingOk) lvl = 0;
+            if (lvl > 0) {
+                String h = line.substring(lvl + 1).replace("**", "").trim();
+                // 与文档标题重复的一级标题（模型常把标题又写一遍）直接跳过
+                if (lvl == 1 && !docTitle.isEmpty() && h.equals(docTitle)) { i++; continue; }
+                num[lvl - 1]++;
+                for (int q = lvl; q < 5; q++) num[q] = 0;
+                String prefix;
+                if (lvl == 1) prefix = cnNum(num[0]) + "、";
+                else if (lvl == 2) prefix = "（" + cnNum(num[1]) + "）";
+                else if (lvl == 3) prefix = num[2] + ". ";
+                else prefix = "（" + num[3] + "）";
+                boolean already = h.matches("^(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）|\\d+[.、]|（\\d+）).*");
+                String textH = already ? h : prefix + h;
+                int sz = lvl == 1 ? 32 : (lvl == 2 ? 28 : 24);
+                String pPr = "<w:spacing w:before=\"" + (lvl == 1 ? 320 : 220) + "\" w:after=\"" + (lvl == 1 ? 160 : 100)
+                    + "\" w:line=\"340\" w:lineRule=\"auto\"/><w:keepNext/>";
+                body.append(docxPara(docxRun(textH, true, false, "黑体", "Times New Roman", sz, null), pPr));
+                i++;
+                continue;
             }
+            // 4) 无序列表
+            if (line.matches("^[-*+]\\s+.*")) {
+                String item = line.replaceFirst("^[-*+]\\s+", "");
+                String pPr = "<w:spacing w:before=\"0\" w:after=\"60\" w:line=\"320\" w:lineRule=\"auto\"/><w:ind w:left=\"640\" w:hanging=\"320\"/>";
+                body.append(docxPara(docxRun("• ", false, false, "宋体", "Times New Roman", 24, null)
+                    + docxInline(item, "宋体", "Times New Roman", 24), pPr));
+                i++;
+                continue;
+            }
+            // 5) 有序列表（保留原序号文字）
+            if (line.matches("^\\d+[.、)]\\s+.*")) {
+                String pPr = "<w:spacing w:before=\"0\" w:after=\"60\" w:line=\"320\" w:lineRule=\"auto\"/><w:ind w:left=\"640\" w:hanging=\"320\"/>";
+                body.append(docxPara(docxInline(line, "宋体", "Times New Roman", 24), pPr));
+                i++;
+                continue;
+            }
+            // 6) 普通正文：宋体小四、首行缩进 2 字符、1.5 倍行距、两端对齐
+            String pPr = "<w:spacing w:before=\"0\" w:after=\"80\" w:line=\"360\" w:lineRule=\"auto\"/><w:ind w:firstLineChars=\"200\" w:firstLine=\"480\"/><w:jc w:val=\"both\"/>";
+            body.append(docxPara(docxInline(line, "宋体", "Times New Roman", 24), pPr));
+            i++;
         }
+        if (body.length() == 0) body.append(docxPara("", "<w:spacing w:after=\"120\"/>"));
+
         String documentXml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
-            + "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+            + "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" "
+            + "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
             + "<w:body>" + body
-            + "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/></w:sectPr>"
+            + "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>"
+            + "<w:pgMar w:top=\"1440\" w:right=\"1800\" w:bottom=\"1440\" w:left=\"1800\" w:header=\"851\" w:footer=\"992\" w:gutter=\"0\"/>"
+            + "<w:cols w:space=\"425\"/><w:docGrid w:type=\"lines\" w:linePitch=\"312\"/></w:sectPr>"
             + "</w:body></w:document>";
+        String stylesXml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+            + "<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+            + "<w:docDefaults><w:rPrDefault><w:rPr>"
+            + "<w:rFonts w:ascii=\"Times New Roman\" w:hAnsi=\"Times New Roman\" w:eastAsia=\"宋体\" w:cs=\"Times New Roman\"/>"
+            + "<w:sz w:val=\"24\"/><w:szCs w:val=\"24\"/><w:lang w:val=\"en-US\" w:eastAsia=\"zh-CN\"/>"
+            + "</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:line=\"360\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults>"
+            + "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>"
+            + "<w:style w:type=\"table\" w:default=\"1\" w:styleId=\"TableNormal\"><w:name w:val=\"Normal Table\"/></w:style>"
+            + "</w:styles>";
         String contentTypes = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
             + "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
             + "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
             + "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
             + "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>"
+            + "<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>"
             + "</Types>";
         String rootRels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
             + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
             + "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>"
+            + "</Relationships>";
+        String docRels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+            + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+            + "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>"
             + "</Relationships>";
 
         File dir = new File(ctx.getCacheDir(), "agent-docs");
@@ -1625,7 +1799,9 @@ public class DocStudioPlugin extends Plugin {
         try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(outFile))) {
             putZipUtf8(zos, "[Content_Types].xml", contentTypes);
             putZipUtf8(zos, "_rels/.rels", rootRels);
+            putZipUtf8(zos, "word/_rels/document.xml.rels", docRels);
             putZipUtf8(zos, "word/document.xml", documentXml);
+            putZipUtf8(zos, "word/styles.xml", stylesXml);
         }
         return outFile;
     }

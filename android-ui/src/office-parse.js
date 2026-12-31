@@ -305,6 +305,42 @@ export async function parseXlsx(bytes, opts = {}) {
   return { ok: true, format: 'xlsx', sheets, meta: { sheetCount: sheets.length, sheetNames: wb.SheetNames } };
 }
 
+// Excel 网格数据（原生预览 / 单元格标记用）：行列表 + 合并单元格 + 列宽 + 行列数
+export async function parseXlsxGrid(bytes, opts = {}) {
+  const XLSX = await getXlsx();
+  const wb = XLSX.read(bytes, { type: 'array', cellDates: true, cellText: true });
+  const maxRows = Math.max(1, opts.maxRows || 200);
+  const maxCols = Math.max(1, opts.maxCols || 30);
+  const sheets = [];
+  for (const name of wb.SheetNames) {
+    const ws = wb.Sheets[name];
+    if (!ws) continue;
+    const ref = ws['!ref'] || '';
+    const range = ref ? XLSX.utils.decode_range(ref) : null;
+    if (!range) { sheets.push({ name, rowCount: 0, colCount: 0, rows: [], merges: [], cols: [], truncated: false }); continue; }
+    const rowCount = range.e.r - range.s.r + 1;
+    const colCount = range.e.c - range.s.c + 1;
+    const rowsN = Math.min(rowCount, maxRows), colsN = Math.min(colCount, maxCols);
+    const rows = [];
+    for (let r = 0; r < rowsN; r++) {
+      const arr = [];
+      for (let c = 0; c < colsN; c++) {
+        const addr = XLSX.utils.encode_cell({ r: r + range.s.r, c: c + range.s.c });
+        const cell = ws[addr];
+        let v = cell ? (cell.w != null ? cell.w : (cell.v != null ? String(cell.v) : '')) : '';
+        arr.push(String(v));
+      }
+      rows.push(arr);
+    }
+    const merges = (ws['!merges'] || [])
+      .map(m => ({ r: m.s.r - range.s.r, c: m.s.c - range.s.c, rs: m.e.r - m.s.r + 1, cs: m.e.c - m.s.c + 1 }))
+      .filter(m => m.r >= 0 && m.c >= 0 && m.r < rowsN && m.c < colsN);
+    const cols = (ws['!cols'] || []).map(c => (c && (c.wch || c.width ? (c.wch || Math.round(c.width)) : 0)) || 0);
+    sheets.push({ name, rowCount, colCount, rows, merges, cols, truncated: rowCount > rowsN || colCount > colsN });
+  }
+  return { ok: true, format: 'xlsx', sheets, sheetNames: wb.SheetNames };
+}
+
 export function parsePptx(bytes) {
   // pptx 是 zip：读 ppt/slides/slideN.xml，抽取 <a:t> 文本。
   // 页序必须按 presentation.xml 的 sldIdLst（放映顺序），不能按 slideN.xml 的文件编号——插入新页后编号会乱。

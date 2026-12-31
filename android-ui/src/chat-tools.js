@@ -342,7 +342,8 @@ export const CHAT_TOOL_SCHEMAS = [
           theme: { type: 'string', description: '可选（仅 xlsx）：表格风格。blue 商务蓝（默认）/ green 清新绿 / orange 橙 / purple 紫 / dark 深蓝灰 / gray 灰 / plain 黑白朴素（无底纹、黑细线、黑字）；用户说「朴素/黑白/不要颜色」时用 plain' },
           zebra: { type: 'boolean', description: '可选（仅 xlsx）：是否隔行浅色斑马纹（默认除 plain 外为 true）' },
           freeze: { type: 'boolean', description: '可选（仅 xlsx）：是否冻结首行（默认 true）' },
-          filter: { type: 'boolean', description: '可选（仅 xlsx）：表头是否加自动筛选下拉（默认 true）' }
+          filter: { type: 'boolean', description: '可选（仅 xlsx）：表头是否加自动筛选下拉（默认 true）' },
+          overwrite: { type: 'boolean', description: '可选：项目里已存在同名文件时是否覆盖（默认 false；覆盖前先备份原文件）。修改已有 Word/Excel/文本交付物时用同名 + overwrite:true' }
         },
         required: ['filename']
       }
@@ -2493,7 +2494,8 @@ export function resolveSaveFileContent(args, request = '', previousReplyContent 
           }
         }
       }
-      const unrelated = anchorTotal >= 3 && anchorHits === 0;
+      // 只有「新内容明显比原文短且与原文无锚点重合」才当成不相关摘要；若新内容本身是成体系的新文档（长度够、结构完整）不覆盖
+      const unrelated = anchorTotal >= 3 && anchorHits === 0 && rawContent.trim().length < prev.length * 0.55;
       if (looksLikeMetaGuide || severelyShort || unrelated) {
         finalContent = prev;
         preservedFromPrevious = true;
@@ -2536,7 +2538,7 @@ async function runSaveFile(args, request = '', previousReplyContent = '') {
   const preserveTag = resolved.preservedFromPrevious ? `（已完整保留前文原文 ${content.length} 字）` : '';
   if (hasNativePhoneAgent()) {
     if (projectRoot) {
-      const res = await DevTools.saveProjectDeliverable({ root: projectRoot, path: filename, content, docType, openAfter, shareAfter, xlsxStyle });
+      const res = await DevTools.saveProjectDeliverable({ root: projectRoot, path: filename, content, docType, openAfter, shareAfter, xlsxStyle, overwrite: args?.overwrite === true });
       if (!res?.ok || res.savedToProject !== true) {
         return { ok: false, summary: `保存到项目失败：${res?.error || '文件未写入项目目录'}`, result: { error: res?.error || 'project save failed' } };
       }

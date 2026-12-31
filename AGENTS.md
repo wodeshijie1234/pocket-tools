@@ -33,6 +33,8 @@
 
 - 交付物交互：点按卡片 App 内直接渲染打开（html/svg/md/txt/csv/json、图片、docx→mammoth html、xlsx→逐表表格、pptx→按页文本、pdf→逐页渲染），不支持的格式/读取失败自动落第三方打开；长按卡片 = 系统「打开方式」；卡片右侧唯一「…」复用侧栏 more-pop（修改 / 用其他应用打开 / 分享）。
 - 交付物修改模式：`chat.js` openModifyDialog（pptx/xlsx 按页/表勾选 + 解析文本长按选字、svg/图片长按拉蚂蚁线框选区域并裁剪截图、html 长按选文字）；发送 `【交付物修改请求】` 结构化消息 + 区域截图 image_url；`pptx-edit.js` replacePptxSlides 只替换标记页（其余页字节不动）；内置规范要求必须实际调用工具完成修改。
+- Word 生成器与内置技能：`DocStudioPlugin.buildDocxFromText`（Markdown→docx：黑体标题自动分级序号 一、/（一）/1./（1）、宋体小四正文首行缩进 2 字符 + 1.5 倍行距、原生表格黑色细线/表头加粗/跨页重复表头、列表、styles.xml）+ 内置技能 word-templates（`agent-kit.js` BUILTIN_SKILLS，合同/报告/验收/报价函/标书/邀请函/纪要/通知等常用文体模板要求）。
+- Excel 体验：`office-parse.parseXlsxGrid` 网格数据；app 内查看器/修改弹窗用仿原生表格（列标行号/合并单元格/列宽/表签），修改支持单击单元格或拖选区域标记；`save_file` 已透传 overwrite 到项目保存（可覆盖同名文件并自动备份）。
 - PPT 版式引擎与内置技能：`pptx-edit.js`（统一网格/整体居中/卡片序号圆牌/图片裁边画框/KPI 条/结论胶囊）+ 内置技能 pptx-design v4（`agent-kit.js` BUILTIN_SKILLS，按版本标记自动覆盖更新工作副本）。
 - 系统身份提示：`APP_AGENT_IDENTITY`（`android-ui/src/agent-kit.js`，composeAgentBlock 最前）——手机 App 内 Agent 身份与 6 条手机端准则。
 - 交付规范块：`composeAgentBlock` 内的「交付规范｜系统内置默认」（PPT 先 HTML 再 html_to_pptx；Excel 用 save_file(xlsx) + 真公式 + `## sheet:` 分表 + theme；解压→read_office；不打印源码/CSV；招标分析模板；read_office 大文档 20000 字指引）。
