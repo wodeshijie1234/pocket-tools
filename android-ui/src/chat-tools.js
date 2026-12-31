@@ -87,7 +87,8 @@ export const CHAT_TOOL_META = {
   logcat: { label: '读取日志', icon: '📜' },
   diagnose_app: { label: 'App 故障诊断', icon: '🩺' },
   screencap: { label: '截取屏幕', icon: '📸' },
-  run_adb: { label: '执行诊断命令', icon: '🛠️' }
+  run_adb: { label: '执行诊断命令', icon: '🛠️' },
+  html_to_pptx: { label: 'HTML 转 PPTX', icon: '📊' }
 };
 
 // 开发类工具（仅工作副本内活动；默认关闭，由 st.devToolsEnabled 总闸控制）——定义见 tool-policy.js
@@ -490,6 +491,23 @@ export const CHAT_TOOL_SCHEMAS = [
   {
     type: 'function',
     function: {
+      name: 'html_to_pptx',
+      description: '把当前工作区里的 HTML 幻灯片（网页版 PPT：每页一个 section.slide，含 eyebrow/标题/导语/要点/主 SVG 动画）转换成真正可编辑、可打开的 .pptx 文件，保存到工作区并返回文件卡片（可直接打开或分享）。自动提取每页文字排版成 ppT（深/浅色跟随页面主题），主 SVG 光栅化成图片插入。用户说「转成 pptx / 生成真正的 PPT 文件 / 导出 PowerPoint」时调用；也适合任意带标题与段落的 HTML 页面（整页转成单张幻灯片）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '要转换的 HTML 相对路径，例如 index.html' },
+          out: { type: 'string', description: '输出 .pptx 相对路径（可选，默认与 HTML 同目录同名 .pptx）' },
+          title: { type: 'string', description: '演示文稿标题（可选，默认取 HTML <title>）' },
+          overwrite: { type: 'boolean', description: '输出文件已存在时是否覆盖（默认 true）' }
+        },
+        required: ['path']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'diagnose_app',
       description: '排查本 App（口袋妖怪）自身的问题/错误：一次读齐「App 任务诊断库（最近若干条任务/对话/手机操控的执行链路与失败原因，含工具入参出参、原生控机 trace）+ 前端脚本报错 + 本进程 logcat（已过滤掉帧率噪音）」，可选按关键词/时间范围筛选。当用户说「定位这个错误」「看看刚才是怎么失败的」「为什么没发出去」「诊断一下 App」「查一下报错日志」时调用，先读这个再下结论；只是问某段系统/其他 App 日志才用 logcat。重要：不要只调 logcat 就回答「没看到错误」，App 自己的失败记录在任务诊断库（包括手机直连任务的 trace），diagnose_app 会一起读。参数 q 可填用户描述里的关键词（如 微信、发送、打开），按 goal/summary/steps 匹配；minutes 只看最近几分钟（默认 60）。',
       parameters: {
@@ -687,7 +705,7 @@ export const FALLBACK_TOOL_PROMPT = [
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
   '禁止输出 <tool_calls>、<invoke>、<parameter> 等 XML/HTML 标签来调用工具；只能使用上面的 <<<TOOL_CALL>>> 格式，或系统提供的原生工具调用。',
   '禁止输出「[已调用工具]」之类的占位文字冒充工具调用；要执行操作必须真的发出工具调用，否则直接给出最终答复。',
-  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)。',
+  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)、html_to_pptx(path,out)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。',
   '若已开启开发工具，遵守 DEV_TOOL_GUARD_PROMPT：只改工作副本；HTML/JS 轻应用用 build_app 打包并由用户确认安装；原生工程不自行编译安装。'
 ].join('\n');
@@ -2663,6 +2681,33 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
           ? `已覆盖 ${r.path}（${r.lines} 行，${r.bytes} 字节，已备份到 ${r.backup || 'dev_backups'}）`
           : `已新建 ${r.path}（${r.lines} 行，${r.bytes} 字节）`, result: r,
           card: { kind: 'workfile', filename: wp.split('/').pop() || wp, path: wp, root: root || '', bytes: r.bytes || 0 } };
+      }
+      case 'html_to_pptx': {
+        const inPath = String(args.path || '').trim();
+        if (!inPath) return { ok: false, summary: '缺少 HTML 文件路径', result: { error: 'missing path' } };
+        const rd = await DevTools.readWorkspaceText({ path: inPath, ...R });
+        if (!rd?.ok) return { ok: false, summary: `读取 HTML 失败：${rd?.error || '未知错误'}`, result: rd || { ok: false, error: 'read failed' } };
+        const inRel = String(rd.path || inPath).replace(/\\/g, '/');
+        let outPath = String(args.out || '').trim().replace(/\\/g, '/');
+        if (!outPath) outPath = inRel.replace(/\.[^./]+$/, '') + '.pptx';
+        else if (!/\.pptx$/i.test(outPath)) outPath += '.pptx';
+        let conv;
+        try {
+          const mod = await import('./html-to-pptx.js');
+          conv = await mod.convertHtmlToPptx(String(rd.text || ''), { title: args.title || '' });
+        } catch (err) {
+          return { ok: false, summary: `转换失败：${err?.message || '未知错误'}`, result: { ok: false, error: String(err?.message || err) } };
+        }
+        const wr = await DevTools.writeBinary({ path: outPath, base64: conv.base64, overwrite: args.overwrite !== false, ...R });
+        if (!wr?.ok) return { ok: false, summary: `写入 PPTX 失败：${wr?.error || '未知错误'}`, result: wr || { ok: false, error: 'write failed' } };
+        const wp = String(wr.path || outPath).replace(/\\/g, '/');
+        const kb = Math.max(1, Math.round((wr.bytes || 0) / 1024));
+        return {
+          ok: true,
+          summary: `已生成 ${wp}（${conv.slideCount} 页，${kb} KB）`,
+          result: { ok: true, path: wp, slides: conv.slideCount, bytes: wr.bytes || 0, pages: conv.slides.map(x => x.title).slice(0, 12) },
+          card: { kind: 'workfile', filename: wp.split('/').pop() || wp, path: wp, root: root || '', bytes: wr.bytes || 0 }
+        };
       }
       case 'list_files': {
         const r = await DevTools.listFiles({ path: args.path, depth: args.depth, ...R });

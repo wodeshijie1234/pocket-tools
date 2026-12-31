@@ -16,11 +16,11 @@ export const PLAN_MODE_TOOL_NAMES = READ_ONLY_TOOL_NAMES;
 
 // 开发类工具（仅工作副本内活动；默认关闭，由 st.devToolsEnabled 总闸控制）
 // 提醒：read_office / manage_skill 是普通用户随时可用的常驻工具，不放进本名单，否则默认关着开发工具时它们不会进入模型工具表。
-export const DEV_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'write_file', 'list_files', 'build_app', 'list_checkpoints', 'restore_checkpoint', 'logcat', 'screencap', 'run_adb'];
+export const DEV_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'write_file', 'list_files', 'build_app', 'html_to_pptx', 'list_checkpoints', 'restore_checkpoint', 'logcat', 'screencap', 'run_adb'];
 
 // 在已登记项目目录内可直接使用的文件类开发工具（只读 + 项目内写）
 // 注意：logcat 不放进这里，项目文件夹下不应暴露日志读取（App 自带 diagnose_app 已覆盖本进程日志诊断）。
-export const PROJECT_FILE_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'write_file', 'list_files'];
+export const PROJECT_FILE_TOOL_NAMES = ['read_file', 'grep', 'apply_patch', 'write_file', 'list_files', 'html_to_pptx'];
 
 export const SAVE_FILE_MAX_CHARS = 8 * 1024 * 1024;
 
