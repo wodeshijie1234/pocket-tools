@@ -353,6 +353,7 @@ export function initWorkshop(showToast) {
     const start=prefs().start;
     if(stage.hidden && start!=='home') {
       if (start === 'chat') openRoute('relay', document.querySelector('#home-chat-mini'), 'chat');
+      else if (start === 'monitor') openRoute('monitor', null, prefs().scope);
       else document.querySelector('[data-pocket='+start+']')?.click();
     }
   },{once:true});

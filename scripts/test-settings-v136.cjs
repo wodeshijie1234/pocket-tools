@@ -83,8 +83,8 @@ async function run(browser,simulated){
    await sub('auth');await el('.sys-pane [data-q-tool=background]').click();await overflow();await back();await back();await overflow();
  }
  await page.setViewportSize({width:390,height:844});await nav('home');await shot('dark-home');await nav('chat');await shot('dark-chat');await nav('home');await click('#home-activity-more');await shot('dark-monitor');
- await nav('settings');await sub('appearance');await opt('start','tools');await opt('scope','http');await sw('haptics');await sw('history');
- await page.reload();await el('#splash').waitFor({state:'detached'});await el('#tool-stage[data-name=tools]').waitFor();assert.equal(await el('html').getAttribute('data-theme'),'lake');assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('pocket.settings.v1')).scope),'http');
+ await nav('settings');await sub('appearance');await opt('start','monitor');await opt('scope','http');await sw('haptics');await sw('history');
+ await page.reload();await el('#splash').waitFor({state:'detached'});await el('#tool-stage[data-name=monitor][data-monitor=http]').waitFor();assert.equal(await el('html').getAttribute('data-theme'),'lake');assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('pocket.settings.v1')).scope),'http');
  await nav('settings');await sub('appearance');await opt('theme','sky');await opt('mode','light');await opt('font','normal');await back();
  await sub('storage');await el('[data-manage-chats]').waitFor();await shot('storage');
  const download=page.waitForEvent('download');

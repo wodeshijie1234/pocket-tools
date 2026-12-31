@@ -16,7 +16,7 @@ async function main(){
       const u=new URL(route.request().url());
       if(u.hostname==='fixture.invalid'){
         requests.push(route.request().postDataJSON());
-        return route.fulfill({contentType:'text/event-stream',body:'data: {"choices":[{"delta":{"content":"布局测试回复"}}]}\n\ndata: [DONE]\n\n'});
+        return route.fulfill({contentType:'text/event-stream',body:'data: {"choices":[{"delta":{"content":"**布局测试回复**"}}]}\n\ndata: [DONE]\n\n'});
       }
       const file=path.join(ui,u.pathname==='/'?'index.html':u.pathname);
       if(u.origin!=='https://localhost'||!file.startsWith(ui+path.sep)||!fs.existsSync(file))return route.abort();
@@ -98,8 +98,10 @@ async function main(){
     await page.locator('#chat-share-btn').click();
     await page.locator('[data-share-format=md]').click();
     const mdDownload=await mdDownloadPromise;
+    const sharedMd=fs.readFileSync(await mdDownload.path(),'utf8');
     assert.match(mdDownload.suggestedFilename(),/\.md$/);
-    assert.match(fs.readFileSync(await mdDownload.path(),'utf8'),/布局测试回复/);
+    assert.match(sharedMd,/布局测试回复/);
+    assert.match(sharedMd,new RegExp('## 助手（'+longModel+'）'));
     await page.evaluate(()=>{navigator.canShare=()=>false;});
     const htmlDownloadPromise=page.waitForEvent('download');
     await page.locator('#chat-share-btn').click();
@@ -109,6 +111,12 @@ async function main(){
     assert.match(htmlDownload.suggestedFilename(),/\.html$/);
     assert.match(sharedHtml,/布局测试回复/);
     assert.match(sharedHtml,/<!doctype html>/i);
+    // 导出话题：正文按 markdown 渲染直出，并显示模型、导出元信息、时间
+    assert.match(sharedHtml,/<strong>布局测试回复<\/strong>/);
+    assert.ok(sharedHtml.includes('<span class="model">'+longModel+'</span>'));
+    assert.match(sharedHtml,/class="export-meta">导出自 口袋妖怪 · \d+ 条消息 · 模型：/);
+    assert.match(sharedHtml,/<time>\d{1,2}:\d{2}<\/time>/);
+    assert.match(sharedHtml,/\.md-code-block\{/);
     await page.locator('#relay-chat-input').fill('留在第一个服务的草稿');
     await picker.click();await page.locator('[data-picker=relay-quick-station]').click();
     await page.locator('.choice-dialog[open]').last().locator('[data-choice=b]').click();
