@@ -58,8 +58,13 @@ function buildWheelHtml(prefix, dateObj) {
     </div>`;
 }
 
-function bindWheel(container) {
-  if (!container) return;
+function bindWheel(container, opts = {}) {
+  if (!container) return null;
+  const notify = () => {
+    try {
+      if (typeof opts.onChange === 'function') opts.onChange({ y: Number(container.dataset.y), m: Number(container.dataset.m), d: Number(container.dataset.d), h: Number(container.dataset.h), min: Number(container.dataset.min) });
+    } catch { /* ignore */ }
+  };
   const ITEM_H = 38;
   const syncCol = (col, val, smooth = false) => {
     const items = [...col.querySelectorAll('.wheel-item')];
@@ -93,6 +98,7 @@ function bindWheel(container) {
       const col = container.querySelector(`[data-wheel-part="${part}"]`);
       if (col) syncCol(col, container.dataset[part], smooth);
     }
+    notify();
   };
 
   for (const col of container.querySelectorAll('.wheel-col')) {
@@ -111,6 +117,7 @@ function bindWheel(container) {
         if (part === 'y' || part === 'm') {
           rebuildDays(Number(container.dataset.y), Number(container.dataset.m), Number(container.dataset.d));
         }
+        notify();
       }, 65);
     }, { passive: true });
     col.addEventListener('click', e => {
@@ -122,6 +129,7 @@ function bindWheel(container) {
       if (part === 'y' || part === 'm') {
         rebuildDays(Number(container.dataset.y), Number(container.dataset.m), Number(container.dataset.d));
       }
+      notify();
     });
   }
 
@@ -138,6 +146,12 @@ function bindWheel(container) {
       setAll(d, true);
     };
   }
+  const setDate = (y, m, d) => {
+    const cur = { h: Number(container.dataset.h) || 0, min: Number(container.dataset.min) || 0 };
+    const day = Math.max(1, Math.min(daysInMonth(y, m), d || 1));
+    setAll(new Date(y, m - 1, day, cur.h, cur.min, 0, 0), false);
+  };
+  return { setAll, setDate };
 }
 
 function readWheelTs(container) {
@@ -282,14 +296,38 @@ function setFormTrigger(scope, ts) {
   if (lbl) lbl.textContent = fmtFull(ts);
 }
 
-// 自定义时间弹窗（滚轮选择）
+// 日历（选择触发日期；点日期同步滚轮的年/月/日，时分仍用滚轮）
+function calendarHtml(y, m, sel) {
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const first = new Date(y, m - 1, 1);
+  const startDow = (first.getDay() + 6) % 7; // 周一为一周起点
+  const maxDay = daysInMonth(y, m);
+  let cells = '';
+  for (let i = 0; i < startDow; i++) cells += '<span class="sched-cal-pad"></span>';
+  for (let d = 1; d <= maxDay; d++) {
+    const isPast = new Date(y, m - 1, d).getTime() < todayStart;
+    const isToday = y === now.getFullYear() && m === now.getMonth() + 1 && d === now.getDate();
+    const isSel = sel && sel.y === y && sel.m === m && sel.d === d;
+    cells += `<button type="button" class="sched-cal-day${isSel ? ' is-sel' : ''}${isToday ? ' is-today' : ''}" data-cal-day="${d}" ${isPast ? 'disabled' : ''}>${d}</button>`;
+  }
+  return `<div class="sched-cal-head">
+      <button type="button" class="sched-cal-nav" data-cal-prev aria-label="上个月">‹</button>
+      <b class="sched-cal-title">${y}年${m}月</b>
+      <button type="button" class="sched-cal-nav" data-cal-next aria-label="下个月">›</button>
+    </div>
+    <div class="sched-cal-week">${WD_NAMES.map(w => `<span>${w}</span>`).join('')}</div>
+    <div class="sched-cal-grid">${cells}</div>`;
+}
+
+// 自定义时间弹窗（顶部日历 + 下方滚轮）
 function openTimePopup(scope) {
   const tsNow = Number(scope.querySelector('.sched-when-ts')?.value || (Date.now() + 600000));
   const dlg = document.createElement('dialog');
   dlg.className = 'html-fullscreen-modal sched-time-modal';
   dlg.innerHTML = `<header class="html-fs-head"><strong>选择触发时间</strong>
       <div class="html-fs-acts"><button type="button" class="html-fs-close">关闭</button></div></header>
-    <div class="sched-time-body">${buildWheelHtml('pick', new Date(tsNow))}</div>
+    <div class="sched-time-body"><div class="sched-cal" data-cal></div>${buildWheelHtml('pick', new Date(tsNow))}</div>
     <footer class="sched-detail-foot">
       <button type="button" class="glass-btn" data-time-cancel>取消</button>
       <button type="button" class="accent-sm" data-time-ok>确定</button>
@@ -300,7 +338,39 @@ function openTimePopup(scope) {
   dlg.querySelector('.html-fs-close').onclick = close;
   dlg.onclick = (e) => { if (e.target === dlg) close(); };
   const wheel = dlg.querySelector('.sched-wheel-wrap');
-  bindWheel(wheel);
+  const calBox = dlg.querySelector('[data-cal]');
+  const curWH = () => ({ y: Number(wheel.dataset.y), m: Number(wheel.dataset.m), d: Number(wheel.dataset.d) });
+  const renderCal = () => {
+    const c = curWH();
+    calBox.dataset.y = String(c.y); calBox.dataset.m = String(c.m); calBox.dataset.d = String(c.d);
+    calBox.innerHTML = calendarHtml(c.y, c.m, c);
+  };
+  const wheelApi = bindWheel(wheel, {
+    onChange: () => {
+      const c = curWH();
+      if (calBox.dataset.y !== String(c.y) || calBox.dataset.m !== String(c.m) || calBox.dataset.d !== String(c.d)) renderCal();
+    }
+  });
+  renderCal();
+  // 日历交互：点日期 → 滚轮同步到该日期（时分不变）；‹ › 切月
+  calBox.addEventListener('click', (e) => {
+    const c = curWH();
+    const dayBtn = e.target.closest('[data-cal-day]');
+    if (dayBtn && !dayBtn.disabled) {
+      const day = Number(dayBtn.dataset.calDay);
+      wheelApi && wheelApi.setDate(c.y, c.m, day);
+      renderCal();
+      return;
+    }
+    const nowY = new Date().getFullYear();
+    let ty = c.y, tm = c.m, td = c.d;
+    if (e.target.closest('[data-cal-prev]')) { tm -= 1; if (tm < 1) { tm = 12; ty -= 1; } }
+    else if (e.target.closest('[data-cal-next]')) { tm += 1; if (tm > 12) { tm = 1; ty += 1; } }
+    else return;
+    if (ty < nowY || ty > nowY + 2) return; // 与滚轮可选年份一致
+    wheelApi && wheelApi.setDate(ty, tm, td);
+    renderCal();
+  });
   dlg.querySelector('[data-time-cancel]').onclick = close;
   dlg.querySelector('[data-time-ok]').onclick = () => {
     const ts = readWheelTs(wheel);
