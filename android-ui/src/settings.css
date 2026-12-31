@@ -257,7 +257,7 @@ html[data-font=larger] .home-latest b{font-size:17px}
 .agent-ws-row{min-height:52px;gap:10px}
 .agent-ws-row .sys-label small{color:var(--text-3)}
 .agent-ws-row .sys-value{max-width:none;flex:none}
-.agent-ws-note{display:flex;align-items:center;gap:6px;margin:6px 6px 0;color:var(--text-3)}
+.agent-ws-note{display:flex;align-items:center;gap:6px;margin:4px 0 0;padding:2px 0 14px;color:var(--text-3)}
 .agent-ws-help{display:inline-flex}
 .sys-section>.sys-note{margin-top:-1px}
 .agent-field textarea{width:100%;box-sizing:border-box;border:1px solid var(--stroke-2);border-radius:12px;background:var(--bg);color:var(--text);padding:10px 12px;font-size:0.82rem;line-height:1.5;resize:vertical;font-family:var(--mono,monospace)}
