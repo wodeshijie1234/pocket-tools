@@ -976,3 +976,10 @@ dialog.sched-time-modal .sched-time-body{overflow:auto !important}
 .table-fs-table thead th{position:sticky;top:0;z-index:2;background:#f1f5fb;font-weight:700;color:#0f172a}
 .table-fs-table tbody tr:nth-child(even){background:#fafbfe}
 .table-fs-zoom{min-height:30px;padding:0 9px;border-radius:8px;border:1px solid #dbe3f0;background:#fff;color:#334155;font-size:12px;font-weight:700}
+
+/* 全屏表格：保留原表自然列宽（不把多列硬挤进一屏），可横向滑动 + 上下拖动阅读 */
+.table-fs-modal .table-fs-body{flex:1;min-height:0;overflow:hidden;display:flex;padding:8px;box-sizing:border-box}
+.table-fs-modal .table-fs-scroll{flex:1;height:100%;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y}
+.table-fs-modal .table-fs-table{width:max-content;min-width:100%;table-layout:auto;border-collapse:separate;border-spacing:0}
+.table-fs-modal .table-fs-table th,.table-fs-modal .table-fs-table td{white-space:nowrap;word-break:keep-all;padding:9px 12px;line-height:1.5}
+.table-fs-modal .table-fs-table thead th{position:sticky;top:0;z-index:2}
