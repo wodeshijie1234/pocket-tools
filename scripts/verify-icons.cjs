@@ -17,12 +17,13 @@ async function main() {
     }
   }
   // 品牌标识：统一为极光声塔（Aurora Bars）矢量源
-  const svg = fs.readFileSync(path.join(root, 'branding/icon.svg'));
-  const source = fs.readFileSync(path.join(root, 'release/aurora-logos/no19-aurora-bars.svg'));
+  const norm = file => Buffer.from(fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), 'utf8');
+  const svg = norm(path.join(root, 'branding/icon.svg'));
+  const source = norm(path.join(root, 'release/aurora-logos/no19-aurora-bars.svg'));
   assert.deepEqual(svg, source);
-  assert.deepEqual(svg, fs.readFileSync(path.join(root, 'branding/aurora-source.svg')));
-  assert.deepEqual(svg, fs.readFileSync(path.join(root, 'android-ui/public/app-icon.svg')));
-  assert.deepEqual(svg, fs.readFileSync(path.join(root, 'android-ui/public/favicon.svg')));
+  assert.deepEqual(svg, norm(path.join(root, 'branding/aurora-source.svg')));
+  assert.deepEqual(svg, norm(path.join(root, 'android-ui/public/app-icon.svg')));
+  assert.deepEqual(svg, norm(path.join(root, 'android-ui/public/favicon.svg')));
   const rendered = await sharp(svg).png().toBuffer();
   const meta = await sharp(rendered).metadata();
   assert.equal(meta.width, 120); assert.equal(meta.height, 120);
