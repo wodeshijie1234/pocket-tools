@@ -988,3 +988,15 @@ dialog.sched-time-modal .sched-time-body{overflow:auto !important}
 /* 表格单元格按内容长短：短内容不折行，长文本最小宽度并换行（避免多列被挤成一字一行） */
 .chat-msg-text.is-md .md-table .md-cell-s,.table-fs-table .md-cell-s{white-space:nowrap;word-break:keep-all}
 .chat-msg-text.is-md .md-table .md-cell-l,.table-fs-table .md-cell-l{min-width:118px;max-width:230px;white-space:normal;word-break:break-word;overflow-wrap:anywhere}
+
+/* 话题列表状态灯：正在回复=蓝（闪烁） / 回复完毕=绿 / 中断失败=红 */
+.thread-dot{flex:none;width:8px;height:8px;border-radius:50%;display:inline-block;margin-left:2px;background:#94a3b8}
+.thread-dot.is-run{background:#3b82f6;animation:threadDotBlink .9s ease-in-out infinite}
+.thread-dot.is-done{background:#22c55e}
+.thread-dot.is-fail{background:#ef4444}
+@keyframes threadDotBlink{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.25;transform:scale(.75)}}
+
+/* 回答后的下一步输入推荐（点击只填入输入框） */
+.chat-suggest{display:flex;flex-wrap:wrap;gap:6px;margin:9px 0 2px}
+.chat-suggest-chip{border:1px solid var(--stroke,rgba(15,23,42,.14));background:var(--blue-soft,#eff6ff);color:var(--accent,#2563eb);border-radius:999px;padding:7px 12px;font-size:12.5px;line-height:1.25;font-weight:500;cursor:pointer;max-width:100%;text-align:left;white-space:normal;font-family:inherit}
+.chat-suggest-chip:active{transform:scale(.98)}

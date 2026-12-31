@@ -7,6 +7,9 @@ function escHtml(s) {
     .replace(/'/g, '&#39;');
 }
 
+// 「对话展示图片」关闭时（renderChatMarkdown 传入 images:false）：Markdown 图片不渲染成 <img>，改成可点的文字链接
+let allowImages = true;
+
 function renderInline(raw) {
   let s = escHtml(raw);
   // 1) Extract inline code first so *, _, ~, URLs inside code are untouched
@@ -19,9 +22,12 @@ function renderInline(raw) {
   s = s.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code class="md-inline-code">${code}</code>`));
 
   // 2) Markdown images ![alt](https://...)
-  s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt, url) =>
-    stash(`<img class="md-img" src="${url}" alt="${alt}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`)
-  );
+  s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt, url) => {
+    if (!allowImages) {
+      return stash(`<a class="md-link md-img-off" href="${url}" target="_blank" rel="noopener noreferrer">${alt || '查看图片'}</a>`);
+    }
+    return stash(`<img class="md-img" src="${url}" alt="${alt}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`);
+  });
 
   // 3) Extract Markdown links [label](https://...) into placeholders BEFORE bare-URL & italic rules
   //    so [https://a.com](https://a.com) never creates nested <a> tags and URLs with _/* stay intact!
@@ -394,6 +400,7 @@ export function stripToolMarkup(rawText) {
 }
 
 export function renderChatMarkdown(rawText, opts = {}) {
+  allowImages = opts?.images !== false;
   let src = String(rawText ?? '').replace(/\r\n?/g, '\n');
   if (!src.trim()) return '';
   // 历史消息/模型偶发：把 XML 风格的工具调用块 <tool_calls>…</tool_calls> / 裸 <invoke>…</invoke>

@@ -1928,14 +1928,16 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
       return {
         stationName: st.name || '默认站点',
         devToolsEnabled: st.devToolsEnabled === true,
+        chatImagesEnabled: st.chatImagesEnabled !== false,
         mcpServers: st.mcpServers || ''
       };
     },
     setAgentConfig(patch = {}) {
       const st = currentStation();
       if (!st) return false;
-      const prev = { devToolsEnabled: st.devToolsEnabled, mcpServers: st.mcpServers };
+      const prev = { devToolsEnabled: st.devToolsEnabled, chatImagesEnabled: st.chatImagesEnabled, mcpServers: st.mcpServers };
       if (Object.prototype.hasOwnProperty.call(patch, 'devToolsEnabled')) st.devToolsEnabled = patch.devToolsEnabled === true;
+      if (Object.prototype.hasOwnProperty.call(patch, 'chatImagesEnabled')) st.chatImagesEnabled = patch.chatImagesEnabled !== false;
       if (Object.prototype.hasOwnProperty.call(patch, 'mcpServers')) st.mcpServers = String(patch.mcpServers ?? '');
       if (!saveRelay()) { Object.assign(st, prev); return false; }
       renderRelayIfMounted();

@@ -5,7 +5,7 @@ import {streamConversation, chatFailure} from './chat-stream.js';
 import {confirmAction} from './tool-dialogs.js';
 import {createScheduledTaskController} from './scheduled-task.js';
 import {canAttach, acceptDocuments, appendFiles, buildMessages, fileLabel, metadata, readFile, removeFiles, storeFiles} from './chat-files.js';
-import {CHAT_TOOL_META, CHAT_TOOL_SCHEMAS, DEV_TOOL_GUARD_PROMPT, DEV_TOOL_NAMES, PROJECT_FILE_TOOL_NAMES, FALLBACK_TOOL_PROMPT, PLAN_MODE_TOOL_NAMES, executeChatTool, extractTextToolCalls, lookupTool, isFileDeliveryRequest} from './chat-tools.js';
+import {CHAT_TOOL_META, CHAT_TOOL_SCHEMAS, DEV_TOOL_GUARD_PROMPT, CHAT_IMAGES_OFF_PROMPT, DEV_TOOL_NAMES, PROJECT_FILE_TOOL_NAMES, FALLBACK_TOOL_PROMPT, PLAN_MODE_TOOL_NAMES, executeChatTool, extractTextToolCalls, lookupTool, isFileDeliveryRequest} from './chat-tools.js';
 import {renderChatMarkdown, stripToolMarkup} from './chat-markdown.js';
 import {bindChatSelection} from './chat-selection.js';
 import {DevTools, WORK_MODES, workMode, setWorkMode, isPlanApproval, loadWorkspaceContext, loadPersonalize, composeAgentBlock, getTodos, createCheckpoint} from './agent-kit.js';
@@ -139,6 +139,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   const pending = new Map();
   let selectionMenu;
   let autoFollow = true;
+  // 「对话展示图片」开关（设置 → Agent 中心；默认开，关闭后回复不配图/不显示图片）
+  const imagesOnNow = () => station()?.chatImagesEnabled !== false;
+  const notifyThreadsChanged = () => { try { window.dispatchEvent(new CustomEvent('pocket-threads-changed')); } catch {} };
 
   // Release the composer even if a bridge call never settles. Only the owning
   // turn may render a late delta, consume a tool result or start another step.
@@ -177,6 +180,12 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         reply.stopped=true;
         reply.totalMs=Math.round(performance.now()-run.started);
         reply.doneAt=clockTime(Date.now());
+        // 话题状态灯：中断（点停止/被新消息打断）= 红点；删除/清空话题的丢弃不标记
+        if (!discarded && t) {
+          t.dot = 'fail';
+          try { save(); } catch { /* ignore */ }
+          notifyThreadsChanged();
+        }
         if(phone) {
           reply.procMs=reply.totalMs;
           reply.ok=false;
@@ -212,6 +221,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       }
     };
     pending.set(t.id,run);
+    // 让打开着的会话列表立刻把该话题显示为「正在回复」（闪烁蓝点）
+    notifyThreadsChanged();
     return run;
   }
 
@@ -444,6 +455,12 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       await executePhoneGoal(st, goal, replyMsg, run);
     } finally {
       if (pending.get(t.id) === run) pending.delete(t.id);
+      // 话题状态灯：直连手机助手任务结束（完毕=绿 / 中断失败=红）
+      if (t.messages.includes(replyMsg)) {
+        t.dot = (replyMsg.stopped || replyMsg.error || replyMsg.ok === false) ? 'fail' : 'done';
+        try { save(); } catch { /* ignore */ }
+      }
+      notifyThreadsChanged();
       if (visible(st, t)) controls(getRoot(), st, t);
     }
   }
@@ -740,6 +757,73 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       } catch { /* 生成失败保持自动截断标题 */ }
     })();
   }
+  // 回答完成后：用模型推荐 2~3 条用户可能的下一步输入（挂在最后一条助手回复上；点一下只填入输入框，不自动发送）
+  function parseSuggestionsText(raw) {
+    const s = String(raw || '').replace(/```[a-zA-Z]*/g, '').trim();
+    const a = s.indexOf('['), b = s.lastIndexOf(']');
+    if (a >= 0 && b > a) {
+      try {
+        const arr = JSON.parse(s.slice(a, b + 1));
+        if (Array.isArray(arr)) return arr.map(String);
+      } catch { /* fall through */ }
+    }
+    return s.split(/\n+|[、；;]+/).map(x => x.replace(/^\s*(?:\d+[.、)）]|[-*•])\s*/, '')).filter(Boolean);
+  }
+  function autoSuggestReplies(st, t, replyMsg, ctx) {
+    (async () => {
+      try {
+        if (!t || !replyMsg || t.source === 'voice') return;
+        if (!ctx || !ctx.url || !ctx.apiKey || !ctx.model) return;
+        const content = String(replyMsg.content || '').trim();
+        if (content.length < 12) return;
+        const msgs = t.messages || [];
+        // 只给最后一条消息（就是这条回复）生成；用户已经发了下一句就放弃
+        if (msgs[msgs.length - 1] !== replyMsg) return;
+        const prevUser = msgs.slice(0, -1).reverse().find(m => m.role === 'user');
+        const body = `用户问题：\n${String(prevUser?.content || '').slice(0, 500)}\n\n助手回复：\n${content.slice(0, 1600)}`;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 20000);
+        const res = await fetch(ctx.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ctx.apiKey}` },
+          body: JSON.stringify({ model: ctx.model, stream: false, temperature: 0.5, max_tokens: 512,
+            messages: [
+              { role: 'system', content: '你是对话输入推荐生成器。根据上下文和助手最新回复，猜测用户接下来最可能发送的 3 条简短输入，帮用户少打字。要求：每条 4~16 个字的简体中文，口语自然、具体、可直接当作用户消息发送；三条角度不同（如追问细节、要求对比或举例、下一步行动）；不要重复用户已经问过的话；只输出 JSON 字符串数组，例如 ["...","...","..."]，不要编号、不要解释、不要 markdown 代码块。' },
+              { role: 'user', content: body }
+            ] }),
+          signal: ctrl.signal
+        });
+        clearTimeout(timer);
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        let raw = String(data?.choices?.[0]?.message?.content || '').trim();
+        if (!raw) {
+          const rc = String(data?.choices?.[0]?.message?.reasoning_content || '').trim();
+          const lines = rc.split(/\n/).map(x => x.trim()).filter(Boolean);
+          raw = lines.length ? lines[lines.length - 1] : '';
+        }
+        const seen = new Set();
+        const cleaned = [];
+        for (const item of parseSuggestionsText(raw)) {
+          const txt = String(item || '').replace(/^["'“”‘’\s]+|["'“”‘’，。,.\s]+$/g, '').replace(/\s+/g, ' ').trim();
+          if (txt.length < 2 || txt.length > 24 || seen.has(txt)) continue;
+          seen.add(txt);
+          cleaned.push(txt);
+          if (cleaned.length >= 3) break;
+        }
+        if (!cleaned.length) return;
+        // 竞态保护：回复已被替换、或话题已有新消息，则丢弃
+        if (!t.messages.includes(replyMsg)) return;
+        if (t.messages[t.messages.length - 1] !== replyMsg) return;
+        for (const mm of t.messages) if (mm !== replyMsg && mm.suggestions) delete mm.suggestions;
+        replyMsg.suggestions = cleaned;
+        try { save(); } catch { /* ignore */ }
+        if (visible(st, t)) {
+          try { updateReply(getRoot(), replyMsg); } catch { /* ignore */ }
+        }
+      } catch { /* 推荐生成失败不影响对话 */ }
+    })();
+  }
   const schedCtl = createScheduledTaskController({ showToast });
   // 定时任务独立大页面（左侧栏入口 → 全屏页；卡片 → 详情弹窗）
   function openSchedPanel(taskId = '', goal = '') {
@@ -846,6 +930,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       if (projectId) t.projectId = projectId;
       st.threads = [t, ...st.threads.filter(x => x !== t && !empty(x))];
     }
+    // 点进话题：清掉该话题的状态灯（未读状态），直到下次回复结束再亮
+    if (t.dot) t.dot = '';
     st.chatId=t.id;
     if (!save()) {
       st.threads=previousThreads;
@@ -1176,12 +1262,19 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         : '';
       container.innerHTML=(shown.map(t=>{
         const checked=selectedIds.has(t.id);
+        // 状态灯：正在回复=闪烁蓝点；回复完毕=常亮绿点；中断/失败=常亮红点（点进话题后清掉）
+        const dotState = pending.has(t.id) ? 'run' : (t.dot === 'done' || t.dot === 'fail' ? t.dot : '');
+        const dotLabel = dotState === 'run' ? '正在回复' : dotState === 'done' ? '回复完毕' : dotState === 'fail' ? '回复中断或失败' : '';
+        const dotHtml = dotState && !selectMode
+          ? `<span class="thread-dot is-${dotState}${dotState === 'run' ? ' is-blink' : ''}" role="img" aria-label="${dotLabel}" title="${dotLabel}"></span>`
+          : '';
         return `
         <div class="thread-row ${!selectMode && t===current(st)?'selected':''} ${selectMode && checked?'is-checked':''}">
           ${selectMode?`<span class="thread-check ${checked?'is-on':''}" aria-hidden="true">${checked?icon(Check):''}</span>`:''}
           <button type="button" data-thread="${esc(t.id)}">
             <strong>${esc(title(t))}</strong>
           </button>
+          ${dotHtml}
           <span class="thread-day">${pending.has(t.id)?'回复中':drafts.get(t.id)?.text || drafts.get(t.id)?.files.length?'草稿':relDay(t.updated)}</span>
           ${selectMode?'':`
             <button type="button" class="thread-more-btn" data-row-menu="thread:${esc(t.id)}" aria-label="更多操作" aria-haspopup="dialog">${icon(MoreHorizontal)}</button>
@@ -1670,7 +1763,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     return `<details class="chat-process"><summary>${esc(summaryLabel)}</summary>${lines.length ? `<pre>${esc(lines.join('\n'))}</pre>` : ''}${linksHtml}</details>${schedBtn}`;
   }
   function renderToolCards(cards) {
-    const visual = Array.isArray(cards) ? cards.filter(c => c && c.kind !== 'links') : [];
+    const visual = Array.isArray(cards) ? cards.filter(c => c && c.kind !== 'links' && (c.kind !== 'images' || imagesOnNow())) : [];
     if (!visual.length) return '';
     return `<div class="chat-tool-cards">${visual.map(card => {
       if (card.kind === 'image' && card.dataUrl) {
@@ -3589,6 +3682,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       allowRetry ? `<button type="button" class="chat-msg-act" data-retry-msg="${esc(m.id)}" aria-label="重试">${icon(RotateCcw)}重试</button>` : ''
     ].filter(Boolean).join('') : '';
     const userFoot = !ai ? `<div class="chat-user-foot">${sentTime(m.ts)}${m.content ? `<button type="button" class="chat-msg-act" data-copy-msg="${esc(m.id)}" aria-label="复制消息">${icon(Copy)}复制</button>` : ''}</div>` : '';
+    // 回答完成后：模型推荐的下一步输入（单击只填入输入框，不自动发送）
+    const suggestHtml = ai && !m.streaming && !m.stopped && !m.error && Array.isArray(m.suggestions) && m.suggestions.length
+      ? `<div class="chat-suggest" role="group" aria-label="下一步可以这样问">${m.suggestions.map(s => `<button type="button" class="chat-suggest-chip" data-suggest="${esc(s)}">${esc(s)}</button>`).join('')}</div>`
+      : '';
     return `<article class="chat-bubble ${ai?'is-ai':'is-user'} ${m.error?'is-err':''}" data-msg-id="${esc(m.id)}">
       <header class="chat-role">${ai?icon(Sparkles):''}<span>${ai?esc(m.model || '助手'):'你'}</span>
         ${ai&&!m.streaming&&m.content&&m.ok!==false&&!m.stopped&&!m.error?'<small>已完成</small>':''}
@@ -3598,11 +3695,12 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       ${m.files?.length?`<div class="chat-attachments">${chips(m.files)}</div>`:''}
       ${!ai && Array.isArray(m.images) && m.images.length ? `<div class="chat-user-imgs" data-modify-msg="${esc(m.id)}">${m.images.map((u, i) => `<img src="${esc(u)}" alt="标记截图 ${i + 1}" data-img-idx="${i}">`).join('')}${m.modify ? '<span class="chat-user-imgs-hint">点图看大图与每处修改指令</span>' : ''}</div>` : ''}
       ${!ai && Array.isArray(m.mentions) && m.mentions.length ? `<div class="chat-user-mentions">${m.mentions.map(mt => `<span>@${esc(mt.title || '')}</span>`).join('')}</div>` : ''}
-      <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content, { streaming: !!m.streaming }) : esc(m.streaming?streamingPlaceholder:'')) : renderUserText(m.content || '')}</div>
+      <div class="chat-msg-text ${ai?'is-md':''}">${ai ? (m.content ? renderChatMarkdown(m.content, { streaming: !!m.streaming, images: imagesOnNow() }) : esc(m.streaming?streamingPlaceholder:'')) : renderUserText(m.content || '')}</div>
       ${ai ? renderSavedFileCards(m) : ''}
       ${failure?`<div class="chat-failure">${esc(failure)}</div>`:''}
       ${ai?`<footer class="chat-telemetry">${esc(metrics(m))}</footer>`:userFoot}
       ${aiFootBtns ? `<div class="chat-ai-foot">${aiFootBtns}</div>` : ''}
+      ${suggestHtml}
     </article>`;
   }
 
@@ -3647,7 +3745,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
               <button type="button" class="chat-header-menu-shade" aria-label="关闭更多操作"></button>
               <div class="chat-header-menu-panel" role="menu" aria-label="会话操作">
                 <button type="button" id="chat-new-btn" role="menuitem">${icon(Plus)}<span>新建会话</span></button>
-                <button type="button" id="chat-config-btn" role="menuitem">${icon(Settings)}<span>对话设置</span></button>
+                <button type="button" id="chat-config-btn" role="menuitem">${icon(Settings)}<span>模型配置</span></button>
                 <button type="button" id="chat-outputs-btn" role="menuitem">${icon(FileText)}<span>产出物</span></button>
                 <button type="button" id="relay-clear-chat" role="menuitem" ${t.messages.length?'':'hidden'}>${icon(Trash2)}<span>清空当前会话</span></button>
               </div>
@@ -3840,7 +3938,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         : (m.streamingToolHint || (m.reasoning ? '正在思考…' : '正在等待首字响应…'));
       const msgEl = el.querySelector('.chat-msg-text');
       if (msgEl) {
-        if (m.content) msgEl.innerHTML = renderChatMarkdown(m.content, { streaming: true });
+        if (m.content) msgEl.innerHTML = renderChatMarkdown(m.content, { streaming: true, images: imagesOnNow() });
         else msgEl.textContent = placeholder;
       }
       const details=el.querySelector('details.chat-reasoning');
@@ -4015,6 +4113,12 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         if (baseMessages[0]?.role === 'system') baseMessages[0] = { ...baseMessages[0], content: `${baseMessages[0].content || ''}\n\n${DEV_TOOL_GUARD_PROMPT}` };
         else baseMessages.unshift({ role: 'system', content: DEV_TOOL_GUARD_PROMPT });
       }
+      // 「对话展示图片」开关（设置 → Agent 中心）：关闭后不搜图、回复不嵌图片（表格/图形照常）
+      const imagesOn = st.chatImagesEnabled !== false;
+      if (!imagesOn) {
+        if (baseMessages[0]?.role === 'system') baseMessages[0] = { ...baseMessages[0], content: `${baseMessages[0].content || ''}\n\n${CHAT_IMAGES_OFF_PROMPT}` };
+        else baseMessages.unshift({ role: 'system', content: CHAT_IMAGES_OFF_PROMPT });
+      }
       // Agent 工作区上下文：AGENTS.md/CLAUDE.md 项目规则、skills 技能包目录、MEMORY.md 长期记忆、本会话待办清单、工作模式要求
       let wsCtx = { rules: '', rulesFile: '', memory: '', skills: [] };
       try { wsCtx = await run.wait(loadWorkspaceContext(activeProject?.dir || '')); } catch {}
@@ -4030,6 +4134,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         try { mcpTools = await run.wait(listMcpTools(st)); } catch { mcpTools = []; }
         if (!active()) return;
       }
+      // 新一轮开始：清掉上一条回复上的「下一步输入推荐」
+      for (const mm of t.messages) if (mm.suggestions) delete mm.suggestions;
       if (retryId) t.messages[position]=reply;
       else {
         await storeFiles(files);
@@ -4064,6 +4170,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           if (old) old.outerHTML=bubble(reply);
           controls(root,st,t);
         } else {
+          list.querySelectorAll('.chat-suggest').forEach(x => x.remove());
           list.querySelector('.chat-empty')?.remove();
           list.insertAdjacentHTML('beforeend',bubble(user)+bubble(reply));
           bindFiles(list.lastElementChild.previousElementSibling,user.files);
@@ -4107,8 +4214,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       // A voice hand-off is already running inside the native agent and cannot start it again.
       const firstTool = onQueued && route === 'control_phone' ? '' : route;
       // 本轮工具表：按开关过滤开发工具；计划模式只放行只读工具且不接 MCP；MCP 远程工具追加在末尾
-      const enabledToolSchemas = devToolsOn ? CHAT_TOOL_SCHEMAS : CHAT_TOOL_SCHEMAS.filter(t=>
+      const baseToolSchemas = devToolsOn ? CHAT_TOOL_SCHEMAS : CHAT_TOOL_SCHEMAS.filter(t=>
         !DEV_TOOL_NAMES.includes(t.function?.name) || (projectToolsOn && PROJECT_FILE_TOOL_NAMES.includes(t.function?.name)));
+      // 关闭「对话展示图片」时，工具表里去掉联网搜图
+      const enabledToolSchemas = imagesOn ? baseToolSchemas : baseToolSchemas.filter(t => t.function?.name !== 'search_images');
       const chatToolSchemas = effMode === 'plan'
         ? enabledToolSchemas.filter(t=>PLAN_MODE_TOOL_NAMES.includes(t.function?.name))
         : enabledToolSchemas.concat(effMode === 'ask' ? [] : mcpTools);
@@ -4279,6 +4388,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
 
           const hook=run.task={};
           hook.devToolsEnabled = devToolsOn;
+          hook.chatImagesEnabled = imagesOn;
           hook.onPreviewImages = (imgs) => { try { for (const it of imgs || []) pendingPreviews.push(it); } catch { /* ignore */ } };
           hook.workMode = effMode;
           hook.confirmRestore = (root, target) => confirmAction('恢复到所选检查点？', root || '工作副本',
@@ -4537,8 +4647,15 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           reply.streaming=false;
           reply.totalMs ??= Math.round(performance.now() - startedAt);
           reply.doneAt ||= clockTime(Date.now());
+          // 话题列表状态灯：回复完毕=绿(done)；中断/失败=红(fail)；点进话题后清掉
+          t.dot = (reply.stopped || reply.error || reply.ok === false) ? 'fail' : 'done';
           save();
           if (visible(st,t)) updateReply(getRoot(),reply);
+          // 回答完成后：后台生成「下一步输入推荐」（失败不影响对话）
+          if (!reply.stopped && !reply.error && reply.ok !== false && String(reply.content || '').trim().length >= 12) {
+            try { autoSuggestReplies(st, t, reply, { url, apiKey, model }); } catch { /* ignore */ }
+          }
+          notifyThreadsChanged();
           // 任何对话任务（纯问答、工具调用、控机、报错、手动停止）全部自动写入「设置 → 日志诊断」
           if (hasPhoneAgent() && typeof PhoneAgent.appendTaskDiagnosticLog === 'function') {
             let stationHost = '';
@@ -5100,6 +5217,18 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         const tNow = stNow ? current(stNow) : null;
         const msg = tNow?.messages?.find(x => x.id === mid);
         if (msg) { openUserImagesViewer(msg); return; }
+      }
+      const suggestBtn=e.target.closest('[data-suggest]');
+      if (suggestBtn) {
+        const sugTxt=suggestBtn.dataset.suggest || '';
+        if (sugTxt) {
+          d.text=sugTxt;
+          input.value=sugTxt;
+          input.oninput();
+          input.focus();
+          try { input.setSelectionRange(sugTxt.length, sugTxt.length); } catch { /* ignore */ }
+        }
+        return;
       }
       const starterBtn=e.target.closest('[data-starter-prompt]');
       if (starterBtn) {
