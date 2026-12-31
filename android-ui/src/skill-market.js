@@ -5,6 +5,7 @@
 // 正文源：raw.githubusercontent.com → cdn.jsdelivr.net → api.github.com 依次回退。
 import { probeHttp } from './net-bridge.js';
 import { DevTools } from './agent-kit.js';
+import { analyzeSkillText, buildAdaptationNote } from './skill-compat.js';
 
 const INDEX_BASE = 'https://www.agentskills.in/api/skills';
 const SKILL_MAX_CHARS = 120 * 1024;
@@ -92,6 +93,26 @@ export async function fetchSkillText(item) {
 }
 
 
+
+// 找同类型「不需要外部运行时」的替代技能：
+// 对搜索结果逐个取文本评估 —— native（可直接用）优先，其次 adaptable（可转译），incompatible 剔除
+export async function findRunnableSkills(query, { limit = 8, evaluate = 5 } = {}) {
+  const r = await searchSkills(query, limit);
+  if (!r.ok) return { ok: false, error: r.error, items: [] };
+  const out = [];
+  const skipped = [];
+  for (const it of (r.items || []).slice(0, Math.max(1, evaluate))) {
+    const f = await fetchSkillText(it);
+    if (!f.ok) { skipped.push({ name: it.scopedName || it.name, repo: it.repo, reason: 'SKILL.md 下载失败' }); continue; }
+    const c = analyzeSkillText(f.text, it.name);
+    out.push({ ...it, level: c.level, summary: c.summary, needs: c.needs.map(n => n.label), mapped: c.mapped.map(m => m.tool) });
+  }
+  const rank = { native: 0, adaptable: 1, unknown: 2, incompatible: 3 };
+  out.sort((a, b) => (rank[a.level] ?? 9) - (rank[b.level] ?? 9));
+  const runnable = out.filter(x => x.level === 'native' || x.level === 'adaptable');
+  return { ok: true, total: r.total, evaluated: out.length, items: out, runnable, skipped };
+}
+
 // 按名字在技能索引里找条目：精确匹配优先，多个同名取星标最高的，并记录候选供汇报
 export async function resolveSkillItem({ name, repo, path, branch, rawUrl }) {
   if (repo && path) {
@@ -138,13 +159,24 @@ async function writeSkillFile(path, content, overwrite) {
 }
 
 // 安装技能到工作副本 skills/<目录名>/SKILL.md；overwrite=false 时同名已存在会拒绝
-export async function installSkill(item, { overwrite = false } = {}) {
+export async function installSkill(item, { overwrite = false, force = false, skipWrite = false } = {}) {
   const fetched = await fetchSkillText(item);
   if (!fetched.ok) return fetched;
   const raw = fetched.text;
   if (raw.length > SKILL_MAX_CHARS) return { ok: false, error: `SKILL.md 过大（${raw.length} 字，上限 ${SKILL_MAX_CHARS} 字），未安装` };
   const { meta, body } = parseSkillFrontmatter(raw);
   const displayName = String(meta.name || item.name || '').trim() || item.name || '未命名技能';
+  // 先做可运行性评估：用不了的技能默认不装（除非用户明确 force）
+  const compat = analyzeSkillText(raw, displayName);
+  const blocked = compat.level === 'incompatible' && !force;
+  if (blocked || skipWrite) {
+    return {
+      ok: false, blocked, skipWrite, name: displayName, compat,
+      error: blocked
+        ? `技能「${displayName}」在本机用不了，未安装：${compat.summary}`
+        : '仅评估，未安装'
+    };
+  }
   let dir = safeDirName(displayName);
   // 目录名用技能自己的 name；若和列表里的名字不同，也优先用它（前端按目录名找技能）
   const path = `skills/${dir}/SKILL.md`;
@@ -163,7 +195,8 @@ export async function installSkill(item, { overwrite = false } = {}) {
     description: String(meta.description || item.description || '').slice(0, 200),
     descriptionFromFrontmatter: Boolean(meta.description),
     chars: raw.length, bodyChars: body.length, body: body.slice(0, 8000),
-    from: fetched.from, overwritten: Boolean(saved.overwritten), backup: saved.backup || ''
+    from: fetched.from, overwritten: Boolean(saved.overwritten), backup: saved.backup || '',
+    compat, adaptation: compat.level === 'adaptable' ? buildAdaptationNote(compat) : ''
   };
 }
 
