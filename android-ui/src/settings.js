@@ -5,7 +5,7 @@ import {createElement,ChevronRight,Palette,Bell,BatteryCharging,ShieldCheck,Data
 import {choices,prefs,setPref,onDevice,Device} from './system-preferences.js';
 import {WORK_MODES,workMode,setWorkMode,loadWorkspaceContext,loadPersonalize,savePersonalize,writeMemory,REPLY_STYLES,readSkill,readWorkspaceFile,DevTools} from './agent-kit.js';
 import {listInstalledSkills,removeSkill} from './skill-market.js';
-import {listProjects,removeProject,storageStatus,openAllFilesSettings,importWorkspace,exportWorkspace} from './projects.js';
+import {listProjects,removeProject,storageStatus,openAllFilesSettings} from './projects.js';
 import {clearRecentTools} from './tool-usage.js';
 import {librarySummary} from './library.js';
 import {attachmentSummary} from './chat-files.js';
@@ -132,10 +132,9 @@ const AGENT_HELP = {
   personalize: { title: '个性化', body: '设置助手怎么称呼你、怎么称呼它、回复风格，以及给助手的长期指令、人设和长期记忆。点进去逐项修改。' },
   workMode: { title: '工作模式', body: '默认：直接执行并调用工具。\n计划：先只读调研、出方案，等你回复「批准执行」后再动手。\n问答：只回答，不调用任何工具。\n对话输入框旁也能随时切换。' },
   devTools: { title: '开发工具', body: '开启后，助手可读写 App 私有目录里的「工作副本」（代码/配置/工作区文件），可抓本机日志、截屏，并在工作副本里打包 HTML/JS 轻应用。\n工作副本根目录的 AGENTS.md（项目规则）、skills/<名称>/SKILL.md（技能包）、MEMORY.md（长期记忆）会自动带入对话；改写前自动创建检查点，可在对话里要求回退。\n开关按站点分别保存。' },
-  importExport: { title: '导入 / 导出工作副本', body: '导入：把 dev_workspace.zip 放到 /sdcard/Download/ 后点「导入工作副本」（会覆盖旧工作副本）。\n导出：把当前工作副本打包到 /sdcard/Download/dev_workspace_out.zip。' },
   projects: { title: '本地项目文件夹', body: '在侧边栏「对话」里新建项目并指定手机上的任意文件夹作为项目根。\n项目组下的话题，其文件读写、生图保存、检查点与轻应用打包都以该文件夹为根。\n需先在系统设置里打开「所有文件访问权限」。' },
   mcp: { title: 'MCP 服务器（远程工具）', body: '每行填一个「名称=https://example.com/mcp」，保存后对话时会自动读取对方工具列表并由助手按需调用（支持 JSON 与 SSE 响应）。\n未填写或连不上时静默跳过，不影响正常对话。需 https 或允许跨域的地址，只填写你信任的服务器。' },
-  workspace: { title: '技能、规则与记忆', body: '这三项都放在工作副本根目录里，助手可读写，也可在「开发工具」里导入/导出工作副本：\n· AGENTS.md / CLAUDE.md：项目规则（自动带入对话）\n· skills/<名称>/SKILL.md：技能包（按需加载）\n· MEMORY.md：长期记忆（跨会话保留）' },
+  workspace: { title: '技能、规则与记忆', body: '这三项都放在工作副本根目录里，助手可读写：\n· AGENTS.md / CLAUDE.md：项目规则（自动带入对话）\n· skills/<名称>/SKILL.md：技能包（按需加载）\n· MEMORY.md：长期记忆（跨会话保留）' },
   capabilities: { title: '能力与反馈', body: '查看已实现与规划中的 Agent 能力清单，提交功能建议或 Bug 反馈。' }
 };
 const helpDot = (key) => `<button type="button" class="sys-help-dot is-btn" data-sys-help="${escAttr(key)}" aria-label="说明">?</button>`;
@@ -173,14 +172,6 @@ function showVoiceHelpDialog(topic) {
 }
 const appOnly='请在手机 App 内设置';
 const deviceOnly=(title,note='')=>row(title,'手机端', '',note);
-const countMcpServers=raw=>String(raw||'').split('\n').map(l=>l.trim()).filter(l=>l && !l.startsWith('#')).length;
-function agentSummary(net) {
-  const cfg = net?.getAgentConfig?.() || {};
-  const modeName = (WORK_MODES.find(([k]) => k === workMode()) || WORK_MODES[0])[1];
-  const projCount = listProjects().length;
-  const mcpCount = countMcpServers(cfg.mcpServers);
-  return `${modeName}模式 · 开发工具${cfg.devToolsEnabled ? '已开启' : '已关闭'} · MCP ${mcpCount} 个 · 项目 ${projCount} 个`;
-}
 function home(p,alerts,net){
   const wake=getWakeWordCfg();
   const cbCfg=readCustomBrain();
@@ -195,7 +186,7 @@ function home(p,alerts,net){
       </div>
     </section>`,
     section('Agent',
-      categories('agent',Sparkles,'blue',agentSummary(net))),
+      categories('agent',Sparkles,'blue','')),
     section('语音与唤醒',
       `<div class="sys-item sys-item-split">${voiceHelpBtn('wakeWord','语音唤醒词模式')}<button type="button" role="switch" aria-checked="${wake.enabled}" data-switch="wakeWord" class="sys-toggle-hit" aria-label="语音唤醒词模式"><i class="sys-toggle"></i></button></div>`+
       `<div class="sys-item sys-item-split">${voiceHelpBtn('wakePhrase','自定义唤醒词')}<button type="button" class="sys-row-hit" data-sys="wake-phrase"><span class="sys-value">${escAttr(wake.phrase)}</span>${icon(ChevronRight)}</button></div>`+
@@ -331,10 +322,7 @@ function agentPage(net) {
       </div>`),
     // 开发工具
     section('开发工具',
-      `<button type="button" role="switch" aria-checked="${Boolean(cfg.devToolsEnabled)}" data-agent-toggle="devTools" class="sys-item">${label('启用开发工具', '读写工作副本、抓日志截屏、打包轻应用')}<i class="sys-toggle"></i></button>` +
-      `<div class="agent-field"><div class="agent-field-head"><span class="agent-field-title">工作副本</span>${help('importExport')}<span class="agent-field-tail">${escAttr(cfg.stationName || '默认站点')}</span></div>
-        <div class="agent-actions"><button type="button" class="sys-hero-btn" data-sys="agent-dev-import">导入工作副本</button><button type="button" class="sys-hero-btn" data-sys="agent-dev-export">导出改动</button></div>
-      </div>`),
+      `<button type="button" role="switch" aria-checked="${Boolean(cfg.devToolsEnabled)}" data-agent-toggle="devTools" class="sys-item">${label('启用开发工具', '读写工作副本、抓日志截屏、打包轻应用')}<i class="sys-toggle"></i></button>`),
     // 本地项目文件夹
     section('本地项目文件夹',
       `<div class="agent-field"><div class="agent-field-head"><span class="agent-field-title">所有文件访问权限</span>${help('projects')}</div><p class="sys-note" id="agent-allfiles-status">正在检查…</p><div class="agent-actions is-single"><button type="button" class="sys-hero-btn" id="agent-open-allfiles" data-sys="agent-open-allfiles">开启所有文件访问权限</button></div></div>` +
@@ -1337,16 +1325,6 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
             break;
           }
           case 'agent-open-allfiles': await openAllFilesSettings();break;
-          case 'agent-dev-import': {
-            const r = await importWorkspace();
-            showToast(r?.ok ? `已导入工作副本：${r.files || 0} 个文件` : `导入失败：${r?.error || '原生插件不可用'}`, !r?.ok);
-            break;
-          }
-          case 'agent-dev-export': {
-            const r = await exportWorkspace();
-            showToast(r?.ok ? `已导出改动：${r.path || '/sdcard/Download/dev_workspace_out.zip'}（${r.files || 0} 个文件）` : `导出失败：${r?.error || '原生插件不可用'}`, !r?.ok);
-            break;
-          }
           case 'agent-save-mcp': {
             const raw = pane.querySelector('#agent-mcp')?.value || '';
             if (!net.setAgentConfig?.({ mcpServers: raw })) { showToast('保存失败，请检查存储空间后重试', true); break; }
