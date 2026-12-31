@@ -1993,28 +1993,46 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     return wrap;
   }
 
-  // 在 canvas 上叠加标记（矩形框/整页框/说明条）
+  // 在 canvas 上叠加标记（带序号：① 区域框 / 整页框 / 选中文字），供模型按编号对应指令
   function paintMarkOverlay(ctx, W, H, marks) {
-    const labels = [];
-    for (const mk of (marks || [])) {
+    const items = [];
+    const badge = (cx, cy, no) => {
+      const r = Math.max(10, Math.round(W / 60));
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = '#2b6ef0'; ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font = `700 ${Math.round(r * 1.25)}px "Noto Sans SC","Microsoft YaHei",sans-serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(String(no), cx, cy + 1);
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    };
+    (marks || []).forEach((mk, i) => {
+      const no = i + 1;
       if (mk.type === 'rect' && mk.rect) {
         const x = mk.rect.x * W, y = mk.rect.y * H, w = mk.rect.w * W, h = mk.rect.h * H;
         ctx.fillStyle = 'rgba(43,110,240,0.16)'; ctx.fillRect(x, y, w, h);
         ctx.strokeStyle = '#2b6ef0'; ctx.lineWidth = 3; ctx.setLineDash([8, 5]);
         ctx.strokeRect(Math.max(1, x), Math.max(1, y), Math.max(1, w), Math.max(1, h)); ctx.setLineDash([]);
-        labels.push(`框选(${Math.round(mk.rect.x * 100)}%,${Math.round(mk.rect.y * 100)}% ${Math.round(mk.rect.w * 100)}%×${Math.round(mk.rect.h * 100)}%)`);
+        badge(Math.max(12, x + 16), Math.max(12, y + 16), no);
+        items.push(`${no}=框选区域`);
       } else if (mk.type === 'page') {
         ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 5; ctx.strokeRect(3, 3, W - 6, H - 6);
-        labels.push('整页修改');
+        badge(20, 20, no);
+        items.push(`${no}=整页`);
       } else if (mk.type === 'text') {
-        labels.push(`选中「${String(mk.text || '').replace(/\s+/g, ' ').slice(0, 18)}」`);
+        if (mk.anchorRect) {
+          const x = mk.anchorRect.x * W, y = mk.anchorRect.y * H, w = Math.max(mk.anchorRect.w * W, 24), h = Math.max(mk.anchorRect.h * H, 16);
+          ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 2.5; ctx.setLineDash([5, 4]); ctx.strokeRect(x, y, w, h); ctx.setLineDash([]);
+          badge(Math.max(12, x + 10), Math.max(12, y - 10), no);
+        }
+        items.push(`${no}=选中文字`);
       }
-    }
-    if (labels.length) {
-      const fs = Math.max(12, Math.round(W / 40));
+    });
+    if (items.length) {
+      const fs = Math.max(12, Math.round(W / 46));
       ctx.font = `700 ${fs}px "Noto Sans SC","Microsoft YaHei",sans-serif`;
-      const txt = '标记：' + labels.join('；');
-      const tw = Math.min(W - 16, ctx.measureText(txt).width + 20);
+      let txt = '标记：' + items.join('；');
+      while (txt.length > 4 && ctx.measureText(txt).width > W - 40) txt = txt.slice(0, -2);
+      const tw = Math.min(W - 16, ctx.measureText(txt).width + 22);
       const by = H - fs * 2.1;
       ctx.fillStyle = 'rgba(17,24,39,0.86)'; ctx.fillRect(8, by, tw, fs * 1.75);
       ctx.fillStyle = '#fff'; ctx.fillText(txt, 16, by + fs * 1.15, tw - 12);
@@ -2134,7 +2152,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         h: Math.max(0.02, Math.min(1, box.h / fr.height))
       };
       if (norm.w < 0.03 || norm.h < 0.03) return;
-      onRect(norm);
+      const anchor = { left: ar.left + box.x, top: ar.top + box.y, width: box.w, height: box.h, right: ar.left + box.x + box.w, bottom: ar.top + box.y + box.h };
+      onRect(norm, anchor);
     };
     host.addEventListener('touchstart', down, { passive: true });
     host.addEventListener('touchmove', move, { passive: false });
@@ -2192,7 +2211,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           w: Math.max(0.02, Math.min(1, box.w / fr.width)), h: Math.max(0.02, Math.min(1, box.h / fr.height))
         };
         if (norm.w < 0.03 || norm.h < 0.03) return;
-        onRect(norm);
+        const anchor = { left: fr.left + box.x, top: fr.top + box.y, width: box.w, height: box.h, right: fr.left + box.x + box.w, bottom: fr.top + box.y + box.h };
+        onRect(norm, anchor);
       });
       idoc.addEventListener('touchcancel', cleanup);
     };
@@ -2377,7 +2397,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     else dlg.setAttribute('open', '');
   }
 
-  // ===== 交付物修改模式：标记（页/表/蚂蚁线框/选中文本）+ 自然语言指令，只改标记处 =====
+  // ===== 交付物修改模式 v2：一处标记 = 一条修改指令（就地弹出小输入框），底部输入框为整体要求 =====
   let pendingModifyImages = [];
 
   function modifyKindOf(filename) {
@@ -2390,34 +2410,39 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   }
   const MODIFY_KIND_LABEL = { pptx: 'PPT（按页修改）', xlsx: 'Excel（按工作表修改）', image: '图片（框选区域修改）', visual: '可视化文件（框选/选文字修改）', text: '文本文件（选文字修改）' };
 
-  function renderMarksList(marks) {
-    if (!marks.length) return '<p class="modify-marks-empty">还没有标记。框选/选择文字，或直接在下方写修改要求。</p>';
+  function modifyMarkDesc(mk) {
+    if (mk.type === 'page') return `第 ${mk.page} 页（整页）`;
+    if (mk.type === 'sheet') return `工作表「${mk.sheet}」（整表）`;
+    if (mk.type === 'rect') {
+      const r = mk.rect || {};
+      return `${mk.page ? `第 ${mk.page} 页 ` : ''}区域（左上 ${Math.round(r.x * 100)}%,${Math.round(r.y * 100)}%；宽 ${Math.round(r.w * 100)}% 高 ${Math.round(r.h * 100)}%）`;
+    }
+    if (mk.type === 'text') return `${mk.page ? `第 ${mk.page} 页 ` : ''}选中文字「${String(mk.text || '').slice(0, 24)}${String(mk.text || '').length > 24 ? '…' : ''}」`;
+    return '';
+  }
+
+  function renderMarksList(marks, editingId) {
+    if (!marks.length) return '<p class="modify-marks-empty">还没有标记：长按文字选中，或长按后拖动拉框，随即在标记处下方填写「这处怎么改」。</p>';
     return marks.map((mk, i) => {
-      let label = '';
-      if (mk.type === 'page') label = `第 ${mk.page} 页（整页）`;
-      else if (mk.type === 'sheet') label = `工作表「${mk.sheet}」`;
-      else if (mk.type === 'rect') {
-        const r = mk.rect || {};
-        label = `${mk.page ? `第 ${mk.page} 页 ` : ''}区域（左上 ${Math.round(r.x * 100)}%,${Math.round(r.y * 100)}% · 宽 ${Math.round(r.w * 100)}% 高 ${Math.round(r.h * 100)}%）${mk.crop ? ' · 附截图' : ''}`;
-      } else if (mk.type === 'text') label = `${mk.page ? `第 ${mk.page} 页 ` : ''}选中「${String(mk.text || '').slice(0, 24)}${String(mk.text || '').length > 24 ? '…' : ''}」`;
-      return `<span class="modify-mark-chip" data-mark-idx="${i}">${esc(label)}<button type="button" class="modify-mark-del" data-mark-del="${i}" aria-label="删除标记">×</button></span>`;
+      const inst = mk.instruction ? String(mk.instruction).replace(/\s+/g, ' ').slice(0, 26) + (mk.instruction.length > 26 ? '…' : '') : '待填写…';
+      return `<span class="modify-mark-chip${mk.pending ? ' is-pending' : ''}${editingId === mk.id ? ' is-editing' : ''}" data-mark-edit="${mk.id}" title="${esc(mk.instruction || '')}">
+        <b class="modify-mark-no">${i + 1}</b><span class="modify-mark-txt">${esc(modifyMarkDesc(mk))}｜<em>${esc(inst)}</em></span>
+        <button type="button" class="modify-mark-del" data-mark-del="${i}" aria-label="删除标记">×</button></span>`;
     }).join('');
   }
 
   function buildModifyRequestText(item, marks, instruction, meta) {
     const kind = modifyKindOf(item.filename);
     const lines = ['【交付物修改请求】', `- 文件：${item.path || item.filename}（${MODIFY_KIND_LABEL[kind] || kind}${meta?.pageInfo ? '，' + meta.pageInfo : ''}）`];
-    for (const mk of marks) {
-      if (mk.type === 'page') lines.push(`- 标记：第 ${mk.page} 页（整页要改，页内现有内容参照截图与此前 read_office 信息）`);
-      else if (mk.type === 'sheet') lines.push(`- 标记：工作表「${mk.sheet}」（只改这张表）`);
-      else if (mk.type === 'rect') {
-        const r = mk.rect || {};
-        lines.push(`- 标记：${mk.page ? `第 ${mk.page} 页 ` : '页面'}区域框选（左上 ${Math.round(r.x * 100)}%,${Math.round(r.y * 100)}%；宽 ${Math.round(r.w * 100)}%、高 ${Math.round(r.h * 100)}%）`);
-      } else if (mk.type === 'text') lines.push(`- 标记：${mk.page ? `第 ${mk.page} 页 ` : ''}选中文字「${String(mk.text || '').slice(0, 120)}」`);
+    if (marks.length) {
+      lines.push('- 标记与修改指令（每处标记对应一条指令，编号与附图上的序号一致）：');
+      marks.forEach((mk, i) => {
+        lines.push(`  ${i + 1}. ${modifyMarkDesc(mk)} → 修改：${mk.instruction || '（未填写）'}`);
+      });
     }
-    if (meta?.snapCount) lines.push(`- 附图：本消息后附 ${meta.snapCount} 张「当前修改页面的标记截图」（蓝框=框选区域，红框=整页修改），按图定位标记位置。`);
-    lines.push(`- 修改指令：${instruction}`);
-    lines.push('- 执行要求：必须实际调用工具完成修改并保存成功，才算完成——严禁只在回复里描述改动而不调用工具；工具没执行成功不得声称已改好。PPT 用 pptx_replace_slides 只替换标记页（承接该页原有内容）；html/svg/文本必须调用 apply_patch 精准修改标记处；Excel 用 save_file 只重做标记的工作表。除标记处外其余部分保持原样、不要重新生成整份文件；除非内容上下文必须联动，不要动没有标记的页。改完保存（覆盖需 overwrite:true 或另存），最后用一两句话向用户汇报改动，不要在回复里贴整份源码或 diff 全文。');
+    if (meta?.snapCount) lines.push(`- 附图：附 ${meta.snapCount} 张「当前修改页面的标记截图」，图上的序号圆标对应上面的标记编号。`);
+    lines.push(`- 整体要求：${instruction || '（无，只按上面每处标记的指令逐一修改）'}`);
+    lines.push('- 执行要求：必须实际调用工具完成修改并保存成功，才算完成——严禁只在回复里描述改动而不调用工具；工具没执行成功不得声称已改好。PPT 用 pptx_replace_slides 只替换涉及标记的页（承接该页原有内容）；html/svg/文本必须调用 apply_patch 精准修改标记处；Excel 用 save_file 只重做涉及的工作表。除标记处外其余部分保持原样、不要重新生成整份文件；除非内容上下文必须联动，不要动没有标记的页。改完保存（覆盖需 overwrite:true 或另存），最后用一两句话向用户汇报改动，不要在回复里贴整份源码或 diff 全文。');
     return lines.join('\n');
   }
 
@@ -2444,13 +2469,13 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         <div class="html-fs-acts"><button type="button" class="html-fs-close" aria-label="关闭修改">关闭</button></div></header>
       <div class="modify-body">
         <div class="modify-stage-wrap">
-          <p class="modify-hint">点页签「整页修改」标记整页；长按文字可选中（可复制）并标记；长按后拖动可拉蚂蚁线框选区域。</p>
+          <p class="modify-hint">长按文字选中 / 长按拖动拉蚂蚁线框；每处标记下方填该处修改指令。PPT 页单击可放大全屏、双指捏合缩放。</p>
           <div class="modify-stage"><p class="output-preview-msg">加载中…</p></div>
         </div>
-        <div class="modify-marks"><p class="modify-marks-empty">还没有标记。长按拖动画框，或长按选择文字；也可以直接在下方写修改要求。</p></div>
+        <div class="modify-marks"><p class="modify-marks-empty">还没有标记。</p></div>
       </div>
       <footer class="modify-foot">
-        <textarea class="modify-input" rows="2" placeholder="要怎么改？例如：把这一页标题改成… / 这个区域换成三张卡片…"></textarea>
+        <textarea class="modify-input" rows="2" placeholder="整体要求（可选）：除上面每处标记外，还要一起说明的内容"></textarea>
         <button type="button" class="modify-send">发送修改</button>
       </footer>`;
     const stage = dlg.querySelector('.modify-stage');
@@ -2462,39 +2487,303 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
 
     const marks = [];
+    let markSeq = 0;
+    let editing = null; // { id, el }
     const ctxInfo = { kind, pptxPages: null, imgEl: null, svgDataUrl: '' };
-    const repaintMarks = () => {
-      marksEl.innerHTML = renderMarksList(marks);
+    const targets = []; // { overlay, match(mk), rectOf(mk) -> {x,y,w,h} (0..1 overlay) }
+
+    const paintMarks = () => {
+      for (const t of targets) {
+        t.overlay.querySelectorAll('.mark-box').forEach(b => b.remove());
+        marks.forEach((mk, i) => {
+          if (!t.match(mk)) return;
+          const r = t.rectOf(mk);
+          if (!r) return;
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'mark-box' + (mk.pending ? ' is-pending' : '');
+          b.dataset.markBox = String(mk.id);
+          b.style.left = (r.x * 100) + '%';
+          b.style.top = (r.y * 100) + '%';
+          b.style.width = (r.w * 100) + '%';
+          b.style.height = (r.h * 100) + '%';
+          b.innerHTML = `<span class="mark-box-no">${i + 1}</span>`;
+          t.overlay.appendChild(b);
+        });
+      }
+      updateChips();
+    };
+    const updateChips = () => {
       stage.querySelectorAll('.modify-pptp-card').forEach(card => {
         const page = Number(card.dataset.page);
-        card.classList.toggle('is-marked', marks.some(mk => (mk.type === 'page' || mk.type === 'rect' || mk.type === 'text') && mk.page === page));
+        card.classList.toggle('is-marked', marks.some(mk => mk.page === page));
       });
     };
-    marksEl.onclick = (e) => {
-      const del = e.target.closest('[data-mark-del]');
-      if (del) { marks.splice(Number(del.dataset.markDel), 1); repaintMarks(); }
+    const repaintMarks = () => { marksEl.innerHTML = renderMarksList(marks, editing?.id); paintMarks(); };
+
+    // ---- 就地小输入框（每处标记一条指令）----
+    const closeEditor = () => {
+      if (!editing) return;
+      const ed = editing.el;
+      editing = null;
+      ed?.remove();
+    };
+    const cancelPendingEditor = () => {
+      if (!editing) return;
+      const mk = marks.find(m => m.id === editing.id);
+      closeEditor();
+      if (mk && mk.pending && !mk.instruction) {
+        const i = marks.indexOf(mk);
+        if (i >= 0) marks.splice(i, 1);
+      }
+      repaintMarks();
+    };
+    const openEditor = (mk, anchor) => {
+      if (editing && editing.id !== mk.id) cancelPendingEditor();
+      if (editing && editing.id === mk.id) return;
+      const ed = document.createElement('div');
+      ed.className = 'mark-editor';
+      ed.innerHTML = `<div class="mark-editor-title">${esc(modifyMarkDesc(mk))}</div>
+        <textarea class="mark-editor-input" rows="2" placeholder="这处怎么改？例如：标题改成… / 换成三张卡片…"></textarea>
+        <div class="mark-editor-btns"><button type="button" class="mark-editor-del">删除标记</button><span class="mark-editor-grow"></span><button type="button" class="mark-editor-cancel">取消</button><button type="button" class="mark-editor-ok">确认</button></div>`;
+      dlg.appendChild(ed);
+      const input = ed.querySelector('.mark-editor-input');
+      input.value = mk.instruction || '';
+      mk.pending = true;
+      editing = { id: mk.id, el: ed };
+      repaintMarks();
+      // 定位到标记框下方（空间不够则放上方）
+      ed.style.position = 'fixed';
+      ed.style.visibility = 'hidden';
+      const ew = Math.min(300, Math.max(220, window.innerWidth - 24));
+      ed.style.width = ew + 'px';
+      const eh = ed.offsetHeight || 130;
+      const vw = window.innerWidth, vh = window.innerHeight;
+      let left = (anchor.left + anchor.width / 2) - ew / 2;
+      left = Math.max(8, Math.min(vw - ew - 8, left));
+      let top = anchor.bottom + 8;
+      if (top + eh > vh - 8) top = Math.max(8, anchor.top - eh - 8);
+      ed.style.left = left + 'px';
+      ed.style.top = top + 'px';
+      ed.style.visibility = '';
+      const ok = () => {
+        const v = input.value.trim();
+        if (!v) { showToast('这处还没写修改指令', true); input.focus(); return; }
+        mk.instruction = v;
+        mk.pending = false;
+        closeEditor();
+        repaintMarks();
+        try { navigator.vibrate?.(15); } catch { /* ignore */ }
+      };
+      const cancel = () => {
+        if (mk.pending && !mk.instruction) {
+          closeEditor();
+          const i = marks.indexOf(mk);
+          if (i >= 0) marks.splice(i, 1);
+          repaintMarks();
+          return;
+        }
+        mk.pending = false;
+        closeEditor();
+        repaintMarks();
+      };
+      ed.querySelector('.mark-editor-ok').onclick = ok;
+      ed.querySelector('.mark-editor-cancel').onclick = cancel;
+      ed.querySelector('.mark-editor-del').onclick = () => {
+        closeEditor();
+        const i = marks.indexOf(mk);
+        if (i >= 0) marks.splice(i, 1);
+        repaintMarks();
+      };
+      input.onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) ok(); };
+      setTimeout(() => { try { input.focus(); } catch { /* ignore */ } }, 30);
+    };
+    const addMark = (mk, anchor) => {
+      if (editing) cancelPendingEditor();
+      mk.id = ++markSeq;
+      mk.instruction = mk.instruction || '';
+      mk.pending = true;
+      marks.push(mk);
+      repaintMarks();
+      openEditor(mk, anchor);
     };
 
-    // 选文字：主文档 selectionchange（pptx 页文本层 / xlsx 表文本 / 纯文本 pre）
+    // 点击已保存的标记框 / 标记条 → 回到原位置重新编辑
+    dlg.addEventListener('click', (e) => {
+      const del = e.target.closest('[data-mark-del]');
+      if (del) {
+        e.stopPropagation();
+        const i = Number(del.dataset.markDel);
+        const mk = marks[i];
+        if (!mk) return;
+        if (editing && editing.id === mk.id) closeEditor();
+        marks.splice(i, 1);
+        repaintMarks();
+        return;
+      }
+      const box = e.target.closest('[data-mark-box]');
+      const chip = e.target.closest('[data-mark-edit]');
+      if (box || chip) {
+        e.stopPropagation();
+        const id = Number(box ? box.dataset.markBox : chip.dataset.markEdit);
+        const mk = marks.find(m => m.id === id);
+        if (!mk) return;
+        let anchor = null;
+        if (box) {
+          const r = box.getBoundingClientRect();
+          anchor = { left: r.left, top: r.top, width: r.width, height: r.height, right: r.right, bottom: r.bottom };
+        } else {
+          // 回到原位置：找到页面上对应的框（或标记条自身位置）
+          let targetBox = null;
+          if (mk.id) {
+            const cand = dlg.querySelector(`.mark-box[data-mark-box="${mk.id}"]`);
+            if (cand) {
+              try { cand.scrollIntoView({ block: 'center', inline: 'center' }); } catch { /* ignore */ }
+              targetBox = cand;
+            }
+          }
+          const r = (targetBox || chip).getBoundingClientRect();
+          anchor = { left: r.left, top: r.top, width: Math.max(40, r.width), height: r.height, right: r.right, bottom: r.bottom };
+        }
+        openEditor(mk, anchor);
+      }
+    });
+
+    // 选文字：主文档 selectionchange（pptx 文本层 / xlsx 表文本 / 纯文本 pre）
     let selTimer = null, lastSelText = '';
     const onSelection = () => {
+      if (editing) return;
       const sel = window.getSelection();
       const txt = sel ? String(sel.toString()).trim() : '';
       if (!txt || txt === lastSelText || txt.length < 2 || txt.length > 400) return;
       const node = sel.anchorNode;
       if (!node || !dlg.contains(node.nodeType === 1 ? node : node.parentNode)) return;
       const el = node.nodeType === 1 ? node : node.parentNode;
-      const host = el && el.closest ? el.closest('.modify-pptp-card, .modify-pagetext') : null;
-      const page = host ? Number(host.dataset.page || 0) : 0;
+      const host = el && el.closest ? el.closest('.modify-pptp-card, .modify-zoom-host, .modify-pagetext, .modify-page') : null;
+      if (!host) return;
+      let page = 0, anchorRect = null;
+      const card = host.classList.contains('modify-pptp-card') ? host : host.closest('.modify-pptp-card');
+      const zoomHost = host.classList.contains('modify-zoom-host') ? host : host.closest('.modify-zoom-host');
+      const pgEl = host.querySelector('.pptp-page');
+      if (card) page = Number(card.dataset.page || 0);
+      else if (zoomHost) page = Number(zoomHost.dataset.page || 0);
+      let rangeRect = null;
+      try { rangeRect = sel.getRangeAt(0).getBoundingClientRect(); } catch { /* ignore */ }
+      if (pgEl && rangeRect && rangeRect.width > 0) {
+        const pr = pgEl.getBoundingClientRect();
+        if (pr.width > 0) {
+          anchorRect = {
+            x: Math.max(0, Math.min(1, (rangeRect.left - pr.left) / pr.width)),
+            y: Math.max(0, Math.min(1, (rangeRect.top - pr.top) / pr.height)),
+            w: Math.max(0.01, Math.min(1, rangeRect.width / pr.width)),
+            h: Math.max(0.01, Math.min(1, rangeRect.height / pr.height))
+          };
+        }
+      }
       lastSelText = txt;
-      marks.push({ type: 'text', text: txt, page: page > 0 ? page : undefined });
-      repaintMarks();
+      const anchor = rangeRect && rangeRect.width > 0
+        ? { left: rangeRect.left, top: rangeRect.top, width: rangeRect.width, height: rangeRect.height, right: rangeRect.right, bottom: rangeRect.bottom }
+        : (() => { const hr = host.getBoundingClientRect(); return { left: hr.left, top: hr.top + 8, width: Math.min(240, hr.width), height: 24, right: hr.right, bottom: hr.top + 32 }; })();
       try { sel.removeAllRanges(); } catch { /* ignore */ }
-      showToast('已标记选中文字（可长按复制）');
+      addMark({ type: 'text', text: txt, page: page > 0 ? page : undefined, anchorRect }, anchor);
     };
-    const scheduleSel = () => { clearTimeout(selTimer); selTimer = setTimeout(onSelection, 500); };
+    const scheduleSel = () => { clearTimeout(selTimer); selTimer = setTimeout(onSelection, 380); };
     document.addEventListener('selectionchange', scheduleSel);
     const cleanupSelection = () => { document.removeEventListener('selectionchange', scheduleSel); clearTimeout(selTimer); };
+
+    // ---- PPT 页单击放大全屏 + 双指捏合缩放 ----
+    const openPageZoom = (page) => {
+      const z = document.createElement('div');
+      z.className = 'pptp-zoom';
+      z.innerHTML = `<div class="pptp-zoom-bar"><span>第 ${page.index} 页 · 双指捏合缩放 · 长按选字/拖框 · 单击页码标记可改指令</span><button type="button" class="pptp-zoom-close">关闭</button></div>
+        <div class="pptp-zoom-view"><div class="pptp-zoom-stage"><div class="modify-zoom-host" data-page="${page.index}"></div></div></div>`;
+      dlg.appendChild(z);
+      const view = z.querySelector('.pptp-zoom-view');
+      const stageZ = z.querySelector('.pptp-zoom-stage');
+      const host = z.querySelector('.modify-zoom-host');
+      const viewW = Math.max(200, view.clientWidth || window.innerWidth);
+      host.style.width = viewW + 'px';
+      host.appendChild(pptxPageDom(page));
+      const ants = document.createElement('div');
+      ants.className = 'modify-ants-wrap';
+      host.appendChild(ants);
+      const zoomTarget = {
+        overlay: ants,
+        match: (mk) => mk.page === page.index && (mk.type === 'rect' || mk.type === 'text' || mk.type === 'page'),
+        rectOf: (mk) => {
+          if (mk.type === 'page') return { x: 0, y: 0, w: 1, h: 1 };
+          if (mk.type === 'rect') return mk.rect;
+          if (mk.type === 'text' && mk.anchorRect) return mk.anchorRect;
+          return null;
+        }
+      };
+      targets.push(zoomTarget);
+      const anchorFromNorm = (norm) => {
+        const r = host.getBoundingClientRect();
+        return { left: r.left + norm.x * r.width, top: r.top + norm.y * r.height, width: norm.w * r.width, height: norm.h * r.height, right: r.left + (norm.x + norm.w) * r.width, bottom: r.top + (norm.y + norm.h) * r.height };
+      };
+      bindHostMarquee(host, ants, (norm, anchor) => {
+        addMark({ type: 'rect', page: page.index, rect: norm }, anchor || anchorFromNorm(norm));
+      });
+      // 缩放/平移
+      let sc = 1, tx = 0, ty = 0, pinch = null, pan = null;
+      const apply = () => { stageZ.style.transform = `translate(${tx}px, ${ty}px) scale(${sc})`; };
+      const clampPan = () => {
+        const vw = view.clientWidth, vh = view.clientHeight;
+        const cw = viewW * sc, ch = host.offsetHeight * sc || vh;
+        tx = cw <= vw ? (vw - cw) / 2 : Math.max(vw - cw, Math.min(0, tx));
+        ty = ch <= vh ? Math.max(Math.min(0, vh - ch), Math.min(0, ty)) : Math.max(vh - ch, Math.min(0, ty));
+      };
+      view.addEventListener('touchstart', (e) => {
+        if (e.touches.length === 2) {
+          const [a, b] = e.touches;
+          pinch = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1, cx: (a.clientX + b.clientX) / 2, cy: (a.clientY + b.clientY) / 2, sc, tx, ty };
+          pan = null;
+        } else if (e.touches.length === 1 && sc > 1.02) {
+          pan = { x: e.touches[0].clientX, y: e.touches[0].clientY, tx, ty };
+          pinch = null;
+        }
+      }, { passive: true });
+      view.addEventListener('touchmove', (e) => {
+        if (pinch && e.touches.length === 2) {
+          const [a, b] = e.touches;
+          const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+          const ns = Math.max(1, Math.min(5, pinch.sc * d / pinch.d));
+          const vr = view.getBoundingClientRect();
+          const cx = pinch.cx - vr.left, cy = pinch.cy - vr.top;
+          const k = ns / pinch.sc;
+          sc = ns;
+          tx = cx - (cx - pinch.tx) * k;
+          ty = cy - (cy - pinch.ty) * k;
+          clampPan(); apply();
+          if (e.cancelable) e.preventDefault();
+        } else if (pan && e.touches.length === 1) {
+          const t = e.touches[0];
+          tx = pan.tx + (t.clientX - pan.x);
+          ty = pan.ty + (t.clientY - pan.y);
+          clampPan(); apply();
+          if (e.cancelable) e.preventDefault();
+        }
+      }, { passive: false });
+      const endTouch = (e) => {
+        if (e.touches.length < 2) pinch = null;
+        if (e.touches.length === 0) {
+          pan = null;
+          if (sc < 1.03) { sc = 1; tx = 0; ty = 0; clampPan(); apply(); }
+        }
+      };
+      view.addEventListener('touchend', endTouch);
+      view.addEventListener('touchcancel', endTouch);
+      clampPan(); apply();
+      z.querySelector('.pptp-zoom-close').onclick = () => {
+        if (editing) cancelPendingEditor();
+        const i = targets.indexOf(zoomTarget);
+        if (i >= 0) targets.splice(i, 1);
+        z.remove();
+        repaintMarks();
+      };
+      repaintMarks();
+    };
 
     try {
       if (kind === 'pptx') {
@@ -2517,19 +2806,49 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           const ants = document.createElement('div');
           ants.className = 'modify-ants-wrap';
           host.appendChild(ants);
-          bindHostMarquee(host, ants, (norm) => {
-            marks.push({ type: 'rect', page: pg.index, rect: norm });
-            repaintMarks();
-            showToast(`已标记第 ${pg.index} 页区域`);
+          targets.push({
+            overlay: ants,
+            match: (mk) => mk.page === pg.index && (mk.type === 'rect' || mk.type === 'text' || mk.type === 'page'),
+            rectOf: (mk) => {
+              if (mk.type === 'page') return { x: 0, y: 0, w: 1, h: 1 };
+              if (mk.type === 'rect') return mk.rect;
+              if (mk.type === 'text' && mk.anchorRect) return mk.anchorRect;
+              return null;
+            }
           });
+          bindHostMarquee(host, ants, (norm, anchor) => {
+            if (anchor) { addMark({ type: 'rect', page: pg.index, rect: norm }, anchor); return; }
+            const r = host.getBoundingClientRect();
+            const ar = { left: r.left + norm.x * r.width, top: r.top + norm.y * r.height, width: norm.w * r.width, height: norm.h * r.height };
+            ar.right = ar.left + ar.width; ar.bottom = ar.top + ar.height;
+            addMark({ type: 'rect', page: pg.index, rect: norm }, ar);
+          });
+          // 单击页面 → 放大全屏
+          let tapT = 0, tapX = 0, tapY = 0;
+          host.addEventListener('touchstart', (e) => {
+            if (e.touches.length === 1) { tapT = Date.now(); tapX = e.touches[0].clientX; tapY = e.touches[0].clientY; }
+            else tapT = 0;
+          }, { passive: true });
+          host.addEventListener('touchend', (e) => {
+            if (editing || !tapT) return;
+            const t = e.changedTouches && e.changedTouches[0];
+            if (!t) return;
+            if (Date.now() - tapT > 280) return;
+            if (Math.hypot(t.clientX - tapX, t.clientY - tapY) > 12) return;
+            if (e.target.closest && e.target.closest('.mark-box')) return;
+            tapT = 0;
+            openPageZoom(pg);
+          }, { passive: true });
         }
         stage.querySelectorAll('[data-page-chip]').forEach(btn => {
           btn.onclick = (e) => {
             e.preventDefault(); e.stopPropagation();
             const page = Number(btn.dataset.pageChip);
-            const idx = marks.findIndex(mk => mk.type === 'page' && mk.page === page);
-            if (idx >= 0) marks.splice(idx, 1); else marks.push({ type: 'page', page });
-            repaintMarks();
+            const existing = marks.find(mk => mk.type === 'page' && mk.page === page);
+            const br = btn.getBoundingClientRect();
+            const anchor = { left: br.left, top: br.top, width: br.width, height: br.height, right: br.right, bottom: br.bottom };
+            if (existing) { openEditor(existing, anchor); return; }
+            addMark({ type: 'page', page }, anchor);
           };
         });
         dlg.dataset.pageInfo = `${res.pages.length} 页`;
@@ -2542,18 +2861,19 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         const entries = (parsed.sheets || []).map(sh => ({ key: sh.name, title: sh.name, text: (sh.text || '').slice(0, 4000) }));
         stage.innerHTML = `<div class="modify-pages">${entries.map(en => `
           <div class="modify-page" data-page-key="${esc(String(en.key))}">
-            <label class="modify-page-head"><input type="checkbox" class="modify-page-check"><span class="modify-page-no">表</span><span class="modify-page-title">${esc(en.title)}</span></label>
+            <div class="modify-page-head"><span class="modify-page-no">表</span><span class="modify-page-title">${esc(en.title)}</span><button type="button" class="modify-page-chip" data-sheet-chip="${esc(String(en.key))}">整表修改</button></div>
             <details class="modify-pagetext" data-sheet="${esc(String(en.key))}"><summary>本表文字（长按可选中标记）</summary><pre>${esc(en.text || '（无可解析文本）')}</pre></details>
           </div>`).join('')}</div>`;
-        stage.querySelectorAll('.modify-page').forEach(row => {
-          row.querySelector('.modify-page-check').addEventListener('change', (e) => {
-            const on = e.target.checked;
-            row.classList.toggle('is-marked', on);
-            const sheet = row.dataset.pageKey;
-            for (let i = marks.length - 1; i >= 0; i--) if (marks[i].type === 'sheet' && marks[i].sheet === sheet) marks.splice(i, 1);
-            if (on) marks.push({ type: 'sheet', sheet });
-            repaintMarks();
-          });
+        stage.querySelectorAll('[data-sheet-chip]').forEach(btn => {
+          btn.onclick = (e) => {
+            e.stopPropagation();
+            const sheet = btn.dataset.sheetChip;
+            const existing = marks.find(mk => mk.type === 'sheet' && mk.sheet === sheet);
+            const br = btn.getBoundingClientRect();
+            const anchor = { left: br.left, top: br.top, width: br.width, height: br.height, right: br.right, bottom: br.bottom };
+            if (existing) { openEditor(existing, anchor); return; }
+            addMark({ type: 'sheet', sheet }, anchor);
+          };
         });
         dlg.dataset.pageInfo = `${entries.length} 个工作表`;
       } else if (kind === 'image') {
@@ -2570,10 +2890,25 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         ants.className = 'modify-ants-wrap';
         stage.replaceChildren(img, ants);
         ctxInfo.imgEl = img;
-        bindHostMarquee(stage, ants, (norm) => {
-          marks.push({ type: 'rect', rect: norm });
-          repaintMarks();
-          showToast('已标记区域');
+        const imgTarget = {
+          overlay: ants,
+          match: (mk) => !mk.page && (mk.type === 'rect'),
+          rectOf: (mk) => {
+            const f = containRect(img), o = ants.getBoundingClientRect();
+            if (!o.width || !o.height) return null;
+            const r = mk.rect;
+            return { x: (f.left - o.left + r.x * f.width) / o.width, y: (f.top - o.top + r.y * f.height) / o.height, w: (r.w * f.width) / o.width, h: (r.h * f.height) / o.height };
+          }
+        };
+        targets.push(imgTarget);
+        bindHostMarquee(stage, ants, (norm, anchor) => {
+          let ar = anchor;
+          if (!ar) {
+            const f = containRect(img);
+            ar = { left: f.left + norm.x * f.width, top: f.top + norm.y * f.height, width: norm.w * f.width, height: norm.h * f.height };
+            ar.right = ar.left + ar.width; ar.bottom = ar.top + ar.height;
+          }
+          addMark({ type: 'rect', rect: norm }, ar);
         }, { frame: () => containRect(img) });
       } else if (kind === 'visual') {
         const text = await readOutputText(item);
@@ -2593,27 +2928,38 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         const overlay = document.createElement('div');
         overlay.className = 'modify-ants-wrap';
         stage.replaceChildren(frame, overlay);
-        bindIframeMarquee(frame, overlay, (norm) => {
-          marks.push({ type: 'rect', rect: norm });
-          repaintMarks();
-          showToast('已标记区域');
+        targets.push({
+          overlay,
+          match: (mk) => !mk.page && mk.type === 'rect',
+          rectOf: (mk) => mk.rect || null
+        });
+        const anchorFromNorm = (norm) => {
+          const fr = frame.getBoundingClientRect();
+          return { left: fr.left + norm.x * fr.width, top: fr.top + norm.y * fr.height, width: norm.w * fr.width, height: norm.h * fr.height, right: fr.left + (norm.x + norm.w) * fr.width, bottom: fr.top + (norm.y + norm.h) * fr.height };
+        };
+        bindIframeMarquee(frame, overlay, (norm, anchor) => {
+          addMark({ type: 'rect', rect: norm }, anchor || anchorFromNorm(norm));
         });
         frame.addEventListener('load', () => {
           try {
             const idoc = frame.contentDocument;
             if (!idoc) return;
             idoc.addEventListener('selectionchange', () => {
+              if (editing) return;
               clearTimeout(selTimer); selTimer = setTimeout(() => {
                 const sel = frame.contentWindow.getSelection();
                 const txt = sel ? String(sel.toString()).trim() : '';
-                if (txt && txt.length >= 2 && txt.length <= 400 && txt !== lastSelText) {
-                  lastSelText = txt;
-                  marks.push({ type: 'text', text: txt, page: undefined });
-                  repaintMarks();
-                  showToast('已标记选中文字（可长按复制）');
-                  try { sel.removeAllRanges(); } catch { /* ignore */ }
-                }
-              }, 500);
+                if (!txt || txt.length < 2 || txt.length > 400 || txt === lastSelText) return;
+                lastSelText = txt;
+                let rr = null;
+                try { rr = sel.getRangeAt(0).getBoundingClientRect(); } catch { /* ignore */ }
+                const fr = frame.getBoundingClientRect();
+                let anchor = null;
+                if (rr && rr.width > 0) anchor = { left: fr.left + rr.left, top: fr.top + rr.top, width: rr.width, height: rr.height, right: fr.left + rr.right, bottom: fr.top + rr.bottom };
+                else anchor = { left: fr.left + 12, top: fr.top + 12, width: Math.min(240, fr.width - 24), height: 24, right: fr.left + 252, bottom: fr.top + 36 };
+                try { sel.removeAllRanges(); } catch { /* ignore */ }
+                addMark({ type: 'text', text: txt, page: undefined, anchorRect: undefined }, anchor);
+              }, 320);
             });
           } catch { /* cross-origin: ignore */ }
         });
@@ -2624,19 +2970,22 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     } catch (err) {
       stage.innerHTML = `<p class="output-preview-msg">${esc(err?.message || '无法读取该文件')}</p>`;
     }
+    repaintMarks();
 
     dlg.querySelector('.modify-send').onclick = async () => {
       const btn = dlg.querySelector('.modify-send');
       if (btn.dataset.busy === '1') return;
+      if (editing) { showToast('先确认或取消当前这处的修改指令', true); return; }
       const instruction = String(dlg.querySelector('.modify-input').value || '').trim();
-      if (!instruction && !marks.length) { showToast('先做标记或填写修改要求', true); return; }
+      if (!marks.length && !instruction) { showToast('先做标记或填写要求', true); return; }
+      if (marks.some(mk => !mk.instruction)) { showToast('有标记还没填写修改指令', true); return; }
       const st = station();
       const t = st ? current(st) : null;
       if (!st || !t) { showToast('请先进入一个会话', true); return; }
       btn.dataset.busy = '1'; btn.textContent = '生成截图…';
       let snaps = [];
       try { snaps = await buildModifySnapshots(ctxInfo, marks); } catch { snaps = []; }
-      const text = buildModifyRequestText(item, marks, instruction || '请按标记的位置与上下文修改该交付物', { pageInfo: dlg.dataset.pageInfo || '', snapCount: snaps.length });
+      const text = buildModifyRequestText(item, marks, instruction, { pageInfo: dlg.dataset.pageInfo || '', snapCount: snaps.length });
       pendingModifyImages = snaps;
       dlg.close();
       draft(t).text = text;
