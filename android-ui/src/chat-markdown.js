@@ -281,8 +281,89 @@ const NAMED_TOOL_TAGS = 'get_current_time|web_search|fetch_webpage|search_github
 const NAMED_TOOL_OPEN_RE = new RegExp(`<\\s*\\/?(?:${NAMED_TOOL_TAGS})\\b`, 'i');
 const NAMED_TOOL_BLOCK_RE = new RegExp(`<\\s*(${NAMED_TOOL_TAGS})\\s*(?:\\s[^>]*)?>[\\s\\S]*?<\\/\\s*\\1\\s*>`, 'gi');
 
+// 模型偶发把工具返回 JSON 复述进正文：`read_file` + 空行 + `## 工具调用结果` + JSON（或 ```json 围栏）
+// 识别为「工具结果回显」并整段删掉，避免气泡里出现 {ok:true,path:...} 这种原始返回。
+const ECHO_HEAD_RE = /^[ \t]*(?:#{1,4}[ \t]*|\*\*)?(?:工具调用结果|工具返回结果|工具执行结果|工具结果)(?:\*\*)?[ \t]*[:：]?[ \t]*$/;
+const ECHO_TOOL_NAME_RE = /^[ \t]*[a-z][a-z0-9_]{1,40}[ \t]*$/;
+const ECHO_BRACKET_RE = /^[ \t]*【\s*工具[^】]*】/;
+
+function braceBalance(str) {
+  let depth = 0, inStr = false, esc = false;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === '{' || ch === '[') depth++;
+    else if (ch === '}' || ch === ']') depth--;
+  }
+  return depth;
+}
+
+export function stripToolResultEchoes(rawText) {
+  let s = String(rawText ?? '');
+  if (!/工具调用结果|工具返回结果|工具执行结果|工具结果|【\s*工具/.test(s)) return s;
+  const lines = s.split('\n');
+  const out = [];
+  let changed = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (ECHO_BRACKET_RE.test(line)) {
+      // 【工具 xxx】...{json} 形式：整行 + 后续未闭合的 JSON 一起删
+      changed = true;
+      let j = i;
+      let buf = line;
+      const startAt = Math.max(buf.indexOf('{'), buf.indexOf('['));
+      if (startAt >= 0 && braceBalance(buf.slice(startAt)) > 0) {
+        while (j + 1 < lines.length && braceBalance(buf) > 0) { j++; buf += '\n' + lines[j]; }
+      }
+      i = j;
+      continue;
+    }
+    if (ECHO_HEAD_RE.test(line)) {
+      // 只有标题后面真的跟着 JSON / 代码围栏才算回显
+      let j = i + 1;
+      while (j < lines.length && lines[j].trim() === '') j++;
+      if (j >= lines.length) { out.push(line); continue; }
+      const nxt = lines[j].trim();
+      const fenced = /^```/.test(nxt);
+      const jsonStart = /^[{[]/.test(nxt);
+      if (!fenced && !jsonStart) { out.push(line); continue; }
+      changed = true;
+      // 删除标题前紧邻的「工具名行」（例如 read_file）
+      let k = out.length - 1;
+      while (k >= 0 && out[k].trim() === '') k--;
+      if (k >= 0 && ECHO_TOOL_NAME_RE.test(out[k])) out.splice(k, 1);
+      if (fenced) {
+        j++;
+        while (j < lines.length && !/^```/.test(lines[j].trim())) j++;
+        if (j < lines.length) j++;
+        i = j - 1;
+        continue;
+      }
+      let buf = '';
+      for (; j < lines.length; j++) {
+        buf += lines[j] + '\n';
+        if (braceBalance(buf) <= 0) { j++; break; }
+      }
+      i = j - 1;
+      continue;
+    }
+    out.push(line);
+  }
+  if (!changed) return s;
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 export function stripToolMarkup(rawText) {
   let src = String(rawText ?? '').replace(/\r\n?/g, '\n');
+  // 先清掉「工具调用结果」回显（整段 JSON）
+  const noEcho = stripToolResultEchoes(src);
+  if (noEcho !== src) src = noEcho;
   if (!/DSML|<\s*\/?\s*[|｜]?\s*(?:(?:tool_)?calls|invoke|parameter)\b|\[已调用工具\]/i.test(src) && !NAMED_TOOL_OPEN_RE.test(src)) return src;
   src = src
     .replace(/&lt;(?=\s*\/?\s*[|｜]?\s*(?:DSML|(?:tool_)?calls|invoke|parameter)\b)/gi, '<')
@@ -299,7 +380,7 @@ export function stripToolMarkup(rawText) {
     .replace(/^[ \t]*\[已调用工具\][ \t]*$/gm, '')
     .replace(/\[已调用工具\]/g, '')
     .replace(/\n{3,}/g, '\n\n').trim();
-  return src;
+  return stripToolResultEchoes(src);
 }
 
 export function renderChatMarkdown(rawText, opts = {}) {
