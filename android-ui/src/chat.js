@@ -2358,7 +2358,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const chatToolSchemas = effMode === 'plan'
         ? enabledToolSchemas.filter(t=>PLAN_MODE_TOOL_NAMES.includes(t.function?.name))
         : enabledToolSchemas.concat(effMode === 'ask' ? [] : mcpTools);
-      const MAX_TOOL_ROUNDS = 12;
+      const MAX_TOOL_ROUNDS = 16;
       let placeholderNudged = false;
 
       for (let round = 0; round <= MAX_TOOL_ROUNDS + 1; round++) {

@@ -88,7 +88,8 @@ export const CHAT_TOOL_META = {
   diagnose_app: { label: 'App 故障诊断', icon: '🩺' },
   screencap: { label: '截取屏幕', icon: '📸' },
   run_adb: { label: '执行诊断命令', icon: '🛠️' },
-  html_to_pptx: { label: 'HTML 转 PPTX', icon: '📊' }
+  html_to_pptx: { label: 'HTML 转 PPTX', icon: '📊' },
+  extract_archive: { label: '解压压缩包', icon: '📦' }
 };
 
 // 开发类工具（仅工作副本内活动；默认关闭，由 st.devToolsEnabled 总闸控制）——定义见 tool-policy.js
@@ -411,7 +412,7 @@ export const CHAT_TOOL_SCHEMAS = [
     type: 'function',
     function: {
       name: 'read_office',
-      description: '解析工作副本（或当前项目文件夹）里的 Office 与 PDF 文档并返回正文文本，支持：Word（.docx / .doc 旧版）、Excel（.xlsx / .xls / .ods，逐工作表返回行列文本）、PowerPoint（.pptx，按幻灯片）、PDF。扫描件/图片型 PDF（没有文字层）会自动把页面渲染成图片、交给当前站点的视觉大模型识图转文字（优先 PaddleOCR-VL 等 OCR 模型），不需要用户另行 OCR 或转格式；识图会多花几秒到十几秒，返回里会标明「已用视觉模型识图」。读取的是二进制文档时优先用本工具，不要用 read_file（read_file 读不了二进制）。结果一次只返回一部分正文（默认约 3500 字）；若结果里 hasMore=true 且用户需要全文/总结，请用返回的 nextStart 作为 start 再调用本工具继续读，直到 hasMore=false，再汇总回答（不要只读第一段就下结论）。',
+      description: '解析工作副本（或当前项目文件夹）里的 Office 与 PDF 文档并返回正文文本，支持：Word（.docx / .doc 旧版）、Excel（.xlsx / .xls / .ods，逐工作表返回行列文本）、PowerPoint（.pptx，按幻灯片）、PDF。扫描件/图片型 PDF（没有文字层）会自动把页面渲染成图片、交给当前站点的视觉大模型识图转文字（优先 PaddleOCR-VL 等 OCR 模型），不需要用户另行 OCR 或转格式；识图会多花几秒到十几秒，返回里会标明「已用视觉模型识图」。读取的是二进制文档时优先用本工具，不要用 read_file（read_file 读不了二进制）。结果一次只返回一部分正文（默认 6000 字，max_chars 最大可传 20000）；读大文档请直接把 max_chars 设成 20000 并配合 nextStart 连续读完（几万字 2-3 次读完，不要切小段反复读），直到 hasMore=false 再汇总/交付（不要只读第一段就下结论，也别把工具轮次全耗在分页读取上）。',
       parameters: {
         type: 'object',
         properties: {
@@ -419,7 +420,7 @@ export const CHAT_TOOL_SCHEMAS = [
           sheet: { type: 'string', description: '可选：只读 Excel 的某个工作表（按名称）；不填则返回全部工作表' },
           max_rows: { type: 'integer', description: '可选：Excel 每个工作表最多返回的行数，默认 200' },
           start: { type: 'integer', description: '可选：从第几个字符开始读（0 起）。上一次结果里 hasMore=true 时会给出 nextStart，把它填到这里即可续读后文；默认 0' },
-          max_chars: { type: 'integer', description: '可选：本次返回的最大字符数（500-4500），默认 3500' },
+          max_chars: { type: 'integer', description: '可选：本次返回的最大字符数（500-20000），默认 6000；读大文档建议直接传 20000' },
           image: { type: 'boolean', description: '可选：强制把 PDF 当扫描件用视觉模型识图（文字层乱码或只有零星文字时用）；默认只在没有文字层时自动识图' },
           max_pages: { type: 'integer', description: '可选：扫描件 PDF 最多识图多少页，默认 3，最多 8' }
         },
@@ -500,6 +501,22 @@ export const CHAT_TOOL_SCHEMAS = [
           out: { type: 'string', description: '输出 .pptx 相对路径（可选，默认与 HTML 同目录同名 .pptx）' },
           title: { type: 'string', description: '演示文稿标题（可选，默认取 HTML <title>）' },
           overwrite: { type: 'boolean', description: '输出文件已存在时是否覆盖（默认 true）' }
+        },
+        required: ['path']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'extract_archive',
+      description: '解压当前工作区（项目文件夹）里的压缩包（支持 .rar（RAR4/RAR5）与 .zip，加密包可传 password），默认解压到压缩包所在目录（压缩包在项目根时就是当前目录），保留包内子目录结构并返回解压出的文件清单与大小。项目里有 .rar/.zip（例如招标文件压缩包）时，先用本工具解压到当前目录，再用 list_files / read_office / read_file 解析里面的文档（docx/xlsx/pdf 用 read_office）。不支持 .7z（会提示改用 zip/rar）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '压缩包相对路径，例如 招标文件.rar' },
+          to: { type: 'string', description: '可选：解压到的相对目录（默认=压缩包所在目录，即当前目录）' },
+          password: { type: 'string', description: '可选：压缩包密码（只有加密包才需要）' }
         },
         required: ['path']
       }
@@ -705,7 +722,7 @@ export const FALLBACK_TOOL_PROMPT = [
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
   '禁止输出 <tool_calls>、<invoke>、<parameter> 等 XML/HTML 标签来调用工具；只能使用上面的 <<<TOOL_CALL>>> 格式，或系统提供的原生工具调用。',
   '禁止输出「[已调用工具]」之类的占位文字冒充工具调用；要执行操作必须真的发出工具调用，否则直接给出最终答复。',
-  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)、html_to_pptx(path,out)。',
+  '工具清单：get_current_time()、web_search(query)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size)、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)、html_to_pptx(path,out)、extract_archive(path,to,password)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。',
   '若已开启开发工具，遵守 DEV_TOOL_GUARD_PROMPT：只改工作副本；HTML/JS 轻应用用 build_app 打包并由用户确认安装；原生工程不自行编译安装。'
 ].join('\n');
@@ -2135,7 +2152,7 @@ async function runReadOffice(args, root = '', abortHook = null) {
     const ocrTried = parsed.meta?.scanned === true;
     return { ok: ocrTried ? false : true, summary: `已打开 ${path}（${fmtName}），但没有解析到文字内容${w}`, result: { ok: false, path, format: parsed.format, formatName: fmtName, totalChars: 0, text: '', warnings, meta: parsed.meta || {} } };
   }
-  const maxChars = Math.min(4500, Math.max(500, Number(args?.max_chars) || 3500));
+  const maxChars = Math.min(20000, Math.max(500, Number(args?.max_chars) || 6000));
   let start = Math.max(0, Math.floor(Number(args?.start) || 0));
   if (start >= total) start = Math.max(0, total - maxChars);
   const end = Math.min(total, start + maxChars);
@@ -2681,6 +2698,43 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
           ? `已覆盖 ${r.path}（${r.lines} 行，${r.bytes} 字节，已备份到 ${r.backup || 'dev_backups'}）`
           : `已新建 ${r.path}（${r.lines} 行，${r.bytes} 字节）`, result: r,
           card: { kind: 'workfile', filename: wp.split('/').pop() || wp, path: wp, root: root || '', bytes: r.bytes || 0 } };
+      }
+      case 'extract_archive': {
+        const arcPath = String(args.path || '').trim().replace(/\\/g, '/');
+        if (!arcPath) return { ok: false, summary: '缺少压缩包路径', result: { ok: false, error: 'missing path' } };
+        const rd = await DevTools.readBinary({ path: arcPath, ...R });
+        if (!rd?.ok) return { ok: false, summary: `读取压缩包失败：${rd?.error || '未知错误'}`, result: rd || { ok: false, error: 'read failed' } };
+        let mod; let res;
+        try {
+          mod = await import('./archive.js');
+          res = await mod.extractArchiveBase64(rd.base64, arcPath, { password: args.password || '' });
+        } catch (err) {
+          return { ok: false, summary: `解压失败：${err?.message || '未知错误'}`, result: { ok: false, error: String(err?.message || err) } };
+        }
+        let toDir = String(args.to || '').trim().replace(/\\/g, '/').replace(/^\.?\/+/, '').replace(/\/+$/, '');
+        if (/(^|\/)\.\.(\/|$)/.test(toDir)) toDir = '';
+        if (!toDir) {
+          const cut = arcPath.lastIndexOf('/');
+          toDir = cut > 0 ? arcPath.slice(0, cut) : '';
+        }
+        const saved = [];
+        const failed = (res.skipped || []).map(x => ({ name: x.name, error: x.reason }));
+        for (const e of res.entries || []) {
+          if (e.dir || !e.base64) continue;
+          const rel = (toDir ? toDir + '/' : '') + e.name;
+          const wr = await DevTools.writeBinary({ path: rel, base64: e.base64, overwrite: true, ...R });
+          if (wr?.ok) saved.push({ path: String(wr.path || rel).replace(/\\/g, '/'), bytes: wr.bytes || e.bytes || 0 });
+          else failed.push({ name: e.name, error: wr?.error || '写入失败' });
+        }
+        const listTxt = saved.slice(0, 8).map(f => `${f.path}（${Math.max(1, Math.round(f.bytes / 1024))}KB）`).join('、');
+        const failTxt = failed.length ? `；${failed.length} 个未解压：${failed.slice(0, 4).map(f => `${f.name}（${f.error}）`).join('、')}` : '';
+        return {
+          ok: saved.length > 0,
+          summary: saved.length
+            ? `已解压 ${res.format.toUpperCase()} 到 ${toDir || '当前目录'}，共 ${saved.length} 个文件：${listTxt}${saved.length > 8 ? ' 等' : ''}${failTxt}`
+            : `没有解压出文件${failTxt}`,
+          result: { ok: saved.length > 0, format: res.format, to: toDir || '', files: saved, failed, totalBytes: res.totalBytes || 0 }
+        };
       }
       case 'html_to_pptx': {
         const inPath = String(args.path || '').trim();
