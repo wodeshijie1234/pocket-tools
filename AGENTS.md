@@ -1,0 +1,40 @@
+# 给 AI 开发助手的规则（每次任务开始先读本文件）
+
+> 这份规则是写给「负责开发/优化 口袋妖怪 App 的 AI 助手（你）」的，不是 App 给手机端大模型的提示词。
+> 每次接到任务：先读本文件 → 再动手 → 收尾时做一次「是否纳入系统内置」的自检（见下）。
+
+## 1. 每次任务结束都要做的「纳入系统内置」自检
+
+任务完成后回看本次改动/经验，逐条判断：
+
+1. **有没有值得固化为「系统内置」的东西？**（范围：系统提示词、交付规范、常驻工具、默认行为、原生写入器样式、输出清洗、工具授权策略等）
+2. **能自主判断的 → 直接纳入并告知。** 判据：通用、无破坏性、不依赖用户个人偏好、对所有新用户默认更好。纳入后必须在交付说明里写一句：**「已纳入系统内置：……」**。
+3. **无法自主判断的 → 任务完成后用简短问题问用户来定。** 判据：涉及产品取舍、用户个人偏好、可能改变既有流程/安全边界。
+4. **不要纳入**：一次性的、临时性的、只对某个测试项目有意义的；已经在系统内置里的不要重复内置——先核对现有内置清单。
+5. 每纳入一项，同步更新验收清单（`口袋妖怪-Agent能力对齐验收清单.md`）、当日日志（`.workbuddy/memory/YYYY-MM-DD.md`）、PR 说明，并写明「新用户开箱是否生效」。
+
+## 2. 「系统内置」与「个性化 / 记忆」的分界
+
+- **系统内置（所有用户装完即有）**：手机 Agent 身份提示、交付规范（PPT html→pptx / Excel 公式/分表/theme、压缩包解压、不打印源码等）、常驻交付工具（write_file / list_files / html_to_pptx / extract_archive / read_office / manage_skill）、Excel 样式与公式、输出清洗（工具标签/工具结果回显/已交付代码块折叠）、工具安全边界、工作模式提示、技能市场与自诊断提示。
+- **个性化 / 长期记忆（用户自己的，不写进代码）**：称呼与语气、默认配色/风格偏好、输出详略、某业务约定。
+- **需要发版的代码级内置**（系统提示块、工具与原生写入器）：改动前确认不违背已有安全边界，并做真机验证。
+- 交付文件默认规范不要只写在用户长期记忆里；如果用户某次提出了会被广泛复用的规范，评估后应内置。
+
+## 3. 交付与验证（必须实测通过才算完成）
+
+- 真机实测（SM-S9110）：改前端 `npx vite build android-ui --outDir ../android/build/frame-ui` → 手动拷贝到 `android/app/src/main/assets/public`（沙箱会拦 vite 清空 outDir：构建时临时把 `android-ui/vite.config.js` 的 `emptyOutDir` 改 `false`，构建完改回 `true`，别提交该临时改动）→ `cd android && JAVA_HOME=D:/AI/tools/jdk-21.0.13.1+2 ./gradlew.bat assembleDebug --offline -q` → `adb install -r`。
+- 改 Java 必须 gradle 编译；`SpreadsheetWriter` 可本地 `javac` + `openpyxl` 离线验证。
+- 调试：CDP 注入（`cdp.mjs` + `adb forward tcp:9223 localabstract:webview_devtools_remote_<pid>`）；adb 传中文/手机路径要加 `MSYS_NO_PATHCONV=1`。
+- 行尾：`chat.js` 为 CRLF，其余前端/Java 多为 LF，编辑时保持原样避免整文件 diff。
+- 改完提交并推 PR（当前 PR #11，分支 `work/v5.15.1-outputs` → fork2 → cc-catch-org/pocket-tools main），更新验收清单、当日日志、PR 说明。
+- 验证完成后清理测试残留（临时脚本 `_*.js`、设备上本轮解压的临时目录等），不要删用户数据/长期记忆。
+
+## 4. 现有系统内置清单（2026-12-31 更新；新加内置前先核对）
+
+- 系统身份提示：`APP_AGENT_IDENTITY`（`android-ui/src/agent-kit.js`，composeAgentBlock 最前）——手机 App 内 Agent 身份与 6 条手机端准则。
+- 交付规范块：`composeAgentBlock` 内的「交付规范｜系统内置默认」（PPT 先 HTML 再 html_to_pptx；Excel 用 save_file(xlsx) + 真公式 + `## sheet:` 分表 + theme；解压→read_office；不打印源码/CSV；招标分析模板；read_office 大文档 20000 字指引）。
+- 常驻交付工具：write_file / list_files / html_to_pptx / extract_archive / read_office / manage_skill（`tool-policy.js` 不在 DEV 名单即常驻）。
+- 原生写入器：Excel 样式/主题/公式/多表（`SpreadsheetWriter.java`）、pptx（pptxgenjs + 动画 GIF）、docx/pdf/xlsx（`SimpleDocWriter`）。
+- 输出清洗：`chat-markdown.js` 的 stripToolMarkup / stripToolResultEchoes；`chat.js` 的 stripDeliveredCodeBlocks；工具调用标签/占位符/工具结果 JSON 回显不再展示。
+- 其它内置提示：`DEV_TOOL_GUARD_PROMPT`、`FALLBACK_TOOL_PROMPT`、`workModePrompt`、skillMarket 提示、`schedHint`、诊断与定时工具描述。
+- 验收对照：`口袋妖怪-Agent能力对齐验收清单.md` 7.24–7.34。

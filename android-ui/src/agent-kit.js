@@ -30,7 +30,6 @@ const PERSONALIZE_KEY = 'pocket.personalize.v1';
 const MEMORY_FILE = 'MEMORY.md';
 const RULE_FILES = ['AGENTS.md', 'CLAUDE.md'];
 const SKILL_MAX_BYTES = 20000;
-const EVOLVE_FILE = 'EVOLVE.md';
 
 // 系统身份：所有会话的固定前缀（内置的系统提示词）。大模型训练多基于电脑 Agent，
 // 这里明确「你现在在 Android 手机 App 里」，按手机端方式做事、按手机端方式回复。
@@ -52,24 +51,6 @@ const APP_AGENT_IDENTITY = `【系统身份｜口袋妖怪 Android App 内置 Ag
 5. 工具返回什么就说什么，不编造未执行的调用与结果；失败时如实说明原因并给下一步建议。
 6. 用户问「你是什么/你能做什么」时，按本身份如实介绍：你是嵌在口袋妖怪 App 里的手机智能体，能在这台手机上读文件、解析文档、做表/PPT、操控手机、设定时任务等，而不是电脑上的通用大模型。`;
 
-// 自进化规则：每次任务都读取并执行（首次使用时写入工作副本 EVOLVE.md，用户/模型都可继续追加）。
-const EVOLVE_DEFAULT = `# 自进化规则（EVOLVE.md · 每次任务都读取并执行）
-
-每次完成用户的请求时，最后做一次「沉淀评估」，判断本次经验是否值得纳入系统内置：
-
-1. 值得纳入的迹象：本次任务暴露了可复用的流程/规范/偏好/坑（如交付格式、文件命名、处理步骤、工具组合方案、常见的失败规避、某类业务的分析模板等），且下次遇到同类任务大概率还会用到。
-2. 能自主判断的直接纳入（完成后告知用户）：不涉及用户私人偏好、不破坏性、对以后大多数会话都有益的通用规则 → 直接写入对应位置：
-   - 通用做法/流程规范 → 追加到本文件「## 已纳入规则」小节下；
-   - 用户/项目偏好、习惯 → 用 save_memory 写入长期记忆，或写进项目规则 AGENTS.md；
-   - 用户明确说「以后都这样 / 记住」的 → 必须写入长期记忆。
-   完成后在回复末尾用一句话告知：「已纳入系统内置：……」。
-3. 无法自主判断的，完成后询问用户：依赖用户个人偏好（默认风格/配色、称呼、输出详细程度等）、只对个别项目/业务有意义且不确定是否长期适用、或可能影响既有流程的改动 → 在回复末尾用一句简短问题问用户「要不要把它固定下来作为以后默认？」。
-4. 不要纳入：一次性的、临时的、与本次任务绑定的细节；与已有规则重复的内容；未经用户同意删除或改写用户写的规则与记忆。
-5. 纳入的文字要精炼：一条一句可执行规则（不超过 80 字），写在「## 已纳入规则」下，同一规则不要重复记录。
-
-## 已纳入规则
-<!-- 每次自主纳入的规则追加在这里，一行一条 -->
-`;
 
 // 个性化：称呼、回复风格、给助手的长期指令、人设设定（存在本机，每次对话自动注入系统提示）
 export const REPLY_STYLES = [
@@ -254,22 +235,15 @@ export async function readSkillByName(name, root = '') {
 }
 
 export async function loadWorkspaceContext(projectRoot = '') {
-  const ctx = { rules: '', rulesFile: '', memory: '', skills: [], evolve: '' };
-  const [projectRules, projectMemory, projectSkills, ruleTexts, memory, skillFiles, evolveText] = await Promise.all([
+  const ctx = { rules: '', rulesFile: '', memory: '', skills: [] };
+  const [projectRules, projectMemory, projectSkills, ruleTexts, memory, skillFiles] = await Promise.all([
     projectRoot ? Promise.all(RULE_FILES.map(f => readWorkspaceText(f, 200, projectRoot))) : Promise.resolve([]),
     projectRoot ? readWorkspaceText(MEMORY_FILE, 160, projectRoot) : Promise.resolve(''),
     projectRoot ? listSkillFiles(projectRoot) : Promise.resolve([]),
     Promise.all(RULE_FILES.map(f => readWorkspaceText(f, 200))),
     readWorkspaceText(MEMORY_FILE, 160),
-    listSkillFiles(),
-    readWorkspaceText(EVOLVE_FILE, 200)
+    listSkillFiles()
   ]);
-  ctx.evolve = String(evolveText || '').trim();
-  if (!ctx.evolve) {
-    ctx.evolve = EVOLVE_DEFAULT;
-    // 首次使用：把默认自进化规则落成工作副本里的 EVOLVE.md（失败的兜底仍用内置默认文本）
-    try { DevTools.writeFile({ path: EVOLVE_FILE, content: EVOLVE_DEFAULT, overwrite: false }); } catch { /* ignore */ }
-  }
   const useProjectRules = Boolean(projectRoot && projectRules.some(text => text.trim()));
   const selectedRules = useProjectRules ? projectRules : ruleTexts;
   // 项目技能与工作副本技能合并（项目在前、同名项目优先）；这样在工作副本装的「通用技能」在任何项目话题里也看得到
@@ -503,7 +477,7 @@ export function workModePrompt(mode) {
 }
 
 // 组装注入到系统消息里的工作区上下文块
-export function composeAgentBlock({ rules, rulesFile, memory, skills, todos, mode, planApproved, project, personalize, skillMarket, evolve }) {
+export function composeAgentBlock({ rules, rulesFile, memory, skills, todos, mode, planApproved, project, personalize, skillMarket }) {
   const parts = [];
   // 系统身份（手机端 Agent）固定在最前，所有会话都带
   parts.push(APP_AGENT_IDENTITY);
@@ -543,11 +517,6 @@ ${skills.map(s => `- ${s.name}：${s.description || '（无说明）'}`).join('\
   const mp = workModePrompt(mode);
   if (mp) parts.push(mp);
   if (planApproved) parts.push('【计划已获批准】上一轮计划用户已批准，本轮按该计划直接执行（可用写操作与全部工具）。');
-  const evolveText = String(evolve || EVOLVE_DEFAULT).trim();
-  if (evolveText) {
-    parts.push(`【自进化规则 EVOLVE.md｜每次任务都读取并执行】
-${evolveText}`);
-  }
   return parts.join('\n\n');
 }
 
