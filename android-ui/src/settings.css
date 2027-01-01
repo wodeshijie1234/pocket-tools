@@ -253,6 +253,14 @@ html[data-font=larger] .home-latest b{font-size:17px}
 .agent-ellip{min-width:0}
 .agent-ellip strong,.agent-ellip small{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .agent-proj .sys-label{flex:1}
+.agent-proj-more{width:100%;justify-content:space-between}
+.agent-proj-more .sys-label{flex:1}
+.agent-proj-dialog{width:min(360px,calc(100vw - 32px))}
+.agent-proj-card{gap:8px}
+.agent-proj-list{display:flex;flex-direction:column;max-height:52vh;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.agent-proj-list .agent-proj{min-height:52px;gap:10px;border-bottom:1px solid var(--stroke)}
+.agent-proj-list .agent-proj:last-child{border-bottom:0}
+.agent-proj-list .agent-link-btn{flex:none;white-space:nowrap}
 .agent-ws{display:flex;flex-direction:column}
 .agent-ws-row{min-height:52px;gap:10px}
 .agent-ws-row .sys-label small{color:var(--text-3)}

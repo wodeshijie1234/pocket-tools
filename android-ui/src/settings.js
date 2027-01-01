@@ -176,6 +176,42 @@ function showVoiceHelpDialog(topic) {
   document.body.appendChild(dlg);
   dlg.showModal();
 }
+function showAgentProjectsDialog(onChanged, toast) {
+  const projects = listProjects();
+  if (!projects.length) return;
+  const dlg = document.createElement('dialog');
+  dlg.className = 'sys-help-dialog agent-proj-dialog';
+  dlg.innerHTML = `<div class="sys-help-card agent-proj-card">
+    <header><h3>本地项目文件夹（${projects.length}）</h3><button type="button" data-proj-close aria-label="关闭">×</button></header>
+    <div class="agent-proj-list">${projects.map(p =>
+      `<div class="sys-item agent-proj" data-agent-proj-row="${escAttr(p.id)}">${glyph(FolderOpen,'teal')}<span class="sys-label agent-ellip"><strong>${escAttr(p.name)}</strong><small>${escAttr(p.dir)}</small></span><button type="button" class="agent-link-btn" data-sys="agent-project-remove" data-agent-project="${escAttr(p.id)}">移除</button></div>`
+    ).join('')}</div>
+    <div class="sys-help-foot"><button type="button" class="sys-hero-btn is-primary" data-proj-close>关闭</button></div>
+  </div>`;
+  dlg.addEventListener('click', e => {
+    if (e.target === dlg || e.target.closest('[data-proj-close]')) { dlg.close(); return; }
+    const rm = e.target.closest('[data-sys="agent-project-remove"]');
+    if (rm) {
+      const id = rm.dataset.agentProject || '';
+      const p = listProjects().find(x => x.id === id);
+      if (!p) return;
+      (async () => {
+        if (!await confirmAction('移除这个项目分组？', p.name, '只移除侧边栏里的项目分组，不会删除手机文件夹里的文件；该组下的话题会回到「未分组对话」。', '移除')) return;
+        const r = await removeProject(id);
+        if (!r.ok) { if (typeof toast === 'function') toast(r.error || '移除失败', true); return; }
+        const row = dlg.querySelector(`[data-agent-proj-row="${id}"]`);
+        if (row) row.remove();
+        const rest = listProjects();
+        const h = dlg.querySelector('.agent-proj-card h3');
+        if (h) h.textContent = `本地项目文件夹（${rest.length}）`;
+        if (!rest.length) dlg.close();
+      })();
+    }
+  });
+  dlg.onclose = () => { dlg.remove(); try { onChanged?.(); } catch {} };
+  document.body.appendChild(dlg);
+  dlg.showModal();
+}
 const appOnly='请在手机 App 内设置';
 const deviceOnly=(title,note='')=>row(title,'手机端', '',note);
 function home(p,alerts,net){
@@ -346,8 +382,13 @@ function agentPage(net) {
   const mode = workMode();
   const projects = listProjects();
   const stats = capabilityStats();
+  const PROJ_PREVIEW = 3;
+  const projItem = p => `<div class="sys-item agent-proj">${glyph(FolderOpen,'teal')}<span class="sys-label agent-ellip"><strong>${escAttr(p.name)}</strong><small>${escAttr(p.dir)}</small></span><button type="button" class="agent-link-btn" data-sys="agent-project-remove" data-agent-project="${escAttr(p.id)}">移除</button></div>`;
   const projRows = projects.length
-    ? projects.map(p => `<div class="sys-item agent-proj">${glyph(FolderOpen,'teal')}<span class="sys-label agent-ellip"><strong>${escAttr(p.name)}</strong><small>${escAttr(p.dir)}</small></span><button type="button" class="agent-link-btn" data-sys="agent-project-remove" data-agent-project="${escAttr(p.id)}">移除</button></div>`).join('')
+    ? projects.slice(0, PROJ_PREVIEW).map(projItem).join('') +
+      (projects.length > PROJ_PREVIEW
+        ? `<button type="button" class="sys-item agent-proj-more" data-sys="agent-projects-more"><span class="sys-label"><strong>更多</strong><small>另有 ${projects.length - PROJ_PREVIEW} 个文件夹，点开查看全部</small></span>${icon(ChevronRight)}</button>`
+        : '')
     : `<div class="sys-item"><span class="sys-label"><small>还没有项目：到侧边栏「对话」点「＋ 新建项目」创建。</small></span></div>`;
   const help = key => helpDot(key);
   return [
@@ -1460,6 +1501,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
             showToast('MCP 配置已保存，重新进入对话生效');
             break;
           }
+          case 'agent-projects-more': showAgentProjectsDialog(redraw, showToast); break;
           case 'agent-project-remove': {
             const id = button.dataset.agentProject || '';
             const p = listProjects().find(x => x.id === id);
