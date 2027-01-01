@@ -150,7 +150,7 @@ function blankStation(overrides = {}) {
     models: [],
     probeModels: [],
     systemPrompt: '你是一个精准、简洁、实用的全能技术与生活助手。涉及开发工具时，只能改工作副本，不得修改运行中的 App；HTML/JS 轻应用可直接打包成 App 并由用户确认安装。',
-    devToolsEnabled: false,
+    devToolsEnabled: true,
     mcpServers: '',
     temperature: 0.7,
     imageGenEnabled: false,
@@ -259,6 +259,8 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
   syncBuiltinStation();
   // 话题记录跨站点共享：启动时把旧版分散在各个站点下的话题合并成一份共用话题池
   hydrateSharedThreads();
+  // 开发工具默认打开：老版本默认关闭，升级后一次性把已有站点打开；之后用户手动关闭不再覆盖
+  migrateDevToolsDefaultOn();
 
   for (const results of Object.values(relayState.probeResults)) {
     for (const model of Object.keys(results)) if (results[model].state === 'running') delete results[model];
@@ -520,6 +522,18 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
       }
     }
     saveRelay();
+  }
+  function migrateDevToolsDefaultOn() {
+    const flagKey = 'pocket.dev_tools_default.v1';
+    try { if (localStorage.getItem(flagKey) === '1') return; } catch { return; }
+    let changed = false;
+    for (const st of relayState.stations || []) {
+      if (!st || st.devToolsEnabled === true) continue;
+      st.devToolsEnabled = true;
+      changed = true;
+    }
+    try { localStorage.setItem(flagKey, '1'); } catch { /* ignore */ }
+    if (changed) writeJson(RELAY_STORE_KEY, JSON.parse(serializeRelay()));
   }
   function saveRelay() {
     try {
@@ -1125,7 +1139,7 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     stationEditor=s ? {
       id:s.id, name:s.name, baseUrl:s.baseUrl, apiKey:s.apiKey, builtin:s.builtin===true,
       activeModel:s.activeModel, temperature:s.temperature??0.7, systemPrompt:s.systemPrompt,
-      devToolsEnabled:s.devToolsEnabled===true,
+      devToolsEnabled:s.devToolsEnabled!==false,
       imageGenEnabled:Boolean(s.imageGenEnabled), imageGenUrl:s.imageGenUrl||'', imageGenKey:s.imageGenKey||'', imageGenModel:s.imageGenModel||'',
       imageGenModels:[...(s.imageGenModels||[])],
       models:[...(s.models||[])], probeModels:[...(s.probeModels||[])]
@@ -2185,7 +2199,7 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
       const st = currentStation() || {};
       return {
         stationName: st.name || '默认站点',
-        devToolsEnabled: st.devToolsEnabled === true,
+        devToolsEnabled: st.devToolsEnabled !== false,
         chatImagesEnabled: st.chatImagesEnabled !== false,
         mcpServers: st.mcpServers || ''
       };

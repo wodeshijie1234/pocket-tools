@@ -10,7 +10,7 @@
   --apricot:#c26d1f;--apricot-soft:rgba(245,158,11,.12);--violet:#6d28d9;--violet-soft:rgba(124,58,237,.10);
   --teal:#0f766e;--teal-soft:rgba(15,118,110,.10);--rose:#be185d;--rose-soft:rgba(236,72,153,.10);
   --ochre:#b45309;--ochre-soft:rgba(245,158,11,.13);--danger:#dc2626;--radius:20px;
-  --mono:"Bahnschrift","SF Mono",Consolas,monospace;--pocket-bottom:calc(68px + var(--bottom));
+  --mono:"Bahnschrift","SF Mono",Consolas,monospace;--pocket-bottom:calc(58px + var(--bottom));
   font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",sans-serif;
 }
 #app {--healthy:#10b981;--delayed:#f59e0b;--critical:#ef4444}
@@ -18,7 +18,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 button:active:enabled {transform:scale(.985)}
 /* Homepage: 固定状态栏遮罩，防止首页下滑时卡片文字穿透到系统时间/电量图标下方 */
 #empty-state::before {content:"";position:fixed;top:0;left:0;right:0;height:calc(var(--top) + 8px);background:linear-gradient(180deg,var(--bg) 0%,var(--bg) calc(100% - 8px),transparent 100%);z-index:6;pointer-events:none}
-.home-inner {width:100%;max-width:none;--pad:clamp(14px,3.2vw,24px);padding:calc(var(--top) + 16px) var(--pad) calc(var(--pocket-bottom) + 22px)}
+.home-inner {width:100%;max-width:none;--pad:clamp(14px,3.2vw,24px);padding:calc(var(--top) + 16px) var(--pad) calc(var(--pocket-bottom) + 12px)}
 .home-top {margin:0 0 16px;gap:8px}
 .brand {gap:10px}
 .brand img {width:38px;height:38px;border-radius:12px;box-shadow:none!important}
@@ -88,11 +88,11 @@ button:active:enabled {transform:scale(.985)}
   .home-tool-copy strong {font-size:0.86667rem}.home-tool-copy small {font-size:0.66667rem}
   .home-monitor-stack .monitor-info small {font-size:0.66667rem}
 }
-#pocket-nav {position:fixed;z-index:8;left:0;right:0;bottom:0;height:var(--pocket-bottom);padding:5px max(15px,calc((100vw - 550px)/2)) calc(10px + var(--bottom));display:flex;justify-content:space-around;align-items:center;gap:6px;background:var(--paper);border-top:1px solid var(--stroke)}
-#pocket-nav button {display:flex;flex-direction:column;gap:3px;min-height:48px;width:64px;border-radius:16px;color:var(--text-2);font-size:0.66667rem;flex:none}
-#pocket-nav button svg {width:20px;height:20px;stroke-width:1.7}
+#pocket-nav {position:fixed;z-index:8;left:0;right:0;bottom:0;height:var(--pocket-bottom);padding:4px max(15px,calc((100vw - 550px)/2)) calc(4px + var(--bottom));display:flex;justify-content:space-around;align-items:center;gap:6px;background:var(--paper);border-top:1px solid var(--stroke)}
+#pocket-nav button {display:flex;flex-direction:column;gap:2px;min-height:44px;width:64px;border-radius:16px;color:var(--text-2);font-size:0.66667rem;flex:none}
+#pocket-nav button svg {width:19px;height:19px;stroke-width:1.7}
 #pocket-nav button[aria-current] {background:var(--sage);color:var(--accent);font-weight:650}
-#pocket-nav #pocket-voice-orb {width:62px;height:62px;min-height:62px;margin-top:-18px;border-radius:50%;padding:0;background:transparent;display:grid;place-items:center;position:relative}
+#pocket-nav #pocket-voice-orb {width:54px;height:54px;min-height:54px;margin-top:-14px;border-radius:50%;padding:0;background:transparent;display:grid;place-items:center;position:relative}
 #pocket-nav #pocket-voice-orb:active .siri-orb-btn {transform:scale(.88)}
 .siri-orb-btn {width:52px;height:52px;border-radius:50%;position:relative;display:grid;place-items:center;background:conic-gradient(from 0deg,#38bdf8,#818cf8,#ec4899,#f59e0b,#34d399,#38bdf8);box-shadow:0 6px 22px rgba(129,140,248,.48),0 0 0 3px var(--paper);transition:transform .16s cubic-bezier(.22,1,.36,1);animation:siri-spin 6s linear infinite}
 .siri-orb-btn i {width:40px;height:40px;border-radius:50%;background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.92) 0%,rgba(165,180,252,.55) 38%,rgba(15,23,42,.72) 100%);box-shadow:inset 0 0 12px rgba(236,72,153,.55);display:block;animation:siri-breathe 2.6s ease-in-out infinite}
@@ -112,7 +112,7 @@ button:active:enabled {transform:scale(.985)}
 .tool-heading {padding:calc(12px + var(--top)) 20px 13px;grid-template-columns:38px minmax(0,1fr) 38px;min-height:66px}
 #tool-title {font-size:1.2rem;letter-spacing:-.4px;font-weight:700;line-height:1.45}
 #tool-stage #tool-back {background:var(--paper);box-shadow:var(--edge);color:var(--accent);border-radius:14px}
-#tool-content {width:100%;max-width:none;padding:0 clamp(14px,3.2vw,24px) 24px;scroll-padding:12px}
+#tool-content {width:100%;max-width:none;padding:0 clamp(14px,3.2vw,24px) 14px;scroll-padding:12px}
 .tool-pane {gap:13px}
 .tool-card,.player-card,.probe-result-card,.service-card,.day-tile,.days-hero {border-radius:18px;padding:17px;background:var(--paper);box-shadow:var(--card-shadow)}
 .seg-tabs {border-radius:14px;padding:4px;background:var(--sage);box-shadow:none}
@@ -145,7 +145,12 @@ button:active:enabled {transform:scale(.985)}
 .chat-bubble.is-user .chat-file small{color:#475569}
 .chat-bubble.is-user .chat-file [data-open-file] svg{color:var(--accent)}
 .chat-role{font-size:0.73333rem;margin-bottom:8px;color:var(--accent)}
-.chat-msg-text{font-size:0.93333rem;line-height:1.9}.chat-reasoning{font-size:0.8rem;border-color:var(--stroke-2)}.chat-telemetry{font-size:0.66667rem;line-height:1.8;color:var(--text-2)}
+.chat-msg-text{font-size:0.93333rem;line-height:1.9}.chat-reasoning{font-size:0.8rem;border-color:var(--stroke-2)}
+/* 回复文字大小（设置→外观与偏好→显示）：只调整对话消息正文，独立于整页的界面密度 */
+html[data-reply-font=small] .chat-msg-text{font-size:0.86rem}
+html[data-reply-font=normal] .chat-msg-text{font-size:0.93333rem}
+html[data-reply-font=large] .chat-msg-text{font-size:1.02rem}
+html[data-reply-font=larger] .chat-msg-text{font-size:1.12rem}.chat-telemetry{font-size:0.66667rem;line-height:1.8;color:var(--text-2)}
 .chat-empty>svg{background:var(--sage);color:var(--accent);border-radius:20px}
 .chat-empty h3{font-size:1.33333rem!important;letter-spacing:-.4px}.chat-empty p{font-size:0.8rem;line-height:1.9;max-width:280px;margin:8px auto 0}
 #tool-content .relay-composer{border-radius:22px;padding:11px 12px;background:var(--paper);box-shadow:0 10px 30px rgba(15,23,42,.08),inset 0 0 0 1px var(--stroke-2)}

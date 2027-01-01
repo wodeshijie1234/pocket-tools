@@ -43,7 +43,7 @@ async function run(browser,simulated){
  const overflow=async()=>assert.deepEqual(await page.evaluate(()=>[document.documentElement,...document.querySelectorAll('#tool-content,.sys-item,.sys-pick,.sys-pane,#empty-state,.sys-section,.sys-option')].filter(n=>n.clientWidth&&n.scrollWidth>n.clientWidth+1).map(n=>n.className||n.id)),[]);
  await page.goto('https://localhost/');await el('#splash').waitFor({state:'detached'});
  await nav('settings');
- assert.deepEqual(await el('.sys-settings strong').allTextContents(),['口袋妖怪','Agent 中心','自定义控机大脑','系统与授权管理','外观与偏好','通知管理','日志诊断','隐私与安全','存储与备份','关于与更新']);
+ assert.deepEqual(await el('.sys-settings strong').allTextContents(),['口袋妖怪','Agent 中心','自定义控机大脑','系统与授权管理','外观与偏好','通知管理','功能建议','Bug 反馈','日志诊断','隐私与安全','存储与备份','关于与更新']);
  assert.doesNotMatch(await el('#tool-content').innerText(),/小米|Xiaomi|服务与密钥|接口配置/i);
  if(simulated){
    await sub('privacy');await sw('lock');await el('[data-switch=lock][aria-checked=true]').waitFor();

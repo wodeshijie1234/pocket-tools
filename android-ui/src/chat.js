@@ -4261,7 +4261,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       }
       // 开发工具总闸：默认关闭。关闭时开发类工具不进 tools 数组、executeChatTool 直接拒绝；
       // 开启时把写死在代码里的系统级安全边界追加到系统消息（不放进用户可编辑的 st.systemPrompt，也不可被仓库文件覆盖）。
-      const devToolsOn = st.devToolsEnabled === true;
+      const devToolsOn = st.devToolsEnabled !== false;
       const projectToolsOn = Boolean(activeProject?.dir);
       const fileToolsOn = devToolsOn || projectToolsOn;
       if (fileToolsOn) {
