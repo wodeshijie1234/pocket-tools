@@ -1,35 +1,87 @@
 // 轻量 MCP 客户端（Streamable HTTP / JSON-RPC 2.0）
 // 参考：modelcontextprotocol 规范（initialize → notifications/initialized → tools/list → tools/call）
 // 与官方 SDK（github.com/modelcontextprotocol/java-sdk，MIT）的会话流程；
-// 手机端只需要远程 HTTP 服务器，这里用 fetch 直接实现，不引入重依赖。
+// 手机端只需要远程 HTTP 服务器，这里用原生 NetProbe（优先，无跨域限制）或 fetch 直接实现，不引入重依赖。
+import { probeHttp } from './net-bridge.js';
+
 const TTL = 5 * 60 * 1000;
 const RETRY_GAP = 30 * 1000;
 const RPC_TIMEOUT = 15000;
+const MAX_BODY = 4 * 1024 * 1024;
 
-const sessions = new Map(); // url -> {sessionId, tools, ts, error}
-const registry = new Map(); // 模型可见工具名 -> {url, serverName, toolName}
+const sessions = new Map(); // cacheKey -> {sessionId, tools, ts, error}
+const registry = new Map(); // 模型可见工具名 -> {url, headers, serverName, toolName}
 
 function hostOf(url) {
   try { return new URL(url).host; } catch { return 'mcp'; }
 }
 
-// 设置页里每行一个：名称=https://example.com/mcp，或直接写 URL
+function hasNativeHttp() {
+  if (typeof window === 'undefined') return false;
+  const headers = window.Capacitor?.PluginHeaders;
+  return Array.isArray(headers) && headers.some(p => p && p.name === 'NetProbe');
+}
+
+// 设置页里每行一个：
+//   名称=https://example.com/mcp                                   （无鉴权，旧写法照旧可用）
+//   名称=https://example.com/mcp | Authorization=Bearer xxx        （带鉴权头；竖线分隔多个 key=value）
+//   名称=https://example.com/mcp | Authorization=Bearer xxx | X-Other=1
+//   名称 | https://example.com/mcp | Authorization=Bearer xxx
+function parseHeaderSpec(parts) {
+  const headers = {};
+  for (const part of parts) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim();
+    const value = part.slice(eq + 1).trim();
+    if (!key || !value) continue;
+    if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(key)) continue;
+    headers[key] = value;
+  }
+  return headers;
+}
+
 export function parseMcpServers(st) {
   const out = [];
   const seen = new Set();
   for (const rawLine of String(st?.mcpServers || '').split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
+    const chunks = line.split('|').map(s => s.trim()).filter(Boolean);
     let name = '';
-    let url = line;
-    const eq = line.indexOf('=');
-    if (eq > 0 && !/^https?:/i.test(line.slice(0, eq).trim())) {
-      name = line.slice(0, eq).trim();
-      url = line.slice(eq + 1).trim();
+    let url = '';
+    const headerParts = [];
+    for (const chunk of chunks) {
+      if (/^https?:\/\//i.test(chunk)) {
+        if (!url) url = chunk;
+        else headerParts.push(chunk);
+        continue;
+      }
+      const eq = chunk.indexOf('=');
+      if (eq > 0) {
+        const left = chunk.slice(0, eq).trim();
+        const right = chunk.slice(eq + 1).trim();
+        if (!url && /^https?:\/\//i.test(right)) {
+          // 写法「名称=https://...」：左边是名称，右边是地址
+          name = left;
+          url = right;
+          continue;
+        }
+      }
+      if (!name && eq <= 0) {
+        name = chunk; // 单独一段中文/英文名称：名称 | https://...
+        continue;
+      }
+      headerParts.push(chunk);
     }
-    if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    if (!url) {
+      // 兜底：整行就是一个裸 URL
+      if (/^https?:\/\//i.test(line)) url = line;
+      else continue;
+    }
+    if (seen.has(url)) continue;
     seen.add(url);
-    out.push({ name: name || hostOf(url), url });
+    out.push({ name: name || hostOf(url), url, headers: parseHeaderSpec(headerParts) });
   }
   return out;
 }
@@ -56,17 +108,36 @@ function parseSse(text, wantId) {
   return events.find(e => e && (e.result !== undefined || e.error !== undefined)) || events[0] || null;
 }
 
-async function postRpc(url, sessionId, message) {
+async function postRpc(server, sessionId, message) {
+  const url = server.url;
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(server.headers || {}) };
+  if (sessionId) headers['Mcp-Session-Id'] = sessionId;
+  const body = JSON.stringify(message);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), RPC_TIMEOUT);
   try {
-    const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
-    if (sessionId) headers['Mcp-Session-Id'] = sessionId;
-    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(message), signal: ctrl.signal });
-    const sid = res.headers.get('Mcp-Session-Id') || sessionId || '';
-    const contentType = String(res.headers.get('content-type') || '').toLowerCase();
-    const text = await res.text();
-    if (!res.ok) return { ok: false, status: res.status, sid, error: `HTTP ${res.status} ${text.slice(0, 120)}` };
+    let status = 0;
+    let sid = sessionId || '';
+    let contentType = '';
+    let text = '';
+    let fail = '';
+    if (hasNativeHttp()) {
+      const res = await probeHttp({ url, method: 'POST', headers, body, timeoutMs: RPC_TIMEOUT, maxBodyBytes: MAX_BODY });
+      status = res.status || 0;
+      const rh = res.headers || {};
+      sid = rh['mcp-session-id'] || sid;
+      contentType = String(rh['content-type'] || '').toLowerCase();
+      text = res.body || '';
+      if (!res.ok) fail = status ? `HTTP ${status} ${text.slice(0, 120)}` : (res.error || '连接失败');
+    } else {
+      const res = await fetch(url, { method: 'POST', headers, body, signal: ctrl.signal });
+      status = res.status;
+      sid = res.headers.get('Mcp-Session-Id') || sid;
+      contentType = String(res.headers.get('content-type') || '').toLowerCase();
+      text = await res.text();
+      if (!res.ok) fail = `HTTP ${status} ${text.slice(0, 120)}`;
+    }
+    if (fail) return { ok: false, status, sid, error: fail };
     if (message.id == null) return { ok: true, sid, envelope: null };
     let envelope = null;
     if (contentType.includes('text/event-stream')) envelope = parseSse(text, message.id);
@@ -81,19 +152,24 @@ async function postRpc(url, sessionId, message) {
   }
 }
 
+function serverKey(server) {
+  return server.url + '\n' + JSON.stringify(server.headers || {});
+}
+
 async function ensureServer(server) {
-  const cached = sessions.get(server.url);
+  const key = serverKey(server);
+  const cached = sessions.get(key);
   if (cached && Date.now() - cached.ts < TTL + (cached.error ? RETRY_GAP - TTL : 0)) return cached;
   const entry = { sessionId: '', tools: [], ts: Date.now(), error: '' };
   try {
-    const init = await postRpc(server.url, '', {
+    const init = await postRpc(server, '', {
       jsonrpc: '2.0', id: 1, method: 'initialize',
       params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'pocket-tools', version: '1.0' } }
     });
     if (!init.ok || init.envelope?.error) throw new Error(init.error || init.envelope?.error?.message || 'initialize 失败');
     entry.sessionId = init.sid || '';
-    await postRpc(server.url, entry.sessionId, { jsonrpc: '2.0', method: 'notifications/initialized' });
-    const list = await postRpc(server.url, entry.sessionId, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+    await postRpc(server, entry.sessionId, { jsonrpc: '2.0', method: 'notifications/initialized' });
+    const list = await postRpc(server, entry.sessionId, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
     if (!list.ok || list.envelope?.error) throw new Error(list.error || list.envelope?.error?.message || 'tools/list 失败');
     const tools = list.envelope?.result?.tools;
     entry.tools = Array.isArray(tools) ? tools : [];
@@ -101,7 +177,7 @@ async function ensureServer(server) {
     entry.error = String(e?.message || e);
     entry.ts = Date.now() - TTL; // 失败后 RETRY_GAP 内不重试，但本轮仍返回空
   }
-  sessions.set(server.url, entry);
+  sessions.set(key, entry);
   return entry;
 }
 
@@ -139,7 +215,7 @@ export async function listMcpTools(st) {
       const prefix = `mcp_${slug}_`;
       const visible = (prefix + cleanIdent(toolName)).slice(0, 64);
       if (registry.has(visible)) continue;
-      registry.set(visible, { url: server.url, serverName: server.name, toolName });
+      registry.set(visible, { url: server.url, headers: server.headers || {}, serverName: server.name, toolName });
       const desc = String(tool?.description || tool?.title || toolName).replace(/\s+/g, ' ').trim();
       out.push({
         type: 'function',
@@ -161,12 +237,12 @@ export function isMcpToolName(name) {
 export async function callMcpTool(name, args) {
   const info = registry.get(String(name || ''));
   if (!info) return { ok: false, summary: `未找到 MCP 工具：${name}`, result: { error: `Unknown MCP tool: ${name}` } };
-  const server = { name: info.serverName, url: info.url };
+  const server = { name: info.serverName, url: info.url, headers: info.headers || {} };
   const entry = await ensureServer(server);
   if (entry.error && !entry.tools.length) {
     return { ok: false, summary: `MCP 服务器「${info.serverName}」不可用：${entry.error}`, result: { error: entry.error } };
   }
-  const rpc = await postRpc(info.url, entry.sessionId, {
+  const rpc = await postRpc(server, entry.sessionId, {
     jsonrpc: '2.0', id: Date.now() % 1000000000, method: 'tools/call',
     params: { name: info.toolName, arguments: args && typeof args === 'object' ? args : {} }
   });

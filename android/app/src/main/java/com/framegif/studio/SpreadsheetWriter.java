@@ -491,7 +491,11 @@ final class SpreadsheetWriter {
         zos.closeEntry();
     }
 
-    /** Quote-aware CSV parser: supports "quoted,fields" with "" escapes, CRLF. */
+    /**
+     * Quote-aware CSV parser: supports "quoted,fields" with "" escapes, CRLF.
+     * 另外兼容「未加引号的 Excel 公式」：以 = 开头的单元格里，括号内的逗号（如 =ROUND(A2/100,2)、
+     * =IF(A1="是",1,2)）视为公式的一部分而不是分列——否则公式会被逗号切成碎片、整张表错列挤在一起。
+     */
     static List<List<String>> parseCsv(String text) {
         List<List<String>> rows = new ArrayList<>();
         if (text == null || text.trim().isEmpty()) return rows;
@@ -501,6 +505,8 @@ final class SpreadsheetWriter {
         StringBuilder cell = new StringBuilder();
         boolean inQuotes = false;
         boolean any = false;
+        boolean formula = false, formulaStr = false;
+        int parenDepth = 0;
         for (String line : lines) {
             if (inQuotes) cell.append('\n');
             for (int i = 0; i < line.length(); i++) {
@@ -510,10 +516,38 @@ final class SpreadsheetWriter {
                         if (i + 1 < line.length() && line.charAt(i + 1) == '"') { cell.append('"'); i++; }
                         else inQuotes = false;
                     } else cell.append(ch);
+                } else if (formula) {
+                    // 未加引号的公式单元格：按括号深度吸收逗号；引号内为公式字符串（如 "已过期"）
+                    cell.append(ch);
+                    if (formulaStr) {
+                        if (ch == '"') {
+                            if (i + 1 < line.length() && line.charAt(i + 1) == '"') { cell.append('"'); i++; }
+                            else formulaStr = false;
+                        }
+                    } else if (ch == '"') {
+                        formulaStr = true;
+                    } else if (ch == '(') {
+                        parenDepth++;
+                    } else if (ch == ')') {
+                        if (parenDepth > 0) parenDepth--;
+                    } else if (ch == ',' && parenDepth <= 0 && !hasOpenFormulaQuote(cell)) {
+                        // 括号外的逗号：公式结束，正常分列
+                        // 若公式本身还没写完（如 =IF(A1,"是",1) 之外残留）——仍按分列处理
+                        cell.setLength(cell.length() - 1);
+                        cur.add(cell.toString().trim());
+                        cell.setLength(0);
+                        any = true;
+                        formula = false;
+                        formulaStr = false;
+                        parenDepth = 0;
+                    }
                 } else {
                     if (ch == '"') { inQuotes = true; any = true; }
                     else if (ch == ',') { cur.add(cell.toString()); cell.setLength(0); any = true; }
-                    else cell.append(ch);
+                    else {
+                        if (cell.length() == 0 && ch == '=') { formula = true; parenDepth = 0; formulaStr = false; }
+                        cell.append(ch);
+                    }
                 }
             }
             if (!inQuotes) {
@@ -523,9 +557,16 @@ final class SpreadsheetWriter {
                 cur = new ArrayList<>();
                 cell.setLength(0);
                 any = false;
+                formula = false; formulaStr = false; parenDepth = 0;
             }
         }
         if (inQuotes) throw new IllegalArgumentException("CSV 引号不完整，请重新生成");
         return rows;
+    }
+
+    private static boolean hasOpenFormulaQuote(StringBuilder cell) {
+        int q = 0;
+        for (int i = 0; i < cell.length(); i++) if (cell.charAt(i) == '"') q++;
+        return (q & 1) == 1;
     }
 }

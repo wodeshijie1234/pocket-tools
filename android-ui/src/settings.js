@@ -133,9 +133,15 @@ const AGENT_HELP = {
   workMode: { title: '工作模式', body: '默认：直接执行并调用工具。\n计划：先只读调研、出方案，等你回复「批准执行」后再动手。\n问答：只回答，不调用任何工具。\n对话输入框旁也能随时切换。' },
   devTools: { title: '开发工具', body: '开启后，助手可读写 App 私有目录里的「工作副本」（代码/配置/工作区文件），可抓本机日志、截屏，并在工作副本里打包 HTML/JS 轻应用。\n工作副本根目录的 AGENTS.md（项目规则）、skills/<名称>/SKILL.md（技能包）、MEMORY.md（长期记忆）会自动带入对话；改写前自动创建检查点，可在对话里要求回退。\n开关按站点分别保存。' },
   projects: { title: '本地项目文件夹', body: '在侧边栏「对话」里新建项目并指定手机上的任意文件夹作为项目根。\n项目组下的话题，其文件读写、生图保存、检查点与轻应用打包都以该文件夹为根。\n需先在系统设置里打开「所有文件访问权限」。' },
-  mcp: { title: 'MCP 服务器（远程工具）', body: '每行填一个「名称=https://example.com/mcp」，保存后对话时会自动读取对方工具列表并由助手按需调用（支持 JSON 与 SSE 响应）。\n未填写或连不上时静默跳过，不影响正常对话。需 https 或允许跨域的地址，只填写你信任的服务器。' },
+  mcp: { title: 'MCP 服务器（远程工具）', body: '每行填一个，两种写法都行：\n· 名称=https://example.com/mcp\n· 名称=https://example.com/mcp | Authorization=Bearer 你的令牌（需要鉴权的服务，竖线后接请求头 key=value，多个用竖线隔开）\n保存后对话时会自动读取对方工具列表并由助手按需调用（支持 JSON 与 SSE 响应）。\n未填写或连不上时静默跳过，不影响正常对话。只填写你信任的服务器。' },
   workspace: { title: '技能、规则与记忆', body: '这三项都放在工作副本根目录里，助手可读写：\n· AGENTS.md / CLAUDE.md：项目规则（自动带入对话）\n· skills/<名称>/SKILL.md：技能包（按需加载）\n· MEMORY.md：长期记忆（跨会话保留）' },
-  capabilities: { title: '能力与反馈', body: '查看已实现与规划中的 Agent 能力清单，提交功能建议或 Bug 反馈。' }
+  capabilities: { title: '能力与反馈', body: '查看已实现与规划中的 Agent 能力清单，提交功能建议或 Bug 反馈。' },
+  persName: { title: '称呼与名字', body: '「助手对你的称呼」：对话里助手怎么称呼你。\n「助手的名字」：你想怎么叫这个助手。\n改完立刻生效，之后的回复与任务都会用新的称呼。' },
+  persStyle: { title: '回复风格', body: '选择助手回复的默认语气（如务实直接、轻松活泼等）。\n只影响表达方式，不影响助手能做什么事；在对话里临时提出「说得简短点/详细点」也随时覆盖它。' },
+  persStarters: { title: '首页任务推荐', body: '开启后，对话首页欢迎区会展示 4 张任务示例卡片（查短信汇总、画动画、设定时提醒、AI 热榜），点一下即可填入输入框。\n关闭后首页只保留问候语，保持清爽。' },
+  persInstructions: { title: '给助手的指令', body: '写下你希望助手一直遵守的要求——每次对话和任务都会默认生效，相当于长期的「工作要求」。\n已预置一份适合手机智能体的默认内容，可直接修改或清空；个人偏好（语气、格式、业务约定）都可以写在这里。\n内容存在本机，不会上传到除了对话模型以外的任何地方。' },
+  persPersona: { title: '人设设定', body: '设定助手的身份、性格与表达风格，对所有回复生效。\n已预置一份适合手机智能体的默认内容，可直接修改或清空；人设与「给助手的指令」叠加生效，冲突时指令优先。' },
+  persMemory: { title: '长期记忆', body: '跨会话保存的重要信息与结论，助手在对话中会参考这些记忆。\n每条记忆一行、以「- [日期]」开头；可随时查看、编辑或删除。清空即遗忘。' }
 };
 const helpDot = (key) => `<button type="button" class="sys-help-dot is-btn" data-sys-help="${escAttr(key)}" aria-label="说明">?</button>`;
 function showVoiceHelpDialog(topic) {
@@ -167,6 +173,42 @@ function showVoiceHelpDialog(topic) {
     if (e.target === dlg || e.target.closest('[data-help-close]')) dlg.close();
   });
   dlg.onclose = () => dlg.remove();
+  document.body.appendChild(dlg);
+  dlg.showModal();
+}
+function showAgentProjectsDialog(onChanged, toast) {
+  const projects = listProjects();
+  if (!projects.length) return;
+  const dlg = document.createElement('dialog');
+  dlg.className = 'sys-help-dialog agent-proj-dialog';
+  dlg.innerHTML = `<div class="sys-help-card agent-proj-card">
+    <header><h3>本地项目文件夹（${projects.length}）</h3><button type="button" data-proj-close aria-label="关闭">×</button></header>
+    <div class="agent-proj-list">${projects.map(p =>
+      `<div class="sys-item agent-proj" data-agent-proj-row="${escAttr(p.id)}">${glyph(FolderOpen,'teal')}<span class="sys-label agent-ellip"><strong>${escAttr(p.name)}</strong><small>${escAttr(p.dir)}</small></span><button type="button" class="agent-link-btn" data-sys="agent-project-remove" data-agent-project="${escAttr(p.id)}">移除</button></div>`
+    ).join('')}</div>
+    <div class="sys-help-foot"><button type="button" class="sys-hero-btn is-primary" data-proj-close>关闭</button></div>
+  </div>`;
+  dlg.addEventListener('click', e => {
+    if (e.target === dlg || e.target.closest('[data-proj-close]')) { dlg.close(); return; }
+    const rm = e.target.closest('[data-sys="agent-project-remove"]');
+    if (rm) {
+      const id = rm.dataset.agentProject || '';
+      const p = listProjects().find(x => x.id === id);
+      if (!p) return;
+      (async () => {
+        if (!await confirmAction('移除这个项目分组？', p.name, '只移除侧边栏里的项目分组，不会删除手机文件夹里的文件；该组下的话题会回到「未分组对话」。', '移除')) return;
+        const r = await removeProject(id);
+        if (!r.ok) { if (typeof toast === 'function') toast(r.error || '移除失败', true); return; }
+        const row = dlg.querySelector(`[data-agent-proj-row="${id}"]`);
+        if (row) row.remove();
+        const rest = listProjects();
+        const h = dlg.querySelector('.agent-proj-card h3');
+        if (h) h.textContent = `本地项目文件夹（${rest.length}）`;
+        if (!rest.length) dlg.close();
+      })();
+    }
+  });
+  dlg.onclose = () => { dlg.remove(); try { onChanged?.(); } catch {} };
   document.body.appendChild(dlg);
   dlg.showModal();
 }
@@ -291,12 +333,13 @@ function brainPage() {
 function personalizePage() {
   const per = loadPersonalize();
   const starters = prefs().starters !== false;
-  const textBlock = (key, title, desc, placeholder, value) => `
+  const helps = key => helpDot(key);
+  const textBlock = (key, title, helpKey, placeholder, value) => `
     <section class="sys-section pers-section">
       <h3 class="chengkong-section">${title}</h3>
       <div class="chengkong-group pers-card" data-pers-card="${key}">
         <div class="pers-row pers-row-head">
-          <span class="pers-label"><strong>${title}</strong><small>${desc}</small></span>
+          <span class="pers-label"><strong>${title}${helps(helpKey)}</strong></span>
           <button type="button" class="pers-edit-btn" data-pers-edit="${key}">编辑</button>
         </div>
         <textarea class="pers-textarea" id="pers-${key}" rows="5" maxlength="4000" readonly placeholder="${escAttr(placeholder)}">${escAttr(value)}</textarea>
@@ -309,30 +352,30 @@ function personalizePage() {
   return [
     `<section class="sys-section pers-section"><div class="chengkong-group pers-card">
       <div class="pers-row">
-        <span class="pers-label"><strong>助手对你的称呼</strong><small>对话里助手怎么称呼你</small></span>
-        <input type="text" class="pers-input" id="pers-user-name" maxlength="20" placeholder="例如：大支佬" value="${escAttr(per.userName)}" autocomplete="off" />
+        <span class="pers-label"><strong>助手对你的称呼${helps('persName')}</strong></span>
+        <input type="text" class="pers-input" id="pers-user-name" maxlength="20" placeholder="例如：大支佬" value="${escAttr(per.userName)}" autocomplete="off" aria-label="助手对你的称呼" />
       </div>
       <div class="pers-row">
-        <span class="pers-label"><strong>助手的名字</strong><small>你想怎么叫这个助手</small></span>
-        <input type="text" class="pers-input" id="pers-assistant-name" maxlength="20" placeholder="例如：口袋" value="${escAttr(per.assistantName)}" autocomplete="off" />
+        <span class="pers-label"><strong>助手的名字${helps('persName')}</strong></span>
+        <input type="text" class="pers-input" id="pers-assistant-name" maxlength="20" placeholder="例如：口袋" value="${escAttr(per.assistantName)}" autocomplete="off" aria-label="助手的名字" />
       </div>
     </div></section>`,
     `<section class="sys-section pers-section"><div class="chengkong-group pers-card">
       <div class="pers-row">
-        <span class="pers-label"><strong>回复风格</strong><small>选择助手回复的默认语气。</small></span>
+        <span class="pers-label"><strong>回复风格${helps('persStyle')}</strong></span>
         <select class="pers-select" id="pers-style" aria-label="回复风格">${REPLY_STYLES.map(([id, name]) =>
           `<option value="${id}" ${per.replyStyle === id ? 'selected' : ''}>${name}</option>`).join('')}</select>
       </div>
     </div></section>`,
     `<section class="sys-section pers-section"><div class="chengkong-group pers-card">
       <div class="pers-row">
-        <span class="pers-label"><strong>首页任务推荐</strong><small>在对话首页的欢迎区展示任务示例，帮助你快速开始。</small></span>
+        <span class="pers-label"><strong>首页任务推荐${helps('persStarters')}</strong></span>
         <button type="button" role="switch" aria-checked="${starters}" data-switch="starters" class="sys-toggle-hit" aria-label="首页任务推荐"><i class="sys-toggle"></i></button>
       </div>
     </div></section>`,
-    textBlock('instructions', '给助手的指令', '写下你希望助手一直遵守的要求，之后每次对话和任务都会默认生效。已预置一份适合手机智能体的默认内容，可直接修改或清空。',
+    textBlock('instructions', '给助手的指令', 'persInstructions',
       '例如：回答先给结论再给理由；不要用感叹号；代码注释用中文；涉及金额一律用人民币。', per.instructions),
-    textBlock('persona', '人设设定', '设定助手的身份、性格与表达风格，对所有回复生效。已预置一份适合手机智能体的默认内容，可直接修改或清空。',
+    textBlock('persona', '人设设定', 'persPersona',
       '例如：你叫「口袋」，是一名务实、直接的手机助手，说话简短，不确定的事会直说不知道。', per.persona),
     `<section class="sys-section pers-section"><div class="chengkong-group pers-card">
       <div class="pers-row">
@@ -340,7 +383,7 @@ function personalizePage() {
         <button type="button" class="sys-hero-btn" data-pers-restore="1">恢复默认</button>
       </div>
     </div></section>`,
-    textBlock('memory', '长期记忆', '跨会话保存的重要信息与结论，可随时查看和修改。',
+    textBlock('memory', '长期记忆', 'persMemory',
       '例如：\n- [2026-12-30] 用户希望文档默认朴素格式，不要花哨装饰', '')
   ].join('');
 }
@@ -349,8 +392,13 @@ function agentPage(net) {
   const mode = workMode();
   const projects = listProjects();
   const stats = capabilityStats();
+  const PROJ_PREVIEW = 3;
+  const projItem = p => `<div class="sys-item agent-proj">${glyph(FolderOpen,'teal')}<span class="sys-label agent-ellip"><strong>${escAttr(p.name)}</strong><small>${escAttr(p.dir)}</small></span><button type="button" class="agent-link-btn" data-sys="agent-project-remove" data-agent-project="${escAttr(p.id)}">移除</button></div>`;
   const projRows = projects.length
-    ? projects.map(p => `<div class="sys-item agent-proj">${glyph(FolderOpen,'teal')}<span class="sys-label agent-ellip"><strong>${escAttr(p.name)}</strong><small>${escAttr(p.dir)}</small></span><button type="button" class="agent-link-btn" data-sys="agent-project-remove" data-agent-project="${escAttr(p.id)}">移除</button></div>`).join('')
+    ? projects.slice(0, PROJ_PREVIEW).map(projItem).join('') +
+      (projects.length > PROJ_PREVIEW
+        ? `<button type="button" class="sys-item agent-proj-more" data-sys="agent-projects-more"><span class="sys-label"><strong>更多</strong><small>另有 ${projects.length - PROJ_PREVIEW} 个文件夹，点开查看全部</small></span>${icon(ChevronRight)}</button>`
+        : '')
     : `<div class="sys-item"><span class="sys-label"><small>还没有项目：到侧边栏「对话」点「＋ 新建项目」创建。</small></span></div>`;
   const help = key => helpDot(key);
   return [
@@ -376,7 +424,7 @@ function agentPage(net) {
     // MCP 服务器
     section('MCP 服务器',
       `<div class="agent-field"><div class="agent-field-head"><span class="agent-field-title">远程工具（Streamable HTTP）</span>${help('mcp')}</div>
-        <textarea id="agent-mcp" rows="2" placeholder="每行一个：名称=https://example.com/mcp" autocapitalize="off" spellcheck="false">${escAttr(cfg.mcpServers || '')}</textarea>
+        <textarea id="agent-mcp" rows="2" placeholder="每行一个：名称=https://example.com/mcp&#10;需要鉴权：名称=https://example.com/mcp | Authorization=Bearer 你的令牌" autocapitalize="off" spellcheck="false">${escAttr(cfg.mcpServers || '')}</textarea>
         <div class="agent-actions is-single"><button type="button" class="sys-hero-btn is-primary" data-sys="agent-save-mcp">保存 MCP 配置</button></div>
       </div>`),
     // 技能、规则与记忆
@@ -1536,6 +1584,7 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
             showToast('MCP 配置已保存，重新进入对话生效');
             break;
           }
+          case 'agent-projects-more': showAgentProjectsDialog(redraw, showToast); break;
           case 'agent-project-remove': {
             const id = button.dataset.agentProject || '';
             const p = listProjects().find(x => x.id === id);

@@ -638,7 +638,7 @@ details.chat-reasoning[open]{padding-bottom:2px}
 .output-modify-modal .modify-marks-empty{margin:0;font-size:12.5px;color:#8a94a6}
 .output-modify-modal .modify-mark-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 8px;border-radius:999px;background:#eef4ff;border:1px solid #c9dbfa;color:#2b5fb8;font-size:12px;font-weight:600}
 .output-modify-modal .modify-mark-del{flex:none;width:18px;height:18px;border-radius:50%;border:none;background:#dbe7fb;color:#2b5fb8;font-size:13px;line-height:1;display:flex;align-items:center;justify-content:center;padding:0}
-.output-modify-modal .modify-foot{flex:none;display:flex;gap:10px;align-items:flex-end;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid #e7ecf5}
+.output-modify-modal .modify-foot{flex:none;display:flex;gap:10px;align-items:flex-end;padding:10px 12px calc(10px + env(safe-area-inset-bottom) + var(--kb, 0px));background:#fff;border-top:1px solid #e7ecf5}
 .output-modify-modal .modify-input{flex:1;resize:none;border:1px solid #dbe3f0;border-radius:10px;padding:9px 11px;font-size:14px;line-height:1.45;max-height:96px;min-height:44px}
 .output-modify-modal .modify-send{flex:none;padding:11px 18px;border-radius:10px;border:none;background:#2b6ef0;color:#fff;font-size:14px;font-weight:700}
 .output-modify-modal .modify-send:active{background:#1f5bd8}
@@ -1179,3 +1179,42 @@ dialog.screen-fs-dialog::backdrop{background:rgba(15,23,42,.55);backdrop-filter:
 .screen-fs-body .chat-screen-print,.screen-fs-body .chat-screen-caption{width:100%;max-width:640px;border-radius:12px;overflow:hidden}
 .screen-fs-body .chat-screen-caption{background:var(--paper);border:1px solid var(--stroke)}
 @media (prefers-reduced-motion:reduce){.chat-screen-dot,.chat-screen-print-dot{animation:none!important}}
+
+/* 回复配图网格：1 张通栏 / 2 张并排；更多按每行 2 张排（不做横向多图组合） */
+.chat-msg-text.is-md .md-img-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0;align-items:start}
+.chat-msg-text.is-md .md-img-grid.cols-1{grid-template-columns:minmax(0,1fr)}
+.chat-msg-text.is-md .md-img-grid .md-img-wrap{margin:0;width:100%;max-width:100%}
+.chat-msg-text.is-md .md-img-grid .md-img{width:100%;max-height:none;border-radius:9px}
+.chat-msg-text.is-md .md-img-grid:not(.cols-1) .md-img{aspect-ratio:4/3;object-fit:cover;height:auto}
+.chat-msg-text.is-md .md-img-grid .md-img-acts{right:4px;bottom:4px;gap:3px}
+.chat-msg-text.is-md .md-img-grid .img-act-btn{padding:2px 6px;font-size:10px}
+
+/* 已发出的修改请求：图片下方直接显示每处修改指令/整体要求（与图组成一条） */
+.chat-user-imgs-inslist{display:flex;flex-direction:column;gap:2px;width:100%;margin-top:2px}
+.chat-user-imgs-ins{font-size:11.5px;line-height:1.45;color:#475569;word-break:break-word}
+.chat-user-imgs-ins b{color:#2b5fb8;font-weight:700}
+
+/* 追问澄清弹窗：输入框上方弹出，候选项 + 自定义输入 */
+.ask-pop{position:fixed;z-index:70;background:#fff;border:1px solid #cfdcf3;border-radius:14px;box-shadow:0 12px 30px rgba(15,23,42,.25);padding:10px 12px;width:min(430px,calc(100vw - 16px));box-sizing:border-box}
+.ask-pop-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+.ask-pop-tag{font-size:11.5px;font-weight:700;color:#2b5fb8}
+.ask-pop-skip{border:0;background:transparent;color:#94a3b8;font-size:12px;padding:2px 6px;cursor:pointer}
+.ask-pop-q{font-size:13px;line-height:1.5;color:#1f2937;margin-bottom:8px;word-break:break-word}
+.ask-pop-opts{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
+.ask-pop-opt{border:1px solid #c9dbfa;background:#eef4ff;color:#2b5fb8;font-size:12.5px;font-weight:600;border-radius:9px;padding:8px 10px;text-align:left;cursor:pointer;font-family:inherit}
+.ask-pop-opt:active{background:#dbe7fb}
+.ask-pop-custom{display:flex;gap:6px}
+.ask-pop-input{flex:1;border:1px solid #dbe3f0;border-radius:9px;padding:8px 10px;font-size:13px;font-family:inherit;min-width:0}
+.ask-pop-ok{flex:none;border:none;background:#2b6ef0;color:#fff;font-size:12.5px;font-weight:700;border-radius:9px;padding:0 12px;cursor:pointer}
+.chat-tool-card.is-ask .chat-ask-q{font-size:12.5px;line-height:1.5;color:#1f2937;margin-bottom:6px;word-break:break-word}
+.chat-tool-card.is-ask .chat-ask-a{font-size:12px;color:#475569;line-height:1.45}
+.chat-tool-card.is-ask .chat-ask-a b{color:#2b5fb8}
+
+.ask-pop-count{font-size:11.5px;font-weight:700;color:#64748b;background:#eef2f8;border-radius:999px;padding:2px 9px}
+.ask-pop-nav{display:flex;align-items:center;gap:6px;margin-top:9px}
+.ask-pop-nav button{flex:1;border:1px solid #dbe3f0;background:#f6f8fc;color:#475569;font-size:12px;font-weight:600;border-radius:9px;padding:7px 6px;cursor:pointer;font-family:inherit}
+.ask-pop-nav button:disabled{opacity:.45}
+.ask-pop-nav button:active{background:#e8eef8}
+.ask-pop-nav .ask-pop-submit{flex:1.3;border:none;background:#2b6ef0;color:#fff}
+.ask-pop-nav .ask-pop-submit:disabled{background:#a9c3f5}
+.ask-pop-opt.is-on{background:#dbe7fb;border-color:#2b6ef0}
