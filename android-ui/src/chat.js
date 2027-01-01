@@ -6072,7 +6072,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             title: '已有的 MCP 服务',
             hint: servers.length
               ? `当前站点「${esc(st.name || '')}」配置了 <b>${servers.length}</b> 个远程 MCP 服务，对话时会自动读取工具列表并按需调用。`
-              : '还没有配置 MCP 服务。在「设置 → Agent 中心 → MCP 服务器」按行填写「名称=https://example.com/mcp」即可接入。',
+              : '还没有配置 MCP 服务。在「设置 → Agent 中心 → MCP 服务器」按行填写「名称=https://example.com/mcp」，需要鉴权的服务在后面加「 | Authorization=Bearer 你的令牌」即可接入。',
             sections: [{
               label: '已配置的 MCP 服务',
               items: servers.map(s => ({ icon: 'mcp', title: s.name, desc: s.url })),

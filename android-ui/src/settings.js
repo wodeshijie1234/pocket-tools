@@ -133,7 +133,7 @@ const AGENT_HELP = {
   workMode: { title: '工作模式', body: '默认：直接执行并调用工具。\n计划：先只读调研、出方案，等你回复「批准执行」后再动手。\n问答：只回答，不调用任何工具。\n对话输入框旁也能随时切换。' },
   devTools: { title: '开发工具', body: '开启后，助手可读写 App 私有目录里的「工作副本」（代码/配置/工作区文件），可抓本机日志、截屏，并在工作副本里打包 HTML/JS 轻应用。\n工作副本根目录的 AGENTS.md（项目规则）、skills/<名称>/SKILL.md（技能包）、MEMORY.md（长期记忆）会自动带入对话；改写前自动创建检查点，可在对话里要求回退。\n开关按站点分别保存。' },
   projects: { title: '本地项目文件夹', body: '在侧边栏「对话」里新建项目并指定手机上的任意文件夹作为项目根。\n项目组下的话题，其文件读写、生图保存、检查点与轻应用打包都以该文件夹为根。\n需先在系统设置里打开「所有文件访问权限」。' },
-  mcp: { title: 'MCP 服务器（远程工具）', body: '每行填一个「名称=https://example.com/mcp」，保存后对话时会自动读取对方工具列表并由助手按需调用（支持 JSON 与 SSE 响应）。\n未填写或连不上时静默跳过，不影响正常对话。需 https 或允许跨域的地址，只填写你信任的服务器。' },
+  mcp: { title: 'MCP 服务器（远程工具）', body: '每行填一个，两种写法都行：\n· 名称=https://example.com/mcp\n· 名称=https://example.com/mcp | Authorization=Bearer 你的令牌（需要鉴权的服务，竖线后接请求头 key=value，多个用竖线隔开）\n保存后对话时会自动读取对方工具列表并由助手按需调用（支持 JSON 与 SSE 响应）。\n未填写或连不上时静默跳过，不影响正常对话。只填写你信任的服务器。' },
   workspace: { title: '技能、规则与记忆', body: '这三项都放在工作副本根目录里，助手可读写：\n· AGENTS.md / CLAUDE.md：项目规则（自动带入对话）\n· skills/<名称>/SKILL.md：技能包（按需加载）\n· MEMORY.md：长期记忆（跨会话保留）' },
   capabilities: { title: '能力与反馈', body: '查看已实现与规划中的 Agent 能力清单，提交功能建议或 Bug 反馈。' },
   persName: { title: '称呼与名字', body: '「助手对你的称呼」：对话里助手怎么称呼你。\n「助手的名字」：你想怎么叫这个助手。\n改完立刻生效，之后的回复与任务都会用新的称呼。' },
@@ -373,7 +373,7 @@ function agentPage(net) {
     // MCP 服务器
     section('MCP 服务器',
       `<div class="agent-field"><div class="agent-field-head"><span class="agent-field-title">远程工具（Streamable HTTP）</span>${help('mcp')}</div>
-        <textarea id="agent-mcp" rows="2" placeholder="每行一个：名称=https://example.com/mcp" autocapitalize="off" spellcheck="false">${escAttr(cfg.mcpServers || '')}</textarea>
+        <textarea id="agent-mcp" rows="2" placeholder="每行一个：名称=https://example.com/mcp&#10;需要鉴权：名称=https://example.com/mcp | Authorization=Bearer 你的令牌" autocapitalize="off" spellcheck="false">${escAttr(cfg.mcpServers || '')}</textarea>
         <div class="agent-actions is-single"><button type="button" class="sys-hero-btn is-primary" data-sys="agent-save-mcp">保存 MCP 配置</button></div>
       </div>`),
     // 技能、规则与记忆
