@@ -1,9 +1,9 @@
-// 智能体输入框：placeholder 文案与「/ 调用技能与指令」面板
+// 智能体输入框：placeholder 文案与「/ 加载技能」面板
 // 已安装 skills 直接在面板顶部列出；指令只保留 App 已有能力：新对话 / 开启计划模式 / 开启开发工具 / 查看已有的 MCP 服务。
 // 选中技能或指令后：技能与文本类指令填入输入框由用户补完再发送；动作类指令直接执行。
 import { listWorkspaceSkills } from './agent-kit.js';
 
-export const CHAT_PLACEHOLDER = '今天帮你做些什么？/ 调用技能与指令';
+export const CHAT_PLACEHOLDER = '+添加文件或设置项目路径，@带上其他会话，/加载技能';
 
 // run: 动作标识（new-thread 在本模块内处理，其余交给 chat.js 的 onRun）
 // keys: 英文 / 拼音别名，方便 /jh、/kf、/mcp、/jn 这类快速筛选

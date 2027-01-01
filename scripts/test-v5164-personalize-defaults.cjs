@@ -102,8 +102,32 @@ async function main() {
     await openPers();
     assert.equal(await page.locator('#pers-instructions').inputValue(), '我自己的指令');
     assert.match(await page.locator('#pers-persona').inputValue(), /长在安卓手机上的随身智能体/);
+
+    // 6) 恢复默认：先弹确认框，取消不覆盖；确认后覆盖回默认内容，称呼与回复风格不变
+    await page.evaluate(() => localStorage.setItem('pocket.personalize.v1', JSON.stringify({ v: 2, userName: '小明', assistantName: '', replyStyle: 'concise', instructions: '我自己的指令', persona: '我自己的人设' })));
+    await page.reload();
+    await page.locator('#splash').waitFor({ state: 'detached' });
+    await openPers();
+    const restoreBtn = page.locator('[data-pers-restore]');
+    await restoreBtn.click();
+    const dialog = page.locator('.action-dialog[open]');
+    await dialog.waitFor({ state: 'visible' });
+    assert.match(await dialog.innerText(), /恢复默认个性化内容/);
+    await dialog.locator('[data-dismiss]').click();
+    await dialog.waitFor({ state: 'detached' });
+    assert.equal(await page.locator('#pers-persona').inputValue(), '我自己的人设', 'cancel must not overwrite');
+    await restoreBtn.click();
+    await dialog.waitFor({ state: 'visible' });
+    await dialog.locator('[data-accept]').click();
+    await page.waitForFunction(() => document.querySelector('#pers-persona')?.value.includes('长在安卓手机上的随身智能体'));
+    assert.match(await page.locator('#pers-instructions').inputValue(), /先给结论/);
+    assert.equal(await page.locator('#pers-user-name').inputValue(), '小明');
+    const restored = await page.evaluate(() => JSON.parse(localStorage.getItem('pocket.personalize.v1')));
+    assert.equal(restored.replyStyle, 'concise');
+    assert.equal(restored.userName, '小明');
+    assert.match(restored.persona, /长在安卓手机上的随身智能体/);
     assert.deepEqual(errors, []);
-    console.log('Persistence passed: cleared stays empty, custom kept, legacy blank upgraded.');
+    console.log('Persistence passed: cleared stays empty, custom kept, legacy blank upgraded, restore defaults confirm/cancel works.');
   } finally {
     await browser.close();
   }

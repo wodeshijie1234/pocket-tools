@@ -228,6 +228,10 @@ button:active:enabled {transform:scale(.985)}
 #chat-model-dialog{width:min(480px,calc(100vw - 24px));max-height:min(76dvh,640px);padding:18px;gap:13px;border-radius:22px;margin:auto auto calc(86px + var(--bottom));overflow:hidden}
 #chat-model-dialog>header{flex:none}
 #chat-model-dialog .chat-model-service{display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--bg);border-radius:12px;flex:none}
+#chat-model-dialog .chat-thread-sync{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 12px;background:var(--bg);border-radius:12px;flex:none}
+#chat-model-dialog .chat-thread-sync .cts-label{display:flex;flex-direction:column;gap:2px;min-width:0}
+#chat-model-dialog .chat-thread-sync strong{font-size:.76rem;color:var(--text);font-weight:650;line-height:1.35}
+#chat-model-dialog .chat-thread-sync small{font-size:.65rem;color:var(--text-3);line-height:1.4}
 .chat-model-service>span{font-size:0.73333rem;color:var(--text-2);flex:none}
 #tool-content .chat-model-service .choice-trigger{flex:1;min-width:0;max-width:none;min-height:32px;padding:0;background:transparent;box-shadow:none;font-size:0.8rem}
 #chat-model-dialog .choice-search{flex:none;min-height:42px;padding:0 12px;background:var(--bg)}

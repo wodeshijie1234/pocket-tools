@@ -1053,8 +1053,14 @@ dialog.sched-time-modal .sched-time-body{overflow:auto !important}
 .tool-dialog.slash-help > header button.slash-help-close:hover{background:var(--raise,#f0f2f6);color:var(--text)}
 
 /* 流式执行过程：推理 / 工具调用 / 原生执行 按步骤时间线实时呈现 */
-.chat-steps{display:flex;flex-direction:column;margin:2px 0 10px;padding:8px 10px 2px;border-radius:14px;background:var(--raise,rgba(15,23,42,.04));border:1px solid var(--stroke,rgba(15,23,42,.08));max-height:44dvh;overflow:auto;overscroll-behavior:contain}
-.chat-steps-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 0 7px;font-size:.72rem;font-weight:650;color:var(--text-2)}
+.chat-steps{position:relative;display:flex;flex-direction:column;margin:2px 0 10px;padding:0 10px 2px;border-radius:14px;background:var(--raise,#f0f2f6);border:1px solid var(--stroke,rgba(15,23,42,.08));max-height:44dvh;overflow:auto;overscroll-behavior:contain}
+.chat-steps-head{position:sticky;top:0;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:8px;width:calc(100% + 20px);margin:0 -10px;padding:8px 10px 7px;border:0;border-bottom:1px solid var(--stroke,rgba(15,23,42,.08));border-radius:13px 13px 0 0;background:var(--raise,#f0f2f6);font:inherit;font-size:.72rem;font-weight:650;color:var(--text-2);text-align:left;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.chat-steps-head span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-steps-head span::before{content:'▾';display:inline-block;margin-right:5px;transition:transform .15s}
+.chat-steps.is-collapsed .chat-steps-head span::before{transform:rotate(-90deg)}
+.chat-steps.is-collapsed .chat-steps-head{border-bottom:0;border-radius:13px}
+.chat-steps.is-collapsed .chat-step{display:none}
+.chat-steps.is-collapsed{overflow:visible;max-height:none;padding-bottom:0}
 .chat-steps-head small{flex:none;max-width:54%;font-weight:500;font-size:.67rem;color:var(--accent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chat-step{display:flex;gap:9px;align-items:stretch}
 .chat-step-rail{position:relative;flex:none;width:10px;display:flex;justify-content:center}

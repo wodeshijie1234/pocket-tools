@@ -550,6 +550,14 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
   function ensureThreads(st) {
     if (!st.threads?.length) st.threads=[newThread(state.chatsByStation?.[st.id] || [],st.contextStart)];
     st.chatId=current(st).id;
+    // 话题记录跨站点共用：所有站点立即指向同一份话题数组与当前话题，切换模型供应商不丢记录
+    if (state.threadsSync !== false) {
+      for (const other of state.stations || []) {
+        if (!other || other === st) continue;
+        other.threads = st.threads;
+        other.chatId = st.chatId;
+      }
+    }
     delete st.contextStart;
   }
   if (typeof window !== 'undefined') {
@@ -1866,6 +1874,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     return `<details class="chat-process"><summary>${esc(summaryLabel)}</summary><div class="chat-process-body">${think ? `<div class="chat-process-sec"><div class="chat-process-sec-title">思考</div><pre class="chat-process-think">${esc(think)}</pre></div>` : ''}${lines.length ? `<div class="chat-process-sec"><div class="chat-process-sec-title">步骤</div><pre>${esc(lines.join('\n'))}</pre></div>` : ''}${linksHtml}</div></details>${schedBtn}`;
   }
   // 流式期间：推理 / 工具调用 / 原生执行过程按步骤实时呈现（时间线）
+  // 记录正在流式的消息里被用户手动折叠的步骤框（重新渲染时保持折叠状态）
+  const collapsedLiveSteps = new Set();
   const hasLiveSteps = m => Boolean(m && (String(m.reasoning || '').trim() || (m.toolLogs && m.toolLogs.length) || (m.process && m.process.length)));
   function renderLiveSteps(m) {
     const parts = [];
@@ -1894,7 +1904,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const runningLog = (m.toolLogs || []).find(l => l.state === 'running');
     const headState = runningLog ? `正在${toolLabel(runningLog.name)}…`
       : (m.streamingToolHint || (String(m.content || '').trim() ? '正在生成回答…' : '执行中'));
-    return `<div class="chat-steps" aria-live="polite"><div class="chat-steps-head"><span>执行过程 · ${parts.length} 步</span><small>${esc(headState)}</small></div>${parts.join('')}</div>`;
+    const collapsed = collapsedLiveSteps.has(m.id);
+    return `<div class="chat-steps${collapsed ? ' is-collapsed' : ''}"${m.id ? ` data-steps-msg="${esc(m.id)}"` : ''} aria-live="polite"><button type="button" class="chat-steps-head" aria-expanded="${collapsed ? 'false' : 'true'}"><span>执行过程 · ${parts.length} 步</span><small>${esc(headState)}</small></button>${parts.join('')}</div>`;
   }
   function renderToolCards(cards) {
     const visual = Array.isArray(cards) ? cards.filter(c => c && c.kind !== 'links' && (c.kind !== 'images' || imagesOnNow())) : [];
@@ -3122,7 +3133,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     }
     if (meta?.snapCount) lines.push(`- 附图：附 ${meta.snapCount} 张「当前修改页面的标记截图」，图上的序号圆标对应上面的标记编号。`);
     lines.push(`- 整体要求：${instruction || '（无，只按上面每处标记的指令逐一修改）'}`);
-    lines.push('- 执行要求：必须实际调用工具完成修改并保存成功，才算完成——严禁只在回复里描述改动而不调用工具；工具没执行成功不得声称已改好。PPT 用 pptx_replace_slides 只替换涉及标记的页（承接该页原有内容）；html/svg/文本/代码用 apply_patch 精准修改标记处；Word 用 save_file（docType:"docx"）按原文重新生成全文，只改标记文字处、其余段落照原文保留；Excel 用 read_office 读原表后 save_file（docType:"xlsx"，同名 + overwrite:true 或另存）重新生成，只改标记的单元格/工作表，其余数据照原表保留。除标记处外其余部分保持原样；除非内容上下文必须联动，不要动没标记的内容。改完保存，最后用一两句话向用户汇报改动，不要在回复里贴整份源码或 diff 全文。');
+    lines.push('- 执行要求：必须实际调用工具完成修改并保存成功，才算完成——严禁只在回复里描述改动而不调用工具；工具没执行成功不得声称已改好。PPT 用 pptx_replace_slides 只替换涉及标记的页（承接该页原有内容）；图片用 edit_image 按标记修改（image 优先传该图片在工作区的路径；不传则基于当前标注截图/最近一张图修改，prompt 写清每处标记要改什么、其余保持原样，可传 save_to 另存或覆盖）；html/svg/文本/代码用 apply_patch 精准修改标记处；Word 用 save_file（docType:"docx"）按原文重新生成全文，只改标记文字处、其余段落照原文保留；Excel 用 read_office 读原表后 save_file（docType:"xlsx"，同名 + overwrite:true 或另存）重新生成，只改标记的单元格/工作表，其余数据照原表保留。除标记处外其余部分保持原样；除非内容上下文必须联动，不要动没标记的内容。改完保存，最后用一两句话向用户汇报改动，不要在回复里贴整份源码或 diff 全文。');
     return lines.join('\n');
   }
 
@@ -3999,6 +4010,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       <dialog id="chat-model-dialog" class="tool-dialog choice-dialog chat-model-dialog" aria-label="选择对话模型">
         <header><h2>选择模型</h2><button type="button" data-close-model aria-label="关闭模型选择">${icon(X)}</button></header>
         <div class="chat-model-service"><span>当前服务</span><select id="relay-quick-station" aria-label="切换对话服务">${state.stations.map(s=>`<option value="${esc(s.id)}" ${s===st?'selected':''}>${esc(s.name)}</option>`).join('')}</select></div>
+        <div class="chat-thread-sync"><span class="cts-label"><strong>同步话题</strong><small>${state.threadsSync !== false ? '所有服务共用同一份话题，切换供应商记录仍在' : '每个供应商各自独立的话题记录'}</small></span><button type="button" role="switch" id="chat-thread-sync" aria-checked="${state.threadsSync !== false}" aria-label="跨服务同步话题" class="sys-toggle-hit"><i class="sys-toggle"></i></button></div>
         <label class="choice-search">${icon(Search)}<input type="search" id="chat-model-search" aria-label="搜索模型" placeholder="搜索模型名称" /></label>
         <div class="choice-list chat-model-list">
           ${models.map(m=>`<button type="button" data-choice="${esc(m)}" aria-pressed="${m===st.activeModel}"><span>${esc(m)}</span>${m===st.activeModel?icon(Check):''}</button>`).join('')}
@@ -4102,6 +4114,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       }
       el.querySelector('.chat-telemetry').textContent=metrics(m);
     } else {
+      collapsedLiveSteps.delete(m.id);
       el.insertAdjacentHTML('afterend',bubble(m,true));
       el.remove();
     }
@@ -4531,6 +4544,36 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
             '将恢复 ' + target.id + ' 中的 ' + target.files + ' 个文件。当前文件夹会作为备份保留在原位置旁。', '恢复');
           hook.threadId = t.id;
           hook.projectDir = activeProject?.dir || '';
+          // 供 edit_image 取对话里最近一张图片：当前待发/标注截图 → 历史消息里的生成图、上传图原图
+          hook.getLastImage = async () => {
+            for (const f of (files || []).slice().reverse()) {
+              if (f?.kind === 'image' && typeof f.data === 'string' && f.data.startsWith('data:image')) return { dataUrl: f.data, name: f.name || '' };
+            }
+            for (let i = t.messages.length - 1; i >= 0; i--) {
+              const mm = t.messages[i];
+              if (!mm) continue;
+              if (Array.isArray(mm.images)) {
+                for (let j = mm.images.length - 1; j >= 0; j--) {
+                  const du = mm.images[j];
+                  if (typeof du === 'string' && du.startsWith('data:image')) return { dataUrl: du, name: '标注截图' };
+                }
+              }
+              if (mm === user) continue;
+              const cards = Array.isArray(mm.toolCards) ? mm.toolCards : [];
+              for (let j = cards.length - 1; j >= 0; j--) {
+                const c = cards[j];
+                if (c?.kind === 'image' && typeof c.dataUrl === 'string' && c.dataUrl.startsWith('data:image')) return { dataUrl: c.dataUrl, name: '生成的图片' };
+              }
+              const mf = Array.isArray(mm.files) ? mm.files : [];
+              for (let j = mf.length - 1; j >= 0; j--) {
+                const r = mf[j];
+                if (r?.kind !== 'image') continue;
+                const rec = await readFile(r.id).catch(() => null);
+                if (rec?.kind === 'image' && typeof rec.data === 'string' && rec.data.startsWith('data:image')) return { dataUrl: rec.data, name: rec.name || '' };
+              }
+            }
+            return null;
+          };
           run.phone=fnName==='control_phone';
           // 会话管理（新建/绑定/重命名/删除话题）与删除定时任务：必须先由用户在确认框里明确同意
           hook.listProjects = () => listProjects().map(p => ({ id: p.id, name: p.name, dir: p.dir }));
@@ -5366,6 +5409,18 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       img.replaceWith(ph);
     }, true);
     list.onclick=async e=>{
+      const stepsHead = e.target.closest('.chat-steps-head');
+      if (stepsHead) {
+        const box = stepsHead.closest('.chat-steps');
+        if (box) {
+          const on = box.classList.toggle('is-collapsed');
+          stepsHead.setAttribute('aria-expanded', String(!on));
+          const mid = box.dataset.stepsMsg || '';
+          if (mid) { if (on) collapsedLiveSteps.add(mid); else collapsedLiveSteps.delete(mid); }
+          if (!on) box.scrollTop = box.scrollHeight;
+        }
+        return;
+      }
       if (delivLpFired) { delivLpFired=false; return; }
       const uimg = e.target.closest('.chat-user-imgs img');
       if (uimg) {

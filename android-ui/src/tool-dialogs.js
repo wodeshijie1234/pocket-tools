@@ -37,6 +37,14 @@ export function dismissToolDialog() {
 }
 
 export function confirmAction(heading,subject,detail,action='删除') {
+  // 兼容对象入参：{title, message, confirmText, subject, action}
+  if (heading && typeof heading === 'object') {
+    const o=heading;
+    action=o.confirmText || o.action || '确定';
+    detail=o.message || o.detail || '';
+    subject=o.subject || '';
+    heading=o.title || o.heading || '请确认';
+  }
   const reset=action==='更换' || action==='开始新局';
   const dialog=panel('action-dialog',`
     <span class="dialog-icon">${icon(reset ? RotateCcw : Trash2)}</span>

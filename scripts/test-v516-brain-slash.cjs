@@ -65,8 +65,9 @@ async function main() {
 
     // ---- 1. placeholder ----
     const ph = await input.getAttribute('placeholder');
-    assert.match(ph, /今天帮你做些什么/);
-    assert.match(ph, /调用技能与指令/);
+    assert.match(ph, /\+添加文件或设置项目路径/);
+    assert.match(ph, /@带上其他会话/);
+    assert.match(ph, /\/加载技能/);
 
     // ---- 2. 输入 / 打开菜单：skills 置顶 + 仅保留 5 条指令 ----
     await input.fill('/');

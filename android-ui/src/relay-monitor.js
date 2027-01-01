@@ -257,6 +257,8 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     if (changed) writeJson(RELAY_STORE_KEY, relayState);
   }
   syncBuiltinStation();
+  // 话题记录跨站点共享：启动时把旧版分散在各个站点下的话题合并成一份共用话题池
+  hydrateSharedThreads();
 
   for (const results of Object.values(relayState.probeResults)) {
     for (const model of Object.keys(results)) if (results[model].state === 'running') delete results[model];
@@ -398,15 +400,136 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     return pruned;
   }
 
+  // 所有站点共用同一份话题记录：内存里每个站点都指向同一个 threads 数组与同一个 chatId，
+  // 这样切换模型供应商时看到的是同一批话题（继续聊也保留上下文）；落盘时只在第一个站点存一份，避免重复占用存储。
+  function linkSharedThreads(source) {
+    const stations = relayState.stations || [];
+    if (!stations.length) return;
+    const src = source && Array.isArray(source.threads) ? source : (Array.isArray(stations[0]?.threads) ? stations[0] : null);
+    const threads = src ? src.threads : [];
+    const chatId = src ? (src.chatId || '') : '';
+    for (const st of stations) {
+      if (!st) continue;
+      st.threads = threads;
+      st.chatId = chatId;
+    }
+  }
+  function serializeRelay() {
+    const stations = relayState.stations || [];
+    if (!stations.length) return JSON.stringify(relayState);
+    // 关闭「同步话题」时每个站点各自保存自己的话题记录
+    if (relayState.threadsSync === false) return JSON.stringify(relayState);
+    const active = currentStation() || stations[0];
+    const threads = Array.isArray(active.threads) ? active.threads : [];
+    const chatId = active.chatId || '';
+    for (const st of stations) {
+      if (!st) continue;
+      st.threads = threads;
+      st.chatId = chatId;
+    }
+    const compact = stations.map((st, i) => {
+      if (i === 0) return { ...st, threads, chatId };
+      const { threads: _threads, chatId: _chatId, ...rest } = st;
+      return rest;
+    });
+    return JSON.stringify({ ...relayState, stations: compact });
+  }
+  // 把各站点的话题合并去重成一份共用话题池（同 id 取消息更全/更新时间更新的那份）
+  function mergeStationThreads() {
+    const stations = relayState.stations || [];
+    const active = currentStation() || stations[0];
+    const merged = [];
+    const byId = new Map();
+    const ordered = [stations[0], active, ...stations].filter((s, i, arr) => s && arr.indexOf(s) === i);
+    for (const st of ordered) {
+      for (const th of st.threads || []) {
+        if (!th || !th.id) continue;
+        const prev = byId.get(th.id);
+        if (!prev) { byId.set(th.id, th); merged.push(th); continue; }
+        // 同一话题在不同供应商下各自继续聊过：把两边的消息按 id 合并（保留双方新增），元信息取更新时间较新的那份
+        const list = [...(prev.messages || [])];
+        const seen = new Set(list.map(m => m && m.id).filter(Boolean));
+        for (const m of th.messages || []) {
+          if (!m) continue;
+          if (m.id && seen.has(m.id)) continue;
+          list.push(m);
+          if (m.id) seen.add(m.id);
+        }
+        list.sort((a, b) => Number(a?.ts || 0) - Number(b?.ts || 0));
+        const newer = Number(th.updated || 0) > Number(prev.updated || 0) ? th : prev;
+        const combined = {
+          ...newer,
+          messages: list,
+          contextStart: Math.min(Number(prev.contextStart || 0) || 0, Number(th.contextStart || 0) || 0)
+        };
+        merged[merged.indexOf(prev)] = combined;
+        byId.set(th.id, combined);
+      }
+    }
+    const activeChat = active?.chatId || '';
+    const chatId = merged.some(t => t.id === activeChat) ? activeChat
+      : (merged.some(t => t.id === stations[0].chatId) ? stations[0].chatId : (merged[0]?.id || ''));
+    return { merged, chatId };
+  }
+  // 启动时整理话题：同步开启（默认）→ 所有站点共用合并后的一份话题池；关闭 → 每个站点各自独立
+  function hydrateSharedThreads() {
+    const stations = relayState.stations || [];
+    if (!stations.length) return;
+    if (relayState.threadsSync === false) {
+      let dirty = false;
+      for (const st of stations) {
+        if (!Array.isArray(st.threads)) { st.threads = []; dirty = true; }
+        if (!st.chatId || !st.threads.some(t => t.id === st.chatId)) {
+          const nextId = st.threads[0]?.id || '';
+          if ((st.chatId || '') !== nextId) { st.chatId = nextId; dirty = true; }
+        }
+      }
+      if (dirty) writeJson(RELAY_STORE_KEY, relayState);
+      return;
+    }
+    const { merged, chatId } = mergeStationThreads();
+    const sig = JSON.stringify(merged);
+    const dirty = stations.some((st, i) => i === 0
+      ? (JSON.stringify(st.threads || []) !== sig || (st.chatId || '') !== chatId)
+      : (Object.prototype.hasOwnProperty.call(st, 'threads') || Object.prototype.hasOwnProperty.call(st, 'chatId')));
+    stations[0].threads = merged;
+    stations[0].chatId = chatId;
+    linkSharedThreads(stations[0]);
+    if (dirty) writeJson(RELAY_STORE_KEY, JSON.parse(serializeRelay()));
+  }
+  // 切换「跨供应商同步话题」：开=所有服务共用同一份话题；关=每个服务独立一份（切开关时把当前话题各复制一份，避免历史突然消失）
+  function setThreadsSync(enabled) {
+    const want = enabled !== false;
+    const prev = relayState.threadsSync !== false;
+    if (want === prev) return;
+    if (want) {
+      relayState.threadsSync = true;
+      const { merged, chatId } = mergeStationThreads();
+      relayState.stations[0].threads = merged;
+      relayState.stations[0].chatId = chatId;
+      linkSharedThreads(relayState.stations[0]);
+    } else {
+      relayState.threadsSync = false;
+      const active = currentStation() || relayState.stations[0];
+      const pool = Array.isArray(active?.threads) ? active.threads : [];
+      const chatId = active?.chatId || pool[0]?.id || '';
+      for (const st of relayState.stations) {
+        if (!st) continue;
+        st.threads = JSON.parse(JSON.stringify(pool));
+        st.chatId = chatId;
+      }
+    }
+    saveRelay();
+  }
   function saveRelay() {
     try {
-      localStorage.setItem(RELAY_STORE_KEY, JSON.stringify(relayState));
+      localStorage.setItem(RELAY_STORE_KEY, serializeRelay());
       onBentoUpdate?.();
       return true;
     } catch {
       if (pruneOldToolCardImages() > 0) {
         try {
-          localStorage.setItem(RELAY_STORE_KEY, JSON.stringify(relayState));
+          localStorage.setItem(RELAY_STORE_KEY, serializeRelay());
           onBentoUpdate?.();
           return true;
         } catch { /* fall through */ }
@@ -1020,7 +1143,8 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     const targetIndex = relayState.stations.findIndex(s => s.id === targetId);
     const target = relayState.stations[targetIndex];
     if (!target || target.builtin || targetIndex <= 0 || relayState.stations.length <= 1) return false;
-    if (!await confirmAction('删除这个站点？', target.name, '该站点的配置、所有会话和附件都将删除，无法恢复。')) return false;
+    const sharedOn=relayState.threadsSync!==false;
+    if (!await confirmAction('删除这个站点？', target.name, sharedOn ? '该站点的配置将被删除且无法恢复；对话记录为所有站点共用，会继续保留。' : '该站点的配置和它自己的对话记录都会被删除，无法恢复。')) return false;
     const previousStations = relayState.stations;
     const previousResults = relayState.probeResults;
     const previousId = relayState.activeStationId;
@@ -1034,7 +1158,7 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
       relayState.activeStationId = previousId;
       return false;
     }
-    chat.resetStation(target, true);
+    if (!sharedOn) { try { chat.resetStation(target, true); } catch { /* ignore */ } }
     if (stationEditor?.id === target.id) cancelEdit();
     else renderRelayIfMounted();
     return true;
@@ -1067,6 +1191,18 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     if (!draft) return true;
     const original=relayState.stations.find(item=>item.id===draft.id);
     const changedAddress=original && draft.baseUrl!==original.baseUrl;
+    const sharedOn=relayState.threadsSync!==false;
+    // 同步开启：新建站点继承共用话题池与当前话题；同步关闭：新站点从空白话题开始
+    if (!original) {
+      if (sharedOn) {
+        const outlet=relayState.stations[0] || {};
+        draft.threads=Array.isArray(outlet.threads) ? outlet.threads : [];
+        draft.chatId=outlet.chatId || '';
+      } else {
+        draft.threads=[];
+        draft.chatId='';
+      }
+    }
     const nextStation=original ? {...original,...draft} : draft;
     if (original?.builtin) {
       const customized = draft.baseUrl !== BUILTIN_MODEL.baseUrl || draft.activeModel !== BUILTIN_MODEL.model
@@ -1081,8 +1217,15 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
       nextStation.threads=original.threads.map(thread=>({...thread,contextStart:thread.messages.length,
         messages:thread.messages.map(message=>message.streaming ? {...message,streaming:false,stopped:true} : message)}));
     }
+    const nextStations=original ? relayState.stations.map(st=>st===original ? nextStation : st) : [...relayState.stations,nextStation];
+    // 同步开启时话题记录共用一份，只在第一个站点持久化，其它站点写入前去掉重复的 threads/chatId；关闭时各存各的
+    const compactStations=sharedOn ? nextStations.map((st,i)=>{
+      if(i===0) return st;
+      const {threads:_threads,chatId:_chatId,...rest}=st;
+      return rest;
+    }) : nextStations;
     const next={...relayState,
-      stations:original ? relayState.stations.map(st=>st===original ? nextStation : st) : [...relayState.stations,nextStation],
+      stations:compactStations,
       probeResults:changedAddress ? {...relayState.probeResults,[draft.id]:{}} : relayState.probeResults,
       activeStationId:activate || !original ? draft.id : relayState.activeStationId
     };
@@ -1093,7 +1236,11 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
       Object.assign(original,draft);
       original.name=nextStation.name;
       original.builtin=nextStation.builtin;
-      if (changedAddress) chat.resetStation(original);
+      if (changedAddress) {
+        original.threads=nextStation.threads;
+        if (sharedOn) { for (const st of relayState.stations) if (st) st.threads=original.threads; }
+        chat.resetStation(original);
+      }
     } else relayState.stations.push(draft);
     // Keep existing Service Monitor AI probes in sync when the user rotates a station's API Key!
     if (original && !changedAddress && draft.apiKey && draft.apiKey !== oldKey && oldUrl) {
@@ -1108,6 +1255,11 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
     }
     relayState.probeResults=next.probeResults;
     relayState.activeStationId=next.activeStationId;
+    {
+      const activeNow=currentStation() || relayState.stations[0];
+      if (sharedOn) linkSharedThreads(activeNow);
+      saveRelay();
+    }
     onBentoUpdate?.();
     if (closeAfter) closeEditor();
     return true;
@@ -1380,6 +1532,17 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
         showToast('已切换到「'+(target.name||'新站点')+'」');
         renderRelay(container);
         if(reopen)container.querySelector('#chat-model-btn')?.click();
+      };
+    }
+
+    const syncSwitch = container.querySelector('#chat-thread-sync');
+    if (syncSwitch) {
+      syncSwitch.onclick = () => {
+        const reopen = Boolean(container.querySelector('#chat-model-dialog')?.open);
+        setThreadsSync(!(relayState.threadsSync !== false));
+        showToast(relayState.threadsSync !== false ? '已开启话题同步：所有服务共用同一份话题' : '已关闭话题同步：每个服务使用各自独立的话题');
+        renderRelay(container);
+        if (reopen) container.querySelector('#chat-model-btn')?.click();
       };
     }
 

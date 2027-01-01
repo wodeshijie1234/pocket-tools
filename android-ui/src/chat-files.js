@@ -1,7 +1,8 @@
 import { stripToolMarkup } from './chat-markdown.js';
 
 const MB = 1024*1024;
-const fileLimit = 8*MB;
+// 单个附件上限 200 MB；文件只在手机本地读取（图片本地压缩、文档本地转存），不会上传到任何应用服务器
+const fileLimit = 200*MB;
 const maxItems = 6;
 const maxText = 160000;
 const binaryTypes = {
@@ -98,10 +99,10 @@ async function prepare(file) {
   const ext=name.toLowerCase().split('.').pop();
   const entry={name,id:crypto.randomUUID()};
   if (file.type.startsWith('image/') || /^(png|jpg|jpeg|webp|gif|bmp|avif|heic)$/.test(ext)) {
-    if (file.size>24*MB) throw new Error('单张原图不能超过 24 MB');
+    if (file.size>fileLimit) throw new Error('单张原图不能超过 200 MB');
     return {...entry,...await prepareImage(file)};
   }
-  if (file.size>fileLimit) throw new Error('单个文件不能超过 8 MB');
+  if (file.size>fileLimit) throw new Error('单个文件不能超过 200 MB');
   if (Object.hasOwn(binaryTypes,ext)) {
     const data=await asDataUrl(file.slice(0,file.size,binaryTypes[ext]));
     return {...entry,kind:'document',data,size:file.size};
@@ -122,7 +123,7 @@ async function appendFiles(files, items, onError) {
     if (items.length>=maxItems) {onError('每条消息最多添加 6 个附件');break;}
     try {
       const entry=await prepare(file);
-      if (entry.size+items.reduce((n,f)=>n+f.size,0)>fileLimit) throw new Error('处理后的附件合计不能超过 8 MB');
+      if (entry.size+items.reduce((n,f)=>n+f.size,0)>fileLimit) throw new Error('处理后的附件合计不能超过 200 MB');
       items.push(entry);
     } catch(err) {onError(err.message || '无法添加文件');}
   }

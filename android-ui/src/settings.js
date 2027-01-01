@@ -3,7 +3,7 @@ import {createElement,ChevronRight,Palette,Bell,BatteryCharging,ShieldCheck,Data
   Check,ArrowUpFromLine,ArrowDownToLine,Trash2,MessagesSquare,Clapperboard,Activity,CalendarDays,Trophy,LockKeyhole,
   RefreshCw,Sparkles,FileText,Cpu,FolderOpen,UserRound} from 'lucide';
 import {choices,prefs,setPref,onDevice,Device} from './system-preferences.js';
-import {WORK_MODES,workMode,setWorkMode,loadWorkspaceContext,loadPersonalize,savePersonalize,writeMemory,REPLY_STYLES,readSkill,readWorkspaceFile,DevTools} from './agent-kit.js';
+import {WORK_MODES,workMode,setWorkMode,loadWorkspaceContext,loadPersonalize,savePersonalize,writeMemory,REPLY_STYLES,readSkill,readWorkspaceFile,DevTools,DEFAULT_PERSONALIZE} from './agent-kit.js';
 import {listInstalledSkills,removeSkill} from './skill-market.js';
 import {listProjects,removeProject,storageStatus,openAllFilesSettings} from './projects.js';
 import {clearRecentTools} from './tool-usage.js';
@@ -330,6 +330,12 @@ function personalizePage() {
       '例如：回答先给结论再给理由；不要用感叹号；代码注释用中文；涉及金额一律用人民币。', per.instructions),
     textBlock('persona', '人设设定', '设定助手的身份、性格与表达风格，对所有回复生效。已预置一份适合手机智能体的默认内容，可直接修改或清空。',
       '例如：你叫「口袋」，是一名务实、直接的手机助手，说话简短，不确定的事会直说不知道。', per.persona),
+    `<section class="sys-section pers-section"><div class="chengkong-group pers-card">
+      <div class="pers-row">
+        <span class="pers-label"><strong>恢复默认内容</strong><small>把「人设设定」和「给助手的指令」恢复为随应用预置的默认内容；称呼与回复风格不受影响。</small></span>
+        <button type="button" class="sys-hero-btn" data-pers-restore="1">恢复默认</button>
+      </div>
+    </div></section>`,
     textBlock('memory', '长期记忆', '跨会话保存的重要信息与结论，可随时查看和修改。',
       '例如：\n- [2026-12-30] 用户希望文档默认朴素格式，不要花哨装饰', '')
   ].join('');
@@ -1271,6 +1277,21 @@ export function createSettings({net,life,showToast,navigate,refresh,openGallery}
       if(!button || button.disabled || !active())return;
       if(button.dataset.sysHelp) {
         showVoiceHelpDialog(button.dataset.sysHelp);
+        return;
+      }
+      if(button.dataset.persRestore) {
+        button.disabled=true;
+        try {
+          const ok=await confirmAction('恢复默认个性化内容？','人设设定与给助手的指令',
+            '将用随应用预置的默认内容覆盖你当前修改的人设设定和给助手的指令，覆盖后无法撤回；称呼与回复风格不受影响。','恢复默认');
+          if(!ok || !active()) return;
+          if(!savePersonalize({instructions:DEFAULT_PERSONALIZE.instructions,persona:DEFAULT_PERSONALIZE.persona})) {
+            showToast('恢复失败，请检查存储空间后重试',true);
+            return;
+          }
+          showToast('已恢复默认内容');
+          navigate('personalize',button);
+        } finally { button.disabled=false; }
         return;
       }
       // 「技能、规则与记忆」子页面的操作按钮（data-ws=…）
