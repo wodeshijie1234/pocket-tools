@@ -227,6 +227,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const stopped=new Promise(resolve=>{release=resolve;});
     const run={
       reply,phone,started:performance.now(),frame:0,
+      stoppedPromise:stopped,
       active:()=>pending.get(t.id)===run,
       wait:work=>Promise.race([work,stopped]),
       paint(){
@@ -904,6 +905,48 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         }
       } catch { /* 推荐生成失败不影响对话 */ }
     })();
+  }
+  // ===== 追问澄清弹窗：输入框上方弹出候选项 + 自定义输入，答复回传给模型继续 =====
+  function askUserViaPop(payload, cancelSignal) {
+    return new Promise((resolve) => {
+      const rootEl = getRoot();
+      const composer = rootEl?.querySelector('.relay-composer');
+      if (!composer) { resolve({ answer: '', skipped: true }); return; }
+      let done = false;
+      const pop = document.createElement('div');
+      pop.className = 'ask-pop';
+      const opts = (Array.isArray(payload?.options) ? payload.options : []).filter(Boolean).slice(0, 4);
+      pop.innerHTML = `<div class="ask-pop-head"><span class="ask-pop-tag">🤖 有个问题需要你确认</span><button type="button" class="ask-pop-skip">跳过</button></div>
+        <div class="ask-pop-q">${esc(payload?.question || '请选择')}</div>
+        ${opts.length ? `<div class="ask-pop-opts">${opts.map(o => `<button type="button" class="ask-pop-opt" data-opt="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : ''}
+        <div class="ask-pop-custom"><input type="text" class="ask-pop-input" placeholder="${esc(payload?.placeholder || '也可以自己输入…')}" /><button type="button" class="ask-pop-ok">确定</button></div>`;
+      const finish = (val) => { if (done) return; done = true; cleanup(); resolve(val); };
+      const cleanup = () => {
+        window.removeEventListener('resize', place);
+        window.removeEventListener('orientationchange', place);
+        pop.remove();
+      };
+      const onCancel = () => finish({ answer: '', cancelled: true });
+      const place = () => {
+        const r = composer.getBoundingClientRect();
+        pop.style.left = Math.max(8, Math.min(window.innerWidth - (pop.offsetWidth || 320) - 8, r.left)) + 'px';
+        pop.style.bottom = (window.innerHeight - r.top + 10) + 'px';
+      };
+      pop.querySelector('.ask-pop-skip').onclick = () => finish({ answer: '', skipped: true });
+      for (const b of pop.querySelectorAll('.ask-pop-opt')) b.onclick = () => finish({ answer: b.dataset.opt || '', custom: false });
+      const inp = pop.querySelector('.ask-pop-input');
+      const submit = () => { const v = inp.value.trim(); if (!v) { inp.focus(); return; } finish({ answer: v, custom: true }); };
+      pop.querySelector('.ask-pop-ok').onclick = submit;
+      inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } };
+      if (cancelSignal) cancelSignal.then(onCancel);
+      window.addEventListener('resize', place);
+      window.addEventListener('orientationchange', place);
+      rootEl.appendChild(pop);
+      place();
+      setTimeout(place, 80);
+      // 超时兜底：3 分钟未响应按跳过处理（模型改用【待填】继续，不会卡死）
+      setTimeout(() => finish({ answer: '', timedOut: true }), 180000);
+    });
   }
   // 模型把 SVG 写成项目/工作副本文件（write_file / apply_patch）而不是直接贴 ```svg 时：
   // 读回内容，自动在回复气泡里渲染成同样的「SVG 预览」卡片（保证方案图/架构图在对话里能直接看）
@@ -1916,6 +1959,13 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           <div class="chat-tool-card-head">${esc(card.title || '🖼️ 联网图片')}</div>
           <div class="chat-tool-gallery">${card.items.map(it => `<img src="${esc(it.thumb || '')}" alt="${esc(it.title || '相关图片')}" class="chat-tool-img" loading="lazy" referrerpolicy="no-referrer" />`).join('')}</div>
           <div class="chat-tool-card-foot">点图放大查看</div>
+        </div>`;
+      }
+      if (card.kind === 'ask' && card.question) {
+        return `<div class="chat-tool-card is-ask">
+          <div class="chat-tool-card-head">❓ 追问澄清</div>
+          <div class="chat-ask-q">${esc(card.question)}</div>
+          <div class="chat-ask-a"><b>用户答复：</b>${esc(card.answer || '（跳过）')}</div>
         </div>`;
       }
       if (card.kind === 'cinema' && Array.isArray(card.items) && card.items.length) {
@@ -4461,6 +4511,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const isModifyTurn = /^【交付物修改请求】/.test(String(user.content || ''));
       const MODIFY_WRITE_TOOLS = ['apply_patch', 'write_file', 'pptx_replace_slides', 'pptx_insert_slides', 'save_file', 'html_to_pptx'];
       let modifyWriteTried = false, modifyNudged = false;
+      // 联网查证预算：PPT/文档类请求曾被「反复搜索」吃光全部轮次（32 次搜索后空手而归）。
+      // 搜索类工具累计到达上限后：补一条催办「资料已够，立即开始生成」，并在后续轮次的工具表里去掉搜索类工具。
+      const RESEARCH_TOOLS = ['web_search', 'fetch_webpage', 'search_images', 'search_github_ai'];
+      const RESEARCH_CALL_BUDGET = 8;
+      let researchNudged = false;
 
       for (let round = 0; round <= MAX_TOOL_ROUNDS + 1; round++) {
         if (!active() || run.cancelled) break;
@@ -4473,6 +4528,12 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         // 例外：定时任务意图尚未创建时，最后一轮只放开 schedule_task（强制调用），保证不被搜索轮次饿死。
         const forceFinalAnswer = phoneControlRan || (firstTool && round > 0) || round > MAX_TOOL_ROUNDS || (round === MAX_TOOL_ROUNDS && !schedPending);
         const allowToolsThisRound = useTools && !downgradedAfterTools && !forceFinalAnswer;
+        // 搜索类工具累计到达预算后，后续轮次的工具表去掉搜索类工具（资料已够，逼模型开始产出）
+        const researchCalls = (reply.toolLogs || []).filter(l => RESEARCH_TOOLS.includes(l.name)).length;
+        const researchCapped = researchCalls >= RESEARCH_CALL_BUDGET;
+        const roundToolSchemas = researchCapped
+          ? chatToolSchemas.filter(t => !RESEARCH_TOOLS.includes(t.function?.name))
+          : chatToolSchemas;
         const baseReqMessages = (!useNativeTools && allowToolsThisRound && effMode === 'craft')
           ? [{ role: 'system', content: FALLBACK_TOOL_PROMPT + (fileToolsOn ? '\n\n' + DEV_TOOL_GUARD_PROMPT : '') }, ...loopMessages]
           : loopMessages;
@@ -4488,7 +4549,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           stream: true,
           ...(useNativeTools && allowToolsThisRound ? (schedLastChance
               ? {tools:CHAT_TOOL_SCHEMAS.filter(t=>t.function.name==='schedule_task'),tool_choice:{type:'function',function:{name:'schedule_task'}}}
-              : {tools: chatToolSchemas, tool_choice:'auto'}) : {})
+              : {tools: roundToolSchemas, tool_choice:'auto'}) : {})
         };
         if (round === 0 && firstTool) {
           const args = firstTool === 'web_search' ? {query:user.content} : {goal:user.content};
@@ -4584,6 +4645,15 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           reply.content = '';
           continue;
         }
+        // 联网查证预算催办：本轮还在搜索且累计已达预算 → 催一次「资料已够，立即开始产出」；
+        // 该轮之后工具表里已去掉搜索类工具（roundToolSchemas），模型无法再搜索，只能开始生成。
+        if (researchCapped && allowToolsThisRound && effMode === 'craft' && !researchNudged
+            && toolCalls.some(tc => RESEARCH_TOOLS.includes(tc.function?.name))) {
+          researchNudged = true;
+          loopMessages.push({ role: 'user', content: `（系统校验）本条请求的联网查证已达上限（累计 ${researchCalls} 次搜索/读网页）。资料已经足够，请立即停止一切搜索类调用，直接开始生成最终结果：需要文件的用对应工具落盘（PPT 先写 HTML 再 html_to_pptx；Excel/Word 用 save_file；信息图直接写在回复里）；资料不足的部分用【待填】占位，不要再发起新的搜索。` });
+          reply.content = '';
+          continue;
+        }
         if (!toolCalls.length || !allowToolsThisRound || round > MAX_TOOL_ROUNDS) break;
         // Treat native and text responses alike. Reject the batch before any side effects.
         if (toolCalls.some(tc => !chatToolSchemas.some(s => s.function.name === tc.function?.name))) {
@@ -4626,6 +4696,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           const hook=run.task={};
           hook.devToolsEnabled = devToolsOn;
           hook.chatImagesEnabled = imagesOn;
+          // 追问澄清：把取消信号与弹窗控制器交给工具层
+          hook.cancelSignal = run.stoppedPromise;
+          hook.askUser = (payload, cancelSignal) => askUserViaPop(payload, cancelSignal);
           hook.onPreviewImages = (imgs) => { try { for (const it of imgs || []) pendingPreviews.push(it); } catch { /* ignore */ } };
           hook.workMode = effMode;
           hook.confirmRestore = (root, target) => confirmAction('恢复到所选检查点？', root || '工作副本',
