@@ -14,6 +14,7 @@ import { authorizeToolCall, PLAN_MODE_TOOL_NAMES, DEV_TOOL_NAMES, PROJECT_FILE_T
 import { formatJsErrors, getJsErrors } from './app-diag.js';
 import { analyzeScreenSession } from './screen-session.js';
 import { buildMarkdownExportHtml } from './html-export.js';
+import { confirmAction } from './tool-dialogs.js';
 
 export { PLAN_MODE_TOOL_NAMES, DEV_TOOL_NAMES, PROJECT_FILE_TOOL_NAMES };
 
@@ -543,7 +544,7 @@ export const CHAT_TOOL_SCHEMAS = [
     type: 'function',
     function: {
       name: 'extract_archive',
-      description: '解压当前工作区（项目文件夹）里的压缩包（支持 .rar（RAR4/RAR5）与 .zip，加密包可传 password），默认解压到压缩包所在目录（压缩包在项目根时就是当前目录），保留包内子目录结构并返回解压出的文件清单与大小。项目里有 .rar/.zip（例如招标文件压缩包）时，先用本工具解压到当前目录，再用 list_files / read_office / read_file 解析里面的文档（docx/xlsx/pdf 用 read_office）。不支持 .7z（会提示改用 zip/rar）。',
+      description: '解压当前工作区（项目文件夹）里的压缩包（支持 .rar（RAR4/RAR5）与 .zip；加密 RAR 与加密 ZIP（ZipCrypto/AES）都可传 password 解），默认解压到压缩包所在目录（压缩包在项目根时就是当前目录），保留包内子目录结构并返回解压出的文件清单与大小。项目里有 .rar/.zip（例如招标文件压缩包）时，先用本工具解压到当前目录，再用 list_files / read_office / read_file 解析里面的文档（docx/xlsx/pdf 用 read_office）。不支持 .7z（会提示改用 zip/rar）。加密包没给密码时会提示先向用户询问密码再带 password 重试。',
       parameters: {
         type: 'object',
         properties: {
@@ -1873,10 +1874,22 @@ export function browserSubstitution(target, request) {
     !/(打开|使用|用|启动|进入|通过|去|在|调用|切到).{0,10}(浏览器|chrome|夸克|firefox|火狐|edge)/i.test(request);
 }
 
+// 有实际副作用的手机操控（发消息/发文件、拨号、下单支付、安装卸载、删除清空、改系统设置等）执行前必须先让用户确认
+const PHONE_CONFIRM_RE = /(?:支付|付款|转账|红包|充值|提现|下单|购买|提交订单|发送|发给|发消息|发短信|发邮件|发微信|发QQ|发文件|转发|回复|拨号|拨打|打电话|通话|删除|卸载|清空|注销|格式化|恢复出厂|安装|修改设置|系统设置|授权)/i;
+function phoneNeedsConfirm(goal) {
+  return PHONE_CONFIRM_RE.test(String(goal || ''));
+}
+
 async function runControlPhone(goal, abortHook, request, document, agentMode = '') {
   // 模型给出的 goal 就是本次要执行的控机目标，这里不改写、不替换。
   let g = String(goal || '').trim();
   if (!g) return { ok: false, summary: '控机指令为空', result: { error: 'goal is required' } };
+  if (phoneNeedsConfirm(g)) {
+    const ok = await confirmAction('确认执行手机操控？', g.length > 48 ? g.slice(0, 48) + '…' : g,
+      '助手将在你的手机上执行上述操作，可能会发送消息、产生实际动作或改动设置；点「确认执行」后才会开始。', '确认执行');
+    if (!ok) return { ok: false, summary: '已取消，未执行手机操控', result: { ok: false, cancelled: true, goal: g } };
+    if (abortHook?.stopped) return { ok: false, summary: '已停止执行' };
+  }
   if (typeof window.__mockPhoneAgent?.runNativeGoal === 'function') {
     await window.__mockPhoneAgent.runNativeGoal({ goal: g });
     return { ok: true, summary: `已下发控机：「${g}」`, result: { ok: true, goal: g } };

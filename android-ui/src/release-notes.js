@@ -1,9 +1,18 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.16.2';
+export const APP_VERSION = '5.16.3';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.16.3',
+    date: '2027-01-01',
+    title: '加密压缩包解压与手机操控确认',
+    items: [
+      '解压压缩包升级：加密 ZIP（含常见密码保护）与加密 RAR 都可以输入密码解压；没有提供密码时会先提示确认密码，密码不正确会明确告知；',
+      '手机操控更放心：发送消息或文件、拨号、下单支付、安装卸载、删除清空、修改系统设置等有实际副作用的操控，执行前会弹出确认框，点取消就不会执行。'
+    ]
+  },
   {
     version: '5.16.2',
     date: '2027-01-01',

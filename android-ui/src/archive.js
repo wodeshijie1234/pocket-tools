@@ -1,4 +1,4 @@
-// 压缩包解压：支持 .rar（RAR4/RAR5，node-unrar-js WASM，按需加载）与 .zip（fflate）。
+// 压缩包解压：支持 .rar（RAR4/RAR5，node-unrar-js WASM，按需加载）与 .zip（普通 zip 用 fflate，加密 zip 用 @zip.js/zip.js，支持 ZipCrypto 与 AES 密码）。
 // 解压结果以 base64 返回（供 DevTools.writeBinary 写回工作区/项目目录），不在这里写盘。
 // 安全与限额：拒绝 ../ 越界路径、单文件 ≤ 8MB（写入上限）、总量 ≤ 96MB、条目 ≤ 300。
 
@@ -42,23 +42,62 @@ export function safeRelName(raw) {
   return parts.join('/');
 }
 
-async function extractZip(bytes) {
-  const { unzipSync } = await import('fflate');
-  const map = unzipSync(bytes);
-  const entries = [];
-  for (const [rawName, data] of Object.entries(map)) {
-    let nm = rawName;
-    // Windows 打包的 zip 可能用 GBK 文件名：UTF-8 解码失败会出现 U+FFFD，用 GBK 重解
-    if (nm.includes('\uFFFD')) {
+async function extractZipWithZipJs(bytes, password) {
+  const { ZipReader, Uint8ArrayReader, Uint8ArrayWriter } = await import('@zip.js/zip.js');
+  const reader = new ZipReader(new Uint8ArrayReader(bytes), password ? { password } : undefined);
+  try {
+    const list = await reader.getEntries();
+    const entries = [];
+    for (const e of list) {
+      const nm = e.filename || '';
+      const isDir = Boolean(e.directory) || /\/$/.test(nm);
+      if (isDir) { entries.push({ name: nm, dir: true, bytes: null }); continue; }
+      if (e.encrypted && !password) {
+        throw new Error('这个压缩包有密码保护，请先向用户确认解压密码，再带上 password 重新解压');
+      }
+      let data;
       try {
-        const raw = Uint8Array.from(nm, ch => ch.charCodeAt(0) & 0xff);
-        nm = new TextDecoder('gbk').decode(raw);
-      } catch { /* keep */ }
+        data = await e.getData(new Uint8ArrayWriter());
+      } catch (err) {
+        if (e.encrypted) throw new Error('解压密码不正确，或加密压缩包已损坏');
+        throw err;
+      }
+      entries.push({ name: nm, dir: false, bytes: data instanceof Uint8Array ? data : new Uint8Array(data || []) });
     }
-    const isDir = /\/$/.test(rawName);
-    entries.push({ name: nm, dir: isDir, bytes: isDir ? null : data });
+    return entries;
+  } finally {
+    try { await reader.close(); } catch { /* ignore */ }
   }
-  return entries;
+}
+
+async function extractZip(bytes, password) {
+  // 带密码的 zip 直接交给 zip.js（支持 ZipCrypto / AES 加密）
+  if (password) return extractZipWithZipJs(bytes, password);
+  try {
+    const { unzipSync } = await import('fflate');
+    const map = unzipSync(bytes);
+    const entries = [];
+    for (const [rawName, data] of Object.entries(map)) {
+      let nm = rawName;
+      // Windows 打包的 zip 可能用 GBK 文件名：UTF-8 解码失败会出现 U+FFFD，用 GBK 重解
+      if (nm.includes('\uFFFD')) {
+        try {
+          const raw = Uint8Array.from(nm, ch => ch.charCodeAt(0) & 0xff);
+          nm = new TextDecoder('gbk').decode(raw);
+        } catch { /* keep */ }
+      }
+      const isDir = /\/$/.test(rawName);
+      entries.push({ name: nm, dir: isDir, bytes: isDir ? null : data });
+    }
+    return entries;
+  } catch (err) {
+    // 无密码读不了（多半是加密 zip）：交给 zip.js 识别并给出明确提示
+    try {
+      return await extractZipWithZipJs(bytes, '');
+    } catch (zipErr) {
+      throw zipErr instanceof Error && /密码保护|密码不正确/.test(zipErr.message) ? zipErr : err;
+    }
+  }
 }
 
 let rarKitPromise = null;
@@ -126,7 +165,7 @@ export async function extractArchiveBytes(bytes, name, opts = {}) {
     if (/\.7z$/i.test(String(name || ''))) throw new Error('暂不支持 .7z 压缩包，请先在电脑上转成 .zip 或 .rar，或解压后直接放进项目');
     throw new Error('不是受支持的压缩包（仅支持 .rar / .zip）');
   }
-  const raw = fmt === 'zip' ? await extractZip(bytes) : await extractRar(bytes, opts.password || '');
+  const raw = fmt === 'zip' ? await extractZip(bytes, opts.password || '') : await extractRar(bytes, opts.password || '');
   const entries = [];
   const skipped = [];
   let total = 0;

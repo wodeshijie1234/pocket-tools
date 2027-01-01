@@ -401,6 +401,8 @@ async function main(){
       await page.evaluate(()=>{delete window.__mockChatTool});
       const delivery='帮我写一份关于本周工作的 PDF 总结，然后用微信发送给好友小林';
       await sendText(delivery);
+      // 有副作用的手机操控（发文件/发消息）执行前会弹确认框，用户确认后才开始
+      await page.locator('.action-dialog[open] [data-accept]').click();
       await page.waitForFunction(()=>window.started.length===3);
       assert.equal(await page.evaluate(()=>window.lastGoal),delivery);
       assert.equal(await page.evaluate(()=>window.lastRequest),delivery);
@@ -415,6 +417,7 @@ async function main(){
       await page.locator('#chat-tray [data-remove-file]').waitFor({state:'visible'});
       const attached='根据资料整理成 Excel 表格，发给 QQ 好友小王';
       await sendText(attached);
+      await page.locator('.action-dialog[open] [data-accept]').click();
       await page.waitForFunction(()=>window.started.length===4);
       assert.equal(await page.evaluate(()=>window.lastRequest),attached);
       assert.equal(await page.evaluate(()=>window.lastGoal),'把清单.xlsx 发给 QQ 好友小王');
