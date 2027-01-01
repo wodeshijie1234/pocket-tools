@@ -1,6 +1,6 @@
 import {createElement, Images, Camera, Paperclip, Plus, X, Trash2, Pencil, List, Sparkles, Settings, FileText, MessageSquarePlus, MessageSquare, Mic, History, Clock, Search, Share2, ArrowUp, Check, Folder, ChevronLeft, ChevronRight, Copy, Square, RotateCcw, ChevronDown, Settings2, Wrench, Pin, PinOff, MoreHorizontal} from 'lucide';
 import {Capacitor, registerPlugin} from '@capacitor/core';
-import {buildRelayEndpoint, downloadAuthedImageDataUrl} from './net-bridge.js';
+import {buildRelayEndpoint, downloadAuthedImageDataUrl, probeHttp} from './net-bridge.js';
 import {streamConversation, chatFailure} from './chat-stream.js';
 import {confirmAction} from './tool-dialogs.js';
 import {createScheduledTaskController} from './scheduled-task.js';
@@ -799,18 +799,19 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         const replyMsg = (t.messages || []).find(m => m.role === 'assistant' && String(m.content || '').trim());
         if (!replyMsg) return;
         const body = `用户请求：\n${String(first.content || '').slice(0, 700)}\n\n助手回复摘要：\n${String(replyMsg.content || '').slice(0, 700)}`;
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 15000);
-        const res = await fetch(ctx.url, {
+        // 走原生网络探测（无 CORS 限制）：浏览器 fetch 在部分中转站会被 CORS 拦掉，导致标题/推荐语时有时无
+        const res = await probeHttp({
+          url: ctx.url,
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ctx.apiKey}` },
           body: JSON.stringify({ model: ctx.model, stream: false, temperature: 0.3, max_tokens: 512,
             messages: [ { role: 'system', content: '你是会话标题生成器。根据用户请求与助手回复，提炼一个 4~10 个字的简体中文主题短语作为会话标题（体现中心主题，不要照抄整句请求）。只输出标题文字，不要引号、标点、序号或解释。' }, { role: 'user', content: body } ] }),
-          signal: ctrl.signal
+          timeoutMs: 20000,
+          maxBodyBytes: 512 * 1024
         });
-        clearTimeout(timer);
-        if (!res.ok) return;
-        const data = await res.json().catch(() => null);
+        if (!res?.ok) return;
+        let data = null;
+        try { data = JSON.parse(res.body || '{}'); } catch { return; }
         let rawTitle = String(data?.choices?.[0]?.message?.content || '').trim();
         if (!rawTitle) {
           // 推理型模型偶发把标题写在 reasoning 末尾时，从最后一行捞一次
@@ -860,9 +861,9 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         if (msgs[msgs.length - 1] !== replyMsg) return;
         const prevUser = msgs.slice(0, -1).reverse().find(m => m.role === 'user');
         const body = `用户问题：\n${String(prevUser?.content || '').slice(0, 500)}\n\n助手回复：\n${content.slice(0, 1600)}`;
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 20000);
-        const res = await fetch(ctx.url, {
+        // 走原生网络探测（无 CORS 限制）：浏览器 fetch 在部分中转站会被 CORS 拦掉，导致推荐语时有时无
+        const res = await probeHttp({
+          url: ctx.url,
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ctx.apiKey}` },
           body: JSON.stringify({ model: ctx.model, stream: false, temperature: 0.5, max_tokens: 512,
@@ -870,11 +871,12 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
               { role: 'system', content: '你是对话输入推荐生成器。根据上下文和助手最新回复，猜测用户接下来最可能发送的 3 条简短输入，帮用户少打字。要求：每条 4~16 个字的简体中文，口语自然、具体、可直接当作用户消息发送；三条角度不同（如追问细节、要求对比或举例、下一步行动）；不要重复用户已经问过的话；只输出 JSON 字符串数组，例如 ["...","...","..."]，不要编号、不要解释、不要 markdown 代码块。' },
               { role: 'user', content: body }
             ] }),
-          signal: ctrl.signal
+          timeoutMs: 20000,
+          maxBodyBytes: 512 * 1024
         });
-        clearTimeout(timer);
-        if (!res.ok) return;
-        const data = await res.json().catch(() => null);
+        if (!res?.ok) return;
+        let data = null;
+        try { data = JSON.parse(res.body || '{}'); } catch { return; }
         let raw = String(data?.choices?.[0]?.message?.content || '').trim();
         if (!raw) {
           const rc = String(data?.choices?.[0]?.message?.reasoning_content || '').trim();

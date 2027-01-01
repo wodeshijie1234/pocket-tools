@@ -39,7 +39,7 @@
 - 系统身份提示：`APP_AGENT_IDENTITY`（`android-ui/src/agent-kit.js`，composeAgentBlock 最前）——手机 App 内 Agent 身份与 6 条手机端准则。
 - 回答呈现规范：`ANSWER_PRESENTATION_GUIDE`（`agent-kit.js`，composeAgentBlock 紧跟系统身份注入，所有会话生效）——模型自主选形式：结论先行 → 表格（3~6列）/图形统计图（```svg 或 ```html，App 渲染成预览卡片）/真实照片（`search_images` + `![](display)`）/短文字；引用网页给可点击 `[来源](url)` 并在末尾列 2~4 条来源；联网查证有节制（搜索1~2次/读1~3页）。
 - 联网搜图：`search_images(query,count)`（`chat-tools.js`，只读常驻工具，`tool-policy.js` READ_ONLY 名单；Bing 图片搜索解析 display/origin/source；工具卡 `images` 网格；点图放大）；气泡图片增强：`referrerpolicy=no-referrer`、限高居中、点按大图预览（`#chat-preview`）、加载失败换占位链接；来源链接点按走系统浏览器。
-- 会话体验：回答后输入推荐（`autoSuggestReplies`，回复完成后台生成 2~3 条，`.chat-suggest-chip` 点击只填入输入框不发送，新一轮清除旧推荐）；话题列表状态灯（`t.dot`=done/fail + pending → 蓝闪/绿/红，点进话题 openThread 清除，`pocket-threads-changed` 实时刷新）；右上角「对话设置」改名「模型配置」。
+- 会话体验：回答后输入推荐（`autoSuggestReplies`，回复完成后台生成 2~3 条，`.chat-suggest-chip` 点击只填入输入框不发送，新一轮清除旧推荐；标题/推荐语辅助请求走原生 probeHttp，不再被中转站 CORS 拦掉导致时有时无）；话题列表状态灯（`t.dot`=done/fail + pending → 蓝闪/绿/红，点进话题 openThread 清除，`pocket-threads-changed` 实时刷新）；右上角「对话设置」改名「模型配置」。
 - 对话展示图片开关：Agent 中心 `chatImagesEnabled`（默认开；relay-monitor get/setAgentConfig 持久化；`CHAT_IMAGES_OFF_PROMPT` + 工具表剔除 search_images + Markdown 图片降级文字链接 + images 工具卡隐藏）。
 - 对话图片保存/分享：联网配图（`.md-img-wrap` 右下角）、AI 生成图卡片底部、大图预览弹窗标题栏均加「保存 / 分享」；原生 `DocStudioPlugin.saveImageDataToGallery / shareImageData`（base64 直写相册 / 系统分享），前端 `saveOrShareChatImage` 统一（dataURL 直用、http 图下载）。
 - 信息图/方案图：内置技能 `infographic-svg`（360 宽竖屏规范：人员/组织架构、系统架构分层、业务流程图/泳道/闭环、时间线、金字塔、漏斗、四象限、对比、KPI 信息图）；SVG/HTML 预览卡片高度上限 1600px；`renderStandaloneSvgCard` + `refreshSvgPreviews`（write_file / apply_patch 产出 .svg 时自动读回并在回复里渲染「SVG 预览」卡片）。
@@ -49,6 +49,7 @@
 - 回复配图排版：连续图片聚合 `.md-img-grid`（1 张通栏、2 张并排、多张每行 2 张）；提示词默认 1~2 张。
 - Excel 公式解析：`SpreadsheetWriter.parseCsv` 支持未加引号公式（按括号深度吸逗号 + 公式内引号字符串），修复 `=ROUND(...)`/`=IF(...)` 被逗号切碎导致整表错列挤在一起。
 - AI 图片修改器 `edit_image`：调用模型配置的生图模型 `/images/edits`（multipart，16MB 响应）按文字改图，默认自动取对话最近一张图；需模型支持图片编辑。
+- html_to_pptx v2：离屏 iframe 真实布局 + 逐元素 DOM 几何映射（背景/圆角/边框/字号字色/图片与 SVG 光栅/整页底图），转出的 PPT 与 HTML 预览一致，文字仍可编辑；失败回落旧版文本抽取。
 - 生图：`generate_image` 默认/优先用「模型配置」启用的生图模型（`runGenerateImage` 读站点 imageGen*；probeHttp maxBodyBytes=16MB 修复 b64 响应被 512KB 截断导致「生图响应解析失败」；可选 model 仅用户明确指定时覆盖）。
 - 交付规范块：`composeAgentBlock` 内的「交付规范｜系统内置默认」（PPT 先 HTML 再 html_to_pptx；Excel 用 save_file(xlsx) + 真公式 + `## sheet:` 分表 + theme；解压→read_office；不打印源码/CSV；招标分析模板；read_office 大文档 20000 字指引）。
 - 常驻交付工具：write_file / list_files / html_to_pptx / extract_archive / read_office / manage_skill（`tool-policy.js` 不在 DEV 名单即常驻）。
