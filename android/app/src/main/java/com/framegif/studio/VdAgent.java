@@ -55,6 +55,11 @@ public class VdAgent {
     public static final int SCREEN_DPI = 480;
     private static final int REQ_CODE = 4201;
     private static final int MAX_STEPS = 25;
+    // 停滞/等待预算（时间口径，避免加载页被误判为卡死）：
+    // 画面连续无变化超过 WAIT_LIMIT（虚拟屏无模型干预时）才判失败；显式 wait 有累计上限
+    private static final long WAIT_BUDGET_MS = 60000L;       // 单任务累计 wait 上限
+    private static final long WAIT_ONCE_MAX_MS = 5000L;      // 单次 wait 上限
+    private static final long TASK_HARD_TIMEOUT_MS = 180000L; // 整任务硬超时
     private static final String ZP_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
     private static final String ZP_VISION_MODEL = "glm-4v-flash";
     private static final String SF_URL = "https://api.siliconflow.cn/v1/chat/completions";
@@ -514,6 +519,9 @@ public class VdAgent {
             int verifyFails = 0;
             int lastTapNx = -999, lastTapNy = -999, sameTapRepeats = 0;
             int consecutiveWaits = 0, blackScreenEvents = 0, relaunchRecoveries = 0;
+            long waitBudgetUsedMs = 0L;
+            long vdTaskStartMs = SystemClock.elapsedRealtime();
+            int waitSteps = 0; // wait 不占用有效步数（只受累计等待预算约束）
             byte[] jpeg = frame == null ? null : frame.jpeg;
             int[] sig = frame == null ? null : frame.sig;
 
@@ -567,8 +575,17 @@ public class VdAgent {
                 }
             }
 
-            for (int step = 1; step <= MAX_STEPS && !done; step++) {
+            for (int step = 1; step <= MAX_STEPS + waitSteps && !done; step++) {
                 if (cancelled()) throw new Exception("已取消");
+                if (SystemClock.elapsedRealtime() - vdTaskStartMs >= TASK_HARD_TIMEOUT_MS) {
+                    Log.i(TAG, "TASK_TIMEOUT step=" + step + " 虚拟屏任务总时长超上限");
+                    trace("第" + step + "步 虚拟屏任务总时长已达上限，结束");
+                    res.ok = false;
+                    res.summary = "任务执行超过 " + (TASK_HARD_TIMEOUT_MS / 1000L) + " 秒仍未完成，已自动结束";
+                    res.steps = step;
+                    done = true;
+                    continue;
+                }
                 progress("后台执行中 · 第" + step + "步", "running");
 
                 long shotMs = 0;
@@ -819,18 +836,25 @@ public class VdAgent {
                     sig = next.sig;
                 } else if ("wait".equals(act)) {
                     consecutiveWaits++;
-                    trace("第" + step + "步 等待界面｜" + thought);
+                    long reqWait = plan.optLong("ms", 0L);
+                    if (reqWait <= 0L) reqWait = 2000L;              // 兼容旧模型不传 ms：默认等 2 秒
+                    reqWait = Math.max(300L, Math.min(WAIT_ONCE_MAX_MS, reqWait));
+                    long remain = Math.max(0L, WAIT_BUDGET_MS - waitBudgetUsedMs);
+                    trace("第" + step + "步 等待界面｜" + (thought.isEmpty() ? "" : thought) + "（" + reqWait + "ms，累计 " + ((waitBudgetUsedMs + reqWait) / 1000L) + "/" + (WAIT_BUDGET_MS / 1000L) + "s）");
                     history.add(step + ". 等待" + (thought.isEmpty() ? "" : " " + thought));
-                    if (consecutiveWaits >= 3) {
-                        Log.i(TAG, "WAIT_LOOP_GUARD step=" + step + " 连续等待 " + consecutiveWaits + " 步无进展");
-                        trace("第" + step + "步 虚拟屏连续等待无进展");
+                    waitSteps++; // 等待不计入有效步数
+                    if (remain <= 0L) {
+                        Log.i(TAG, "WAIT_BUDGET_EXCEEDED step=" + step + " 累计等待已超上限");
+                        trace("第" + step + "步 等待预算用尽，结束任务");
                         res.ok = false;
-                        res.summary = "虚拟屏连续等待无进展";
+                        res.summary = "累计等待已达上限 " + (WAIT_BUDGET_MS / 1000L) + " 秒，页面仍未推进（等待超上限）";
                         res.steps = step;
                         done = true;
                         continue;
                     }
-                    Frame next = waitChangeAndStable(svc, sig, jpeg, 900, STABLE_WAIT_MS);
+                    if (reqWait > remain) reqWait = remain;
+                    waitBudgetUsedMs += reqWait;
+                    Frame next = waitChangeAndStable(svc, sig, jpeg, reqWait, STABLE_WAIT_MS);
                     res.waitMsTotal += next.waitMs;
                     res.waitCount++;
                     jpeg = next.jpeg;
@@ -1299,7 +1323,7 @@ public class VdAgent {
                 + "切换应用：{\"action\":\"launch\",\"app\":\"应用名\",\"thought\":\"10字内\"}\n"
                 + "输入文字：{\"action\":\"type\",\"text\":\"要输入的内容\",\"thought\":\"10字内\"}（先点中输入框；英文数字直接输，中文会自动粘贴）\n"
                 + "按键：{\"action\":\"key\",\"key\":\"KEYCODE_ENTER\",\"thought\":\"10字内\"}；返回：{\"action\":\"back\",\"thought\":\"10字内\"}\n"
-                + "等待：{\"action\":\"wait\",\"thought\":\"10字内\"}\n"
+                + "等待：{\"action\":\"wait\",\"ms\":3000,\"thought\":\"10字内\"}（加载页/转圈/读条时用，ms 为本次等待毫秒数，建议 1000~5000，单次上限 5000；累计等待上限约 60 秒）\n"
                 + "完成：{\"action\":\"finish\",\"result\":\"读到的结果\",\"summary\":\"一句话说明（含结果）\",\"thought\":\"10字内\"}\n"
                 + "失败：{\"action\":\"fail\",\"summary\":\"原因\",\"thought\":\"10字内\"}\n"
                 + "规则：\n"
