@@ -26,7 +26,7 @@
 - 改 Java 必须 gradle 编译；`SpreadsheetWriter` 可本地 `javac` + `openpyxl` 离线验证。
 - 调试：CDP 注入（`cdp.mjs` + `adb forward tcp:9223 localabstract:webview_devtools_remote_<pid>`）；adb 传中文/手机路径要加 `MSYS_NO_PATHCONV=1`。
 - 行尾：`chat.js` 为 CRLF，其余前端/Java 多为 LF，编辑时保持原样避免整文件 diff。
-- 改完提交并推 PR（当前 PR #11，分支 `work/v5.15.1-outputs` → fork2 → cc-catch-org/pocket-tools main），更新验收清单、当日日志、PR 说明。
+- 改完提交并推 PR（PR #11 已合并；当前修复在 PR #12，分支 `work/v5.16.5-chat-fixes` → fork2 → cc-catch-org/pocket-tools main，基于 v5.16.4），更新验收清单、当日日志、PR 说明。
 - 验证完成后清理测试残留（临时脚本 `_*.js`、设备上本轮解压的临时目录等），不要删用户数据/长期记忆。
 
 ## 4. 现有系统内置清单（2027-01-01 第五次更新；新加内置前先核对）
