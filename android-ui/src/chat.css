@@ -638,7 +638,7 @@ details.chat-reasoning[open]{padding-bottom:2px}
 .output-modify-modal .modify-marks-empty{margin:0;font-size:12.5px;color:#8a94a6}
 .output-modify-modal .modify-mark-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 8px;border-radius:999px;background:#eef4ff;border:1px solid #c9dbfa;color:#2b5fb8;font-size:12px;font-weight:600}
 .output-modify-modal .modify-mark-del{flex:none;width:18px;height:18px;border-radius:50%;border:none;background:#dbe7fb;color:#2b5fb8;font-size:13px;line-height:1;display:flex;align-items:center;justify-content:center;padding:0}
-.output-modify-modal .modify-foot{flex:none;display:flex;gap:10px;align-items:flex-end;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid #e7ecf5}
+.output-modify-modal .modify-foot{flex:none;display:flex;gap:10px;align-items:flex-end;padding:10px 12px calc(10px + env(safe-area-inset-bottom) + var(--kb, 0px));background:#fff;border-top:1px solid #e7ecf5}
 .output-modify-modal .modify-input{flex:1;resize:none;border:1px solid #dbe3f0;border-radius:10px;padding:9px 11px;font-size:14px;line-height:1.45;max-height:96px;min-height:44px}
 .output-modify-modal .modify-send{flex:none;padding:11px 18px;border-radius:10px;border:none;background:#2b6ef0;color:#fff;font-size:14px;font-weight:700}
 .output-modify-modal .modify-send:active{background:#1f5bd8}
@@ -1173,3 +1173,17 @@ dialog.screen-fs-dialog::backdrop{background:rgba(15,23,42,.55);backdrop-filter:
 .screen-fs-body .chat-screen-print,.screen-fs-body .chat-screen-caption{width:100%;max-width:640px;border-radius:12px;overflow:hidden}
 .screen-fs-body .chat-screen-caption{background:var(--paper);border:1px solid var(--stroke)}
 @media (prefers-reduced-motion:reduce){.chat-screen-dot,.chat-screen-print-dot{animation:none!important}}
+
+/* 回复配图网格：1 张通栏 / 2 张并排；更多按每行 2 张排（不做横向多图组合） */
+.chat-msg-text.is-md .md-img-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0;align-items:start}
+.chat-msg-text.is-md .md-img-grid.cols-1{grid-template-columns:minmax(0,1fr)}
+.chat-msg-text.is-md .md-img-grid .md-img-wrap{margin:0;width:100%;max-width:100%}
+.chat-msg-text.is-md .md-img-grid .md-img{width:100%;max-height:none;border-radius:9px}
+.chat-msg-text.is-md .md-img-grid:not(.cols-1) .md-img{aspect-ratio:4/3;object-fit:cover;height:auto}
+.chat-msg-text.is-md .md-img-grid .md-img-acts{right:4px;bottom:4px;gap:3px}
+.chat-msg-text.is-md .md-img-grid .img-act-btn{padding:2px 6px;font-size:10px}
+
+/* 已发出的修改请求：图片下方直接显示每处修改指令/整体要求（与图组成一条） */
+.chat-user-imgs-inslist{display:flex;flex-direction:column;gap:2px;width:100%;margin-top:2px}
+.chat-user-imgs-ins{font-size:11.5px;line-height:1.45;color:#475569;word-break:break-word}
+.chat-user-imgs-ins b{color:#2b5fb8;font-weight:700}

@@ -1,5 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import { downloadAuthedImageDataUrl, probeHttp, buildRelayEndpoint } from './net-bridge.js';
+import { downloadAuthedImageDataUrl, probeHttp, probeMultipart, buildRelayEndpoint } from './net-bridge.js';
 import { PLATFORM_LABELS, parseAggregateLink } from './aggregate-parser.js';
 import { searchCinema } from './cinema-api.js';
 import { ZIMAGE_DEFAULT_KEY, ZIMAGE_DEFAULT_URL } from './sticker-engine.js';
@@ -65,6 +65,7 @@ export const CHAT_TOOL_META = {
   parse_watermark_free: { label: '全网去水印解析', icon: '🎬' },
   search_cinema: { label: '口袋影院搜片', icon: '🍿' },
   generate_image: { label: 'AI 绘图/表情生图', icon: '🎨' },
+  edit_image: { label: 'AI 图片修改', icon: '🪄' },
   screen_session: { label: '屏幕会话', icon: '🖥️' },
   check_service_monitor: { label: '服务监控状态巡检', icon: '📡' },
   manage_countdown: { label: '纪念日与倒计时', icon: '📅' },
@@ -233,6 +234,24 @@ export const CHAT_TOOL_SCHEMAS = [
           size: { type: 'string', description: '分辨率，默认 1024x1024，可选 880x1184（竖）或 1184x880（横）' },
           model: { type: 'string', description: '可选：仅当用户明确要求用其他生图模型时才填模型名；默认留空，自动使用「模型配置」里启用的生图模型' },
           save_to: { type: 'string', description: '可选：把生成的图片保存到项目/工作副本内的相对路径（如 projects/snake/icon.png，建议正方形构图用于应用图标）' }
+        },
+        required: ['prompt']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'edit_image',
+      description: 'AI 图片修改器：对已有图片按文字要求修改（换风格、换背景、改颜色/细节、增删元素、局部重绘、图生图等），返回修改后的新图片卡片。仅适用于「模型配置」里启用的生图模型支持图片编辑（如 gpt-image-2 / gpt-image-1）时；模型不支持会报错，需如实告知用户。用户要改一张已有图片（上传的图 / 刚生成的图 / 对话里的图 / 工作区图片）时优先调用本工具，不要只用文字描述或重新画 SVG/HTML。默认使用模型配置里的生图模型，不传 image 时自动取对话里最近一张图片。',
+      parameters: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: '修改要求：要改成什么样（越具体越好），例如“把背景换成傍晚的海边，主体保留”' },
+          image: { type: 'string', description: '可选：要修改的图片（工作区/项目内相对路径、http(s) 图片地址，或 data:image 数据）。不填则自动使用对话中最近一张图片（用户刚上传的图或上一轮生成的图）' },
+          size: { type: 'string', description: '输出分辨率，默认 1024x1024，可选 880x1184（竖）或 1184x880（横）' },
+          model: { type: 'string', description: '可选：仅当用户明确指定其他支持编辑的生图模型时才填；默认用「模型配置」里启用的生图模型' },
+          save_to: { type: 'string', description: '可选：把修改后的图片保存到项目/工作副本内的相对路径' }
         },
         required: ['prompt']
       }
@@ -891,7 +910,7 @@ export const FALLBACK_TOOL_PROMPT = [
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
   '禁止输出 <tool_calls>、<invoke>、<parameter> 等 XML/HTML 标签来调用工具；只能使用上面的 <<<TOOL_CALL>>> 格式，或系统提供的原生工具调用。',
   '禁止输出「[已调用工具]」之类的占位文字冒充工具调用；要执行操作必须真的发出工具调用，否则直接给出最终答复。',
-  '工具清单：get_current_time()、web_search(query)、search_images(query,count)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size,model)（默认用模型配置里启用的生图模型，仅用户明确指定其他模型时才填 model）、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)、html_to_pptx(path,out)、extract_archive(path,to,password)、read_image(path)、pptx_insert_slides(path,after,out,slides)、pptx_replace_slides(path,replaces,out)、screen_session(title,ops,width,height,background,caption)、build_app(path,name,icon,install)。',
+  '工具清单：get_current_time()、web_search(query)、search_images(query,count)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size,model)（默认用模型配置里启用的生图模型，仅用户明确指定其他模型时才填 model）、edit_image(prompt,image,size,model)（AI 改图：按文字修改已有图片，需生图模型支持图片编辑）、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)、html_to_pptx(path,out)、extract_archive(path,to,password)、read_image(path)、pptx_insert_slides(path,after,out,slides)、pptx_replace_slides(path,replaces,out)、screen_session(title,ops,width,height,background,caption)、build_app(path,name,icon,install)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。回复正文只写给用户的结论，禁止在正文里输出「工具调用结果」标题或复述/粘贴工具返回的 JSON、字段、XML、日志。',
   '要生成文件（HTML 幻灯片、Excel 的 CSV 等）把内容放进工具参数直接落盘，不要在回复正文里贴完整源码或大段表格数据。',
   '若已开启开发工具，遵守 DEV_TOOL_GUARD_PROMPT：只改工作副本；HTML/JS 轻应用用 build_app 打包并由用户确认安装；原生工程不自行编译安装。'
@@ -1690,6 +1709,157 @@ async function runGenerateImage(prompt, size = '1024x1024', abortHook, opts = {}
     };
   } catch {
     return { ok: false, summary: '生图响应解析失败', result: { error: 'invalid image response' } };
+  }
+}
+
+// ===== 图片修改器 edit_image：调用支持图像编辑的生图模型（images/edits）按文字改图 =====
+async function normalizeEditImagePayload(dataUrl) {
+  const m = String(dataUrl || '').match(/^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i);
+  if (!m) return null;
+  const mime = m[1].toLowerCase();
+  if (mime === 'image/png' || mime === 'image/jpeg') {
+    return { mime, ext: mime === 'image/png' ? 'png' : 'jpg', b64: m[2].replace(/\s+/g, '') };
+  }
+  // 其它格式（webp/gif 等）转成 PNG 再上传
+  try {
+    const img = new Image();
+    img.src = dataUrl;
+    await img.decode();
+    const max = 1536;
+    const sc = Math.min(1, max / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round((img.naturalWidth || 1) * sc));
+    c.height = Math.max(1, Math.round((img.naturalHeight || 1) * sc));
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const out = c.toDataURL('image/png');
+    const mm = out.match(/^data:image\/png;base64,(.+)$/i);
+    if (mm) return { mime: 'image/png', ext: 'png', b64: mm[1] };
+  } catch { /* ignore */ }
+  return null;
+}
+
+async function resolveEditImageSource(args, abortHook, root) {
+  const raw = String(args.image || args.source || args.path || args.url || args.image_path || '').trim();
+  const mimeOfName = (name) => {
+    const l = String(name || '').toLowerCase();
+    return l.endsWith('.png') ? 'image/png' : l.endsWith('.webp') ? 'image/webp' : l.endsWith('.gif') ? 'image/gif' : 'image/jpeg';
+  };
+  if (/^data:image\//i.test(raw)) return { dataUrl: raw, name: 'image' };
+  if (/^https?:\/\//i.test(raw)) {
+    const dl = await downloadAuthedImageDataUrl({ url: raw, timeoutMs: 45000 });
+    if (dl?.ok && dl.dataUrl) return { dataUrl: dl.dataUrl, name: String(raw.split('/').pop() || 'image').split('?')[0].slice(0, 24) };
+  } else if (raw) {
+    try {
+      const rd = await DevTools.readBinary({ path: raw, ...(root ? { root } : {}) });
+      if (rd?.ok && rd.base64) {
+        const name = raw.split('/').pop() || 'image';
+        return { dataUrl: `data:${mimeOfName(name)};base64,${String(rd.base64).replace(/\s+/g, '')}`, name };
+      }
+    } catch { /* ignore */ }
+  }
+  // 没指定/取不到：自动用对话里最近一张图片（用户刚上传的图片优先，其次上一轮生成的图 / 回复里的配图）
+  const imgs = (abortHook?.imageFiles || []).filter(f => f && f.kind === 'image');
+  for (const f of imgs.slice().reverse()) {
+    try {
+      const item = await readFile(f.id);
+      if (item && typeof item.data === 'string' && /^data:image\//i.test(item.data)) return { dataUrl: item.data, name: item.name || 'image.png' };
+    } catch { /* ignore */ }
+  }
+  if (typeof abortHook?.getLastChatImage === 'function') {
+    try {
+      const u = await abortHook.getLastChatImage();
+      if (u && /^data:image\//i.test(u)) return { dataUrl: u, name: 'chat-image' };
+      if (u && /^https?:\/\//i.test(u)) {
+        const dl = await downloadAuthedImageDataUrl({ url: u, timeoutMs: 45000 });
+        if (dl?.ok && dl.dataUrl) return { dataUrl: dl.dataUrl, name: 'chat-image' };
+      }
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+async function runEditImage(args, abortHook, opts = {}) {
+  const p = String(args.prompt || args.instruction || args.text || args.description || '').trim();
+  if (!p) return { ok: false, summary: '缺少修改要求', result: { error: 'prompt is required' } };
+  let baseUrl = '', apiKey = '', imgModel = '';
+  try {
+    const relay = JSON.parse(localStorage.getItem('frame_relay_v1') || 'null');
+    const stations = Array.isArray(relay?.stations) ? relay.stations : [];
+    const active = stations.find(s => s.id === relay?.activeStationId) || stations[0];
+    if (active?.imageGenEnabled) {
+      baseUrl = String(active.imageGenUrl || active.baseUrl || '').trim();
+      apiKey = String(active.imageGenKey || active.apiKey || '').trim();
+      imgModel = String(args.model || args.model_id || active.imageGenModel || '').trim();
+    }
+  } catch { /* ignore */ }
+  if (!baseUrl || !apiKey) {
+    return { ok: false, summary: '未启用图片修改模型', result: { error: '需要在「模型配置」里勾选「启用对话生图」并选择支持图片编辑的生图模型（如 gpt-image-2）后再改图' } };
+  }
+  const src = await resolveEditImageSource(args, abortHook, opts.root || '');
+  if (!src?.dataUrl) return { ok: false, summary: '找不到要修改的图片', result: { error: '请指定图片（工作区路径 / 网址），或在对话里先上传或生成一张图片' } };
+  const payload = await normalizeEditImagePayload(src.dataUrl);
+  if (!payload) return { ok: false, summary: '图片格式无法处理', result: { error: '无法读取图片内容，请换一张 png/jpg 图片再试' } };
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const endpoint = /\/images\/edits$/i.test(cleanBase)
+    ? cleanBase
+    : (/\/v1$/i.test(cleanBase) ? cleanBase + '/images/edits' : cleanBase + '/v1/images/edits');
+  const resolution = normalizeResolution(args.size || args.resolution || '1024x1024');
+  const fields = { prompt: p, size: resolution, n: '1' };
+  if (imgModel) fields.model = imgModel;
+  const res = await probeMultipart({
+    url: endpoint,
+    headers: { Authorization: `Bearer ${apiKey}` },
+    fields,
+    fileField: 'image',
+    fileName: `source.${payload.ext}`,
+    fileMime: payload.mime,
+    fileBase64: payload.b64,
+    timeoutMs: 180000,
+    maxBodyBytes: 16 * 1024 * 1024
+  });
+  if (!res?.ok) {
+    let apiMsg = '';
+    try { const j = JSON.parse(res?.body || '{}'); apiMsg = String(j?.error?.message || j?.message || j?.error || '').slice(0, 220); } catch { apiMsg = String(res?.body || '').slice(0, 220); }
+    const hint = /not\s*support|unsupported|not\s*found|does\s*not\s*exist|invalid.*model|model.*invalid|unknown.*model/i.test(apiMsg)
+      ? '（当前生图模型可能不支持图片修改，请在「模型配置」里换用支持图片编辑的生图模型，如 gpt-image-2）' : '';
+    return { ok: false, summary: `图片修改失败 (HTTP ${res?.status || 0})${hint}`, result: { error: apiMsg || res?.error || `HTTP ${res?.status}`, model: imgModel } };
+  }
+  try {
+    if (abortHook?.stopped) return { ok: false, summary: '已停止执行' };
+    const data = JSON.parse(res.body || '{}');
+    const item = data?.data?.[0] || data?.images?.[0] || {};
+    let dataUrl = '';
+    const rawImgUrl = item.url || item.url_png || '';
+    if (item.b64_json) dataUrl = `data:image/png;base64,${String(item.b64_json).replace(/\s+/g, '')}`;
+    else if (rawImgUrl) {
+      const imgUrl = /^https?:\/\//i.test(rawImgUrl) ? rawImgUrl : (cleanBase + (rawImgUrl.startsWith('/') ? '' : '/') + rawImgUrl);
+      const sameOrigin = new URL(imgUrl).origin === new URL(cleanBase).origin;
+      const dl = await downloadAuthedImageDataUrl({ url: imgUrl, headers: sameOrigin ? { Authorization: `Bearer ${apiKey}` } : {}, timeoutMs: 90000 });
+      if (dl?.ok && dl.dataUrl) dataUrl = dl.dataUrl;
+    }
+    if (!dataUrl) return { ok: false, summary: '未获取到修改后的图片', result: { error: '图片编辑接口未返回有效图片数据' } };
+    if (abortHook?.stopped) return { ok: false, summary: '已停止执行' };
+    const compactDataUrl = await compressDataUrlForStorage(dataUrl, 768, 0.82);
+    let savedTo = '', saveWarning = '';
+    const saveTo = String(args.save_to || args.saveTo || '').trim();
+    if (saveTo) {
+      if (!abortHook?.devToolsEnabled) saveWarning = '未开启开发工具，图片没有保存到项目文件夹';
+      else {
+        try {
+          const b64 = String(dataUrl || '').replace(/^data:[^,]*,/, '');
+          const w = await DevTools.writeBinary({ path: saveTo, base64: b64, overwrite: true, ...(opts.root ? { root: opts.root } : {}) });
+          if (w?.ok) savedTo = w.path || saveTo; else saveWarning = w?.error || '保存图片失败';
+        } catch (e) { saveWarning = String(e?.message || e); }
+      }
+    }
+    return {
+      ok: true,
+      summary: `已用 ${imgModel || '模型配置的生图模型'} 完成图片修改${savedTo ? '，保存到 ' + savedTo : ''}`,
+      result: { ok: true, prompt: p, resolution, model: imgModel, source: src.name || '', ...(savedTo ? { savedTo } : {}), ...(saveWarning ? { saveWarning } : {}), note: '修改后的图片已直接渲染在对话卡片中展示给用户' },
+      card: { kind: 'image', prompt: p, dataUrl: compactDataUrl }
+    };
+  } catch {
+    return { ok: false, summary: '图片修改响应解析失败', result: { error: 'invalid image edit response' } };
   }
 }
 
@@ -2967,6 +3137,7 @@ export async function executeChatTool(name, rawArgs, request='', abortHook) {
       case 'parse_watermark_free': return await runParseWatermarkFree(args.url || args.link || args.text || args.share_text || args.input);
       case 'search_cinema': return await runSearchCinema(args.keyword || args.query || args.wd || args.name || args.title || args.q);
       case 'generate_image': return await runGenerateImage(args.prompt || args.description || args.text || args.content, args.size || args.resolution, abortHook, { saveTo: args.save_to || args.saveTo || '', root, model: args.model || args.model_id || args.image_model || '' });
+      case 'edit_image': return await runEditImage(args, abortHook, { root });
       case 'screen_session': return runScreenSession(args);
       case 'check_service_monitor': return runCheckServiceMonitor();
       case 'manage_countdown': return runManageCountdown(args);

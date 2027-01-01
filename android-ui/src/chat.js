@@ -6,7 +6,7 @@ import {confirmAction} from './tool-dialogs.js';
 import {createScheduledTaskController} from './scheduled-task.js';
 import {canAttach, acceptDocuments, appendFiles, buildMessages, fileLabel, metadata, readFile, removeFiles, storeFiles} from './chat-files.js';
 import {CHAT_TOOL_META, CHAT_TOOL_SCHEMAS, DEV_TOOL_GUARD_PROMPT, CHAT_IMAGES_OFF_PROMPT, DEV_TOOL_NAMES, PROJECT_FILE_TOOL_NAMES, FALLBACK_TOOL_PROMPT, PLAN_MODE_TOOL_NAMES, executeChatTool, extractTextToolCalls, lookupTool, isFileDeliveryRequest} from './chat-tools.js';
-import {renderChatMarkdown, renderStandaloneSvgCard, stripToolMarkup} from './chat-markdown.js';
+import {renderChatMarkdown, renderStandaloneSvgCard, withHtmlPinchZoom, stripToolMarkup} from './chat-markdown.js';
 import {bindChatSelection} from './chat-selection.js';
 import {DevTools, WORK_MODES, workMode, setWorkMode, isPlanApproval, loadWorkspaceContext, loadPersonalize, composeAgentBlock, getTodos, createCheckpoint, readWorkspaceText} from './agent-kit.js';
 import {prefs as readPrefs} from './system-preferences.js';
@@ -2039,13 +2039,14 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     }
     return text;
   }
-  function outputPreviewDoc(item, text) {
+  function outputPreviewDoc(item, text, opts = {}) {
     const ext = outputExt(item.filename || item.path);
+    const wrapZoom = (doc) => (opts.noPinch ? doc : withHtmlPinchZoom(doc));
     if (ext === 'svg') {
-      return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%;background:#0f172a;overflow:hidden}body{display:flex;align-items:center;justify-content:center}svg{max-width:100%;max-height:100%;width:100%;height:100%}</style></head><body>${text}</body></html>`;
+      return wrapZoom(`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%;background:#0f172a;overflow:hidden}body{display:flex;align-items:center;justify-content:center}svg{max-width:100%;max-height:100%;width:100%;height:100%}</style></head><body>${text}</body></html>`);
     }
-    if (ext === 'html' || ext === 'htm') return text;
-    return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;background:#fff;color:#0f172a}body{padding:14px}pre{margin:0;white-space:pre-wrap;word-break:break-word;font:12.5px/1.55 ui-monospace,Menlo,Consolas,monospace}</style></head><body><pre>${esc(text)}</pre></body></html>`;
+    if (ext === 'html' || ext === 'htm') return wrapZoom(text);
+    return wrapZoom(`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;background:#fff;color:#0f172a}body{padding:14px}pre{margin:0;white-space:pre-wrap;word-break:break-word;font:12.5px/1.55 ui-monospace,Menlo,Consolas,monospace}</style></head><body><pre>${esc(text)}</pre></body></html>`);
   }
   // 长表格全屏查看（点表格右上角小图标）
   function openTableFullscreen(wrap) {
@@ -2496,7 +2497,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       }
     }
     paintMarkOverlay(ctx, W, H, marks);
-    try { return c.toDataURL('image/jpeg', 0.82); } catch { return ''; }
+    try { const u = c.toDataURL('image/jpeg', 0.82); return (u && u.length > 32) ? u : (page.shapes || ''); } catch { return page.shapes || ''; }
   }
   // 位图（图片/SVG 栅格）截图 + 标记叠加
   async function snapshotRaster(img, marks) {
@@ -2515,7 +2516,15 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     let timer = null, start = null, active = false, svgEl = null, rectEl = null;
     const frameOf = opts.frame || (() => antsHost.getBoundingClientRect());
     const clientOf = (e) => { const t = e.touches ? (e.touches[0] || e.changedTouches?.[0]) : e; return { x: t.clientX, y: t.clientY }; };
-    const local = (p) => { const ar = antsHost.getBoundingClientRect(); return { x: p.x - ar.left, y: p.y - ar.top }; };
+    // 外层可能被 makeZoomable 用 CSS transform 缩放（捏合放大）：getBoundingClientRect 返回的是缩放后的屏幕尺寸，
+    // 而蚂蚁线 SVG 的坐标是未缩放的本地像素——必须按屏幕/本地比例换算，否则放大后框选错位。
+    const metrics = () => {
+      const ar = antsHost.getBoundingClientRect();
+      const lw = antsHost.offsetWidth || ar.width || 1;
+      const lh = antsHost.offsetHeight || ar.height || 1;
+      return { ar, sx: (ar.width || lw) / lw, sy: (ar.height || lh) / lh };
+    };
+    const local = (p) => { const m = metrics(); return { x: (p.x - m.ar.left) / m.sx, y: (p.y - m.ar.top) / m.sy }; };
     const ensure = () => {
       if (svgEl) return;
       svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -2557,20 +2566,24 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       if (!active || !start || !rectEl) { start = null; active = false; return; }
       const p = clientOf(e);
       const fr = frameOf();
+      const m = metrics();
       const a = local(start), b = local(p);
       const box = draw(a, b);
       cleanup();
       if (fr.width < 4 || fr.height < 4) return;
-      // 归一化：相对于坐标框（fr 为 client 坐标）
-      const ar = antsHost.getBoundingClientRect();
+      // box 是 antsHost 本地坐标（未缩放）；换算成屏幕坐标后再对参照框（屏幕坐标）归一化
+      const screenLeft = m.ar.left + box.x * m.sx;
+      const screenTop = m.ar.top + box.y * m.sy;
+      const screenW = box.w * m.sx;
+      const screenH = box.h * m.sy;
       const norm = {
-        x: Math.max(0, Math.min(1, (box.x + ar.left - fr.left) / fr.width)),
-        y: Math.max(0, Math.min(1, (box.y + ar.top - fr.top) / fr.height)),
-        w: Math.max(0.02, Math.min(1, box.w / fr.width)),
-        h: Math.max(0.02, Math.min(1, box.h / fr.height))
+        x: Math.max(0, Math.min(1, (screenLeft - fr.left) / fr.width)),
+        y: Math.max(0, Math.min(1, (screenTop - fr.top) / fr.height)),
+        w: Math.max(0.02, Math.min(1, screenW / fr.width)),
+        h: Math.max(0.02, Math.min(1, screenH / fr.height))
       };
       if (norm.w < 0.03 || norm.h < 0.03) return;
-      const anchor = { left: ar.left + box.x, top: ar.top + box.y, width: box.w, height: box.h, right: ar.left + box.x + box.w, bottom: ar.top + box.y + box.h };
+      const anchor = { left: screenLeft, top: screenTop, width: screenW, height: screenH, right: screenLeft + screenW, bottom: screenTop + screenH };
       onRect(norm, anchor);
     };
     host.addEventListener('touchstart', down, { passive: true });
@@ -2601,7 +2614,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     });
     const toLocal = (n) => {
       const fr = frame.getBoundingClientRect(), ar = overlay.getBoundingClientRect();
-      return { x: fr.left + n.x * fr.width - ar.left, y: fr.top + n.y * fr.height - ar.top };
+      // 外层可能被捏合缩放（stage transform）：屏幕坐标 → overlay 本地（未缩放）坐标
+      const sx = (ar.width || overlay.offsetWidth || 1) / (overlay.offsetWidth || ar.width || 1);
+      const sy = (ar.height || overlay.offsetHeight || 1) / (overlay.offsetHeight || ar.height || 1);
+      return { x: (fr.left + n.x * fr.width - ar.left) / sx, y: (fr.top + n.y * fr.height - ar.top) / sy };
     };
     const draw = (a, b) => {
       const p0 = toLocal(a), p1 = toLocal(b);
@@ -3162,7 +3178,18 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const marksEl = dlg.querySelector('.modify-marks');
     dlg.querySelector('.html-fs-close').onclick = () => dlg.close();
     dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
-    dlg.onclose = () => { cleanupSelection(); dlg.remove(); };
+    dlg.onclose = () => {
+      cleanupSelection();
+      window.removeEventListener('resize', onWinResize);
+      window.removeEventListener('orientationchange', onWinResize);
+      if (window.visualViewport) {
+        window.visualViewport.removeEventListener('resize', onWinResize);
+        window.visualViewport.removeEventListener('scroll', onWinResize);
+      }
+      try { dlgRo?.disconnect(); } catch { /* ignore */ }
+      if (reflowRaf) { cancelAnimationFrame(reflowRaf); reflowRaf = 0; }
+      dlg.remove();
+    };
     document.body.appendChild(dlg);
     if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
 
@@ -3201,10 +3228,45 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     };
     const repaintMarks = () => { marksEl.innerHTML = renderMarksList(marks, editing?.id); paintMarks(); if (ctxInfo.paintExtra) { try { ctxInfo.paintExtra(); } catch { /* ignore */ } } };
 
+    // 横屏旋转 / 窗口尺寸变化 / 键盘弹出（visualViewport 变化）：重算蚂蚁线位置 + 重定位就地输入框 + 底部输入区避让键盘
+    let reflowHook = null, reflowRaf = 0;
+    const applyKeyboardOffset = () => {
+      try {
+        const vv = window.visualViewport;
+        const kb = vv ? Math.max(0, window.innerHeight - vv.height - (vv.offsetTop || 0)) : 0;
+        dlg.style.setProperty('--kb', Math.round(kb) + 'px');
+      } catch { /* ignore */ }
+    };
+    const requestReflow = () => {
+      if (reflowRaf) return;
+      reflowRaf = requestAnimationFrame(() => {
+        reflowRaf = 0;
+        try { paintMarks(); } catch { /* ignore */ }
+        try { applyKeyboardOffset(); } catch { /* ignore */ }
+        try { if (reflowHook) reflowHook(); } catch { /* ignore */ }
+      });
+    };
+    const onWinResize = () => requestReflow();
+    window.addEventListener('resize', onWinResize);
+    window.addEventListener('orientationchange', onWinResize);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', onWinResize);
+      window.visualViewport.addEventListener('scroll', onWinResize);
+    }
+    let dlgRo = null;
+    if (window.ResizeObserver) { try { dlgRo = new ResizeObserver(onWinResize); dlgRo.observe(dlg); } catch { /* ignore */ } }
+    // 底部「整体要求」输入框获焦/失焦：键盘弹出或收起后重新计算避让高度
+    const modInputEl = dlg.querySelector('.modify-input');
+    if (modInputEl) {
+      modInputEl.addEventListener('focus', () => { setTimeout(requestReflow, 60); setTimeout(requestReflow, 280); setTimeout(requestReflow, 560); });
+      modInputEl.addEventListener('blur', () => { setTimeout(requestReflow, 80); setTimeout(requestReflow, 320); });
+    }
+
     // ---- 就地小输入框（每处标记一条指令）----
     const closeEditor = () => {
       if (!editing) return;
       const ed = editing.el;
+      if (ed && ed._place && reflowHook === ed._place) reflowHook = null;
       editing = null;
       ed?.remove();
     };
@@ -3232,19 +3294,32 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       mk.pending = true;
       editing = { id: mk.id, el: ed };
       repaintMarks();
-      // 定位到标记框下方（空间不够则放上方）
+      // 定位到标记框下方（空间不够放上方）；键盘弹出 / 横屏时按可视区域自动重定位，避免被输入法遮挡
       ed.style.position = 'fixed';
       ed.style.visibility = 'hidden';
-      const ew = Math.min(300, Math.max(220, window.innerWidth - 24));
-      ed.style.width = ew + 'px';
-      const eh = ed.offsetHeight || 130;
-      const vw = window.innerWidth, vh = window.innerHeight;
-      let left = (anchor.left + anchor.width / 2) - ew / 2;
-      left = Math.max(8, Math.min(vw - ew - 8, left));
-      let top = anchor.bottom + 8;
-      if (top + eh > vh - 8) top = Math.max(8, anchor.top - eh - 8);
-      ed.style.left = left + 'px';
-      ed.style.top = top + 'px';
+      const place = () => {
+        if (!editing || editing.el !== ed) return;
+        const vv = window.visualViewport;
+        const vw = vv ? Math.round(vv.width) : window.innerWidth;
+        const vh = vv ? Math.round(vv.height) : window.innerHeight;
+        const vTop = vv ? vv.offsetTop : 0;
+        const vLeft = vv ? vv.offsetLeft : 0;
+        const vBottom = vTop + vh;
+        const ew = Math.min(300, Math.max(220, vw - 24));
+        ed.style.width = ew + 'px';
+        const eh = ed.offsetHeight || 130;
+        let left = (anchor.left + anchor.width / 2) - ew / 2;
+        left = Math.max(vLeft + 8, Math.min(vLeft + vw - ew - 8, left));
+        let top = anchor.bottom + 8;
+        if (top + eh > vBottom - 8) top = anchor.top - eh - 8;
+        if (top < vTop + 8) top = vTop + 8;
+        if (top + eh > vBottom - 8) top = Math.max(vTop + 8, vBottom - 8 - eh);
+        ed.style.left = left + 'px';
+        ed.style.top = top + 'px';
+      };
+      ed._place = place;
+      reflowHook = place;
+      place();
       ed.style.visibility = '';
       const ok = () => {
         const v = input.value.trim();
@@ -3276,7 +3351,11 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         repaintMarks();
       };
       input.onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) ok(); };
-      setTimeout(() => { try { input.focus(); } catch { /* ignore */ } }, 30);
+      input.addEventListener('focus', () => { setTimeout(place, 80); setTimeout(place, 280); setTimeout(place, 560); });
+      input.addEventListener('blur', () => { setTimeout(place, 100); setTimeout(place, 320); });
+      setTimeout(() => { try { input.focus(); place(); } catch { /* ignore */ } }, 30);
+      setTimeout(place, 300);
+      setTimeout(place, 600);
     };
     const addMark = (mk, anchor) => {
       if (editing) cancelPendingEditor();
@@ -3383,6 +3462,13 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       const host = z.querySelector('.modify-zoom-host');
       const viewW = Math.max(200, view.clientWidth || window.innerWidth);
       host.style.width = viewW + 'px';
+      // 横屏/旋转后页面宽度跟随缩放视图重新适配（否则图仍按旧宽度排、与坐标框错位）
+      const fitZoomHost = () => {
+        const w = Math.max(200, view.clientWidth || window.innerWidth);
+        if (Math.abs(host.offsetWidth - w) > 1) host.style.width = w + 'px';
+      };
+      window.addEventListener('resize', fitZoomHost);
+      window.addEventListener('orientationchange', fitZoomHost);
       host.appendChild(pptxPageDom(page));
       const ants = document.createElement('div');
       ants.className = 'modify-ants-wrap';
@@ -3408,6 +3494,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       makeZoomable(view, stageZ, { min: 1, max: 6 });
       z.querySelector('.pptp-zoom-close').onclick = () => {
         if (editing) cancelPendingEditor();
+        window.removeEventListener('resize', fitZoomHost);
+        window.removeEventListener('orientationchange', fitZoomHost);
         const i = targets.indexOf(zoomTarget);
         if (i >= 0) targets.splice(i, 1);
         z.remove();
@@ -3706,7 +3794,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         frame.className = 'html-fs-frame modify-frame';
         frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups');
         frame.setAttribute('referrerpolicy', 'no-referrer');
-        frame.setAttribute('srcdoc', outputPreviewDoc(item, text));
+        frame.setAttribute('srcdoc', outputPreviewDoc(item, text, { noPinch: true }));
         const overlay = document.createElement('div');
         overlay.className = 'modify-ants-wrap';
         pz.replaceChildren(frame, overlay);
@@ -3821,13 +3909,22 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
     const suggestHtml = ai && !m.streaming && !m.stopped && !m.error && Array.isArray(m.suggestions) && m.suggestions.length
       ? `<div class="chat-suggest" role="group" aria-label="下一步可以这样问">${m.suggestions.map(s => `<button type="button" class="chat-suggest-chip" data-suggest="${esc(s)}">${esc(s)}</button>`).join('')}</div>`
       : '';
+    // 发出的修改请求：图片下面直接带出每处修改指令与整体要求（点图还能看大图+全部指令）
+    const modifyMetaHtml = (!ai && m.modify && ((Array.isArray(m.modify.marks) && m.modify.marks.length) || m.modify.overall))
+      ? (() => {
+          const mks = (m.modify.marks || []).slice(0, 4);
+          const items = mks.map((mk, i) => `<span class="chat-user-imgs-ins"><b>${i + 1}.</b> ${esc(String(mk.instruction || '').slice(0, 30))}</span>`).join('');
+          const overall = m.modify.overall ? `<span class="chat-user-imgs-ins"><b>整体：</b>${esc(String(m.modify.overall).slice(0, 30))}</span>` : '';
+          return `<span class="chat-user-imgs-inslist">${items}${overall}</span>`;
+        })()
+      : '';
     return `<article class="chat-bubble ${ai?'is-ai':'is-user'} ${m.error?'is-err':''}" data-msg-id="${esc(m.id)}">
       <header class="chat-role">${ai?icon(Sparkles):''}<span>${ai?esc(m.model || '助手'):'你'}</span>
         ${ai&&!m.streaming&&m.content&&m.ok!==false&&!m.stopped&&!m.error?'<small>已完成</small>':''}
       </header>
       ${ai?`<div class="chat-tool-slot">${m.streaming ? renderLiveSteps(m) : renderProcessDrawer(m)}</div>`:''}
       ${m.files?.length?`<div class="chat-attachments">${chips(m.files)}</div>`:''}
-      ${!ai && Array.isArray(m.images) && m.images.length ? `<div class="chat-user-imgs" data-modify-msg="${esc(m.id)}">${m.images.map((u, i) => `<img src="${esc(u)}" alt="标记截图 ${i + 1}" data-img-idx="${i}">`).join('')}${m.modify ? '<span class="chat-user-imgs-hint">点图看大图与每处修改指令</span>' : ''}</div>` : ''}
+      ${!ai && Array.isArray(m.images) && m.images.length ? `<div class="chat-user-imgs" data-modify-msg="${esc(m.id)}">${m.images.map((u, i) => `<img src="${esc(u)}" alt="标记截图 ${i + 1}" data-img-idx="${i}">`).join('')}${m.modify ? `<span class="chat-user-imgs-hint">点图看大图与每处修改指令</span>${modifyMetaHtml}` : ''}</div>` : ''}
       ${!ai && Array.isArray(m.mentions) && m.mentions.length ? `<div class="chat-user-mentions">${m.mentions.map(mt => `<span>@${esc(mt.title || '')}</span>`).join('')}</div>` : ''}
       <div class="chat-msg-text ${ai?'is-md':''}">${ai ? ((m.content ? renderChatMarkdown(m.content, { streaming: !!m.streaming, images: imagesOnNow() }) : esc(m.streaming && !hasLiveSteps(m) ? streamingPlaceholder : '')) + (Array.isArray(m.svgPreviews) ? m.svgPreviews.map(sv => renderStandaloneSvgCard(sv.content, sv.name)).join('') : '')) : renderUserText(m.content || '')}</div>
       ${ai ? `<div class="chat-deliverables">${renderToolCards(m.toolCards)}${renderSavedFileCards(m)}</div>` : ''}
@@ -4615,6 +4712,33 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           if (visible(st,t)) controls(getRoot(),st,t);
           const recentImages = (t?.messages || []).slice().reverse().find(m => m.role === 'user' && Array.isArray(m.files) && m.files.some(f => f?.kind === 'image'))?.files?.filter(f => f?.kind === 'image') || [];
           hook.imageFiles = recentImages;
+          // 图片修改器 edit_image 未指定图片时：取对话里最近一张图（上一轮生成的 AI 图 / 回复里的配图 / 用户消息里的截图）
+          hook.getLastChatImage = () => {
+            const msgs = t?.messages || [];
+            for (let i = msgs.length - 1; i >= 0; i--) {
+              const m = msgs[i];
+              if (!m || m === reply) continue;
+              if (m.role === 'assistant') {
+                const cards = Array.isArray(m.toolCards) ? m.toolCards : [];
+                for (let j = cards.length - 1; j >= 0; j--) {
+                  const c = cards[j];
+                  if (c && c.kind === 'image' && typeof c.dataUrl === 'string' && c.dataUrl) return c.dataUrl;
+                }
+                const mm = String(m.content || '').match(/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/);
+                if (mm) return mm[1];
+              } else if (m.role === 'user') {
+                if (Array.isArray(m.images) && m.images.length) {
+                  const u = m.images[m.images.length - 1];
+                  if (typeof u === 'string' && /^data:image\//i.test(u)) return u;
+                }
+                if (Array.isArray(m.files) && m.files.length) {
+                  const f = m.files.slice().reverse().find(x => x && x.kind === 'image');
+                  if (f?.id) return { fileId: f.id };
+                }
+              }
+            }
+            return '';
+          };
           // 提取当前会话中最近一条实质性助手长回复（跳过 stopped/error/当前气泡以及纯短回执），供 save_file 零损导出完整原文
           const prevAssistantCandidates = (t?.messages || [])
             .filter(m => m !== reply && m.role === 'assistant' && !m.stopped && !m.streaming && !m.error && String(m.content || '').trim().length >= 200);

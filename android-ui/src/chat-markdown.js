@@ -207,6 +207,26 @@ function renderTextBlocks(blockText) {
       continue;
     }
 
+    // 独立成行的图片：默认 1~2 张横排（1 张通栏；2 张两列；更多按每行 2 张排，不做 3 张以上横向拼图）
+    if (allowImages && /^!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)$/.test(trimmed)) {
+      const IMG_LINE_RE = /^!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)$/;
+      const imgs = [];
+      let j = i;
+      while (j < lines.length && imgs.length < 6) {
+        const t = lines[j].trim();
+        if (IMG_LINE_RE.test(t)) { imgs.push(t); j++; continue; }
+        let k = j + 1;
+        while (k < lines.length && !lines[k].trim()) k++;
+        if (k < lines.length && IMG_LINE_RE.test(lines[k].trim())) { j = k; continue; }
+        break;
+      }
+      if (imgs.length) {
+        out.push(`<div class="md-img-grid cols-${imgs.length === 1 ? 1 : 2}">${imgs.map(m => renderInline(m)).join('')}</div>`);
+        i = j;
+        continue;
+      }
+    }
+
     // Paragraph (group consecutive plain lines)
     const para = [line];
     i++;
@@ -214,6 +234,7 @@ function renderTextBlocks(blockText) {
       const nxt = lines[i].trim();
       if (!nxt || /^(#{1,6}\s+|[-*+•]\s+|\d+[.)]\s+|>\s?|-{3,}|\*{3,}|_{3,})/.test(nxt)) break;
       if (nxt.includes('|') && i + 1 < lines.length && isTableSepLine(lines[i + 1])) break;
+      if (allowImages && /^!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)$/.test(nxt)) break;
       para.push(lines[i]);
       i++;
     }
@@ -223,6 +244,64 @@ function renderTextBlocks(blockText) {
 }
 
 let htmlFrameSeq = 0;
+
+// iframe 内双指捏合缩放（HTML / SVG 预览）：缩放围绕双指中点，放大后单指拖动平移，双击缩放态复位
+const HTML_PINCH_ZOOM_JS = `(function(){
+  try{
+    var body=document.body; if(!body) return;
+    var s=1,tx=0,ty=0,s0=1,tx0=0,ty0=0,d0=0,m0=null,pan0=null,lastTap=0;
+    function apply(){ body.style.transformOrigin='0 0'; body.style.transform=(s!==1||tx||ty)?('translate('+tx+'px,'+ty+'px) scale('+s+')'):''; document.documentElement.style.overflow=(s>1.02)?'hidden':''; }
+    function clamp(){
+      var vw=window.innerWidth||360, vh=window.innerHeight||640;
+      var sw=vw*s, ch=Math.max(vh, body.scrollHeight||0)*s;
+      if(s<=1.02){ tx=0; ty=0; return; }
+      tx=Math.min(0, Math.max(vw-sw, tx));
+      ty=Math.min(0, Math.max(Math.min(vh, vh-ch), Math.min(0, ty)));
+    }
+    function reset(){ s=1; tx=0; ty=0; apply(); }
+    function dist(a,b){ var dx=a.clientX-b.clientX, dy=a.clientY-b.clientY; return Math.sqrt(dx*dx+dy*dy)||1; }
+    function mid(a,b){ return {x:(a.clientX+b.clientX)/2, y:(a.clientY+b.clientY)/2}; }
+    document.addEventListener('touchstart', function(e){
+      if(e.touches.length===2){
+        s0=s; tx0=tx; ty0=ty; d0=dist(e.touches[0],e.touches[1]); m0=mid(e.touches[0],e.touches[1]); pan0=null;
+      } else if(e.touches.length===1){
+        var t=e.touches[0], now=Date.now();
+        if(now-lastTap<280 && s>1.05){ reset(); lastTap=0; if(e.cancelable) e.preventDefault(); return; }
+        lastTap=now;
+        if(s>1.02){ pan0={x:t.clientX, y:t.clientY, tx:tx, ty:ty}; }
+        else pan0=null;
+      }
+    }, {passive:false});
+    document.addEventListener('touchmove', function(e){
+      if(e.touches.length===2 && m0){
+        if(e.cancelable) e.preventDefault();
+        var d=dist(e.touches[0],e.touches[1]), m=mid(e.touches[0],e.touches[1]);
+        var ns=Math.max(1, Math.min(5, s0*d/d0));
+        var k=ns/s0;
+        s=ns; tx=m.x-k*(m0.x-tx0); ty=m.y-k*(m0.y-ty0); clamp(); apply();
+      } else if(e.touches.length===1 && pan0 && s>1.02){
+        if(e.cancelable) e.preventDefault();
+        var t=e.touches[0];
+        tx=pan0.tx+(t.clientX-pan0.x); ty=pan0.ty+(t.clientY-pan0.y); clamp(); apply();
+      }
+    }, {passive:false});
+    function end(e){
+      if(e.touches.length<2){ d0=0; m0=null; }
+      if(e.touches.length===0){ pan0=null; if(s<1.03) reset(); }
+    }
+    document.addEventListener('touchend', end, {passive:true});
+    document.addEventListener('touchcancel', end, {passive:true});
+  }catch(err){}
+})();`;
+
+// 给独立 HTML 文档补上双指捏合缩放脚本（导出预览 / 交付物 HTML 预览用）
+export function withHtmlPinchZoom(doc) {
+  const html = String(doc || '');
+  if (!html || /data-pocket-pinch-zoom/.test(html)) return html;
+  const tag = `<script data-pocket-pinch-zoom="1">${HTML_PINCH_ZOOM_JS}<\/script>`;
+  if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${tag}</body>`);
+  return html + tag;
+}
 
 function buildHtmlSrcdoc(code, isSvg, frameId) {
   const resizeScript = `<script>(function(){var id=${JSON.stringify(frameId)};function send(){try{var b=document.body;if(!b)return;var h=Math.ceil(b.getBoundingClientRect().height||0);var ch=b.children;var maxB=0;for(var i=0;i<ch.length;i++){var r=ch[i].getBoundingClientRect();if(r.height>0&&r.bottom>maxB)maxB=r.bottom;}if(maxB>0&&maxB<h)h=Math.ceil(maxB);if(h<=0)h=Math.ceil(b.scrollHeight||0);if(h>0)parent.postMessage({type:'pocket-html-height',id:id,height:h},'*');}catch(e){}}window.addEventListener('load',function(){send();setTimeout(send,180);setTimeout(send,600);});if(window.ResizeObserver){try{new ResizeObserver(send).observe(document.body||document.documentElement);}catch(e){}}setTimeout(send,80);})();<\/script>`;
@@ -250,7 +329,7 @@ function buildHtmlSrcdoc(code, isSvg, frameId) {
 
 function renderHtmlCard(code, isSvg) {
   const frameId = `ph-${++htmlFrameSeq}`;
-  const srcdoc = escHtml(buildHtmlSrcdoc(code, isSvg, frameId));
+  const srcdoc = escHtml(withHtmlPinchZoom(buildHtmlSrcdoc(code, isSvg, frameId)));
   const label = isSvg ? 'SVG 预览' : 'HTML 预览';
   return `<div class="md-html-card" data-lang="${isSvg ? 'svg' : 'html'}">`
     + `<div class="md-html-head">`
@@ -276,7 +355,7 @@ export function renderStandaloneSvgCard(code, title = '') {
   const src = String(code || '').trim();
   if (!/<svg[\s>]/i.test(src)) return '';
   const frameId = `ph-${++htmlFrameSeq}`;
-  const srcdoc = escHtml(buildHtmlSrcdoc(src, true, frameId));
+  const srcdoc = escHtml(withHtmlPinchZoom(buildHtmlSrcdoc(src, true, frameId)));
   const label = `SVG 预览${title ? ' · ' + title : ''}`;
   return `<div class="md-html-card" data-lang="svg">`
     + `<div class="md-html-head">`
