@@ -107,8 +107,12 @@ async function main() {
     await checkLocked('lake');
     await checkLocked('honey');
     const projectTools=await send('craft','查看项目文件',['list_files']);
-    for(const name of ['read_file','grep','write_file','apply_patch','list_files','open_app_tool']) assert.ok(projectTools.includes(name),`project tool missing ${name}`);
-    for(const name of ['build_app','run_adb','logcat','screencap']) assert.ok(!projectTools.includes(name),`project folder exposed unrelated tool ${name}`);
+    for(const name of ['read_file','grep','write_file','apply_patch','list_files','open_app_tool','build_app','generate_image']) assert.ok(projectTools.includes(name),`project tool missing ${name}`);
+    for(const name of ['run_adb','logcat','screencap']) assert.ok(!projectTools.includes(name),`project folder exposed unrelated tool ${name}`);
+    // 未开启开发工具时，HTML 轻应用打包（build_app）仍应常驻可用（修：模型工具箱里没有打包工具）
+    const packTools=await send('craft','把这个 HTML 轻应用打包成 APK',['build_app']);
+    assert.ok(packTools.includes('build_app'),'build_app should be available without dev tools');
+    assert.ok((await page.evaluate(()=>window.ran)).includes('build_app'),'build_app call should pass authorization without dev tools');
     assert.match(payloads.at(-1).messages[0].content,/\/storage\/emulated\/0\/测试项目/);
     await page.locator('#chat-more-btn').click();
     await page.locator('#chat-new-btn').click();

@@ -1,9 +1,18 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.16.1';
+export const APP_VERSION = '5.16.2';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.16.2',
+    date: '2027-01-01',
+    title: '轻应用直接打包 APK 修复',
+    items: [
+      '修复在对话里说「把 HTML 小游戏打包成 APK」时助手找不到打包工具的问题：无需再手动开启开发工具，直接对话即可把项目里的网页应用打包成独立 APK，并调起系统安装确认；',
+      '生成图片并指定保存到项目文件夹时不再依赖开发工具开关，打包用的图标等图片可直接保存到工作区或项目文件夹。'
+    ]
+  },
   {
     version: '5.16.1',
     date: '2027-01-01',

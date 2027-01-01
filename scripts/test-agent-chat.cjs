@@ -427,14 +427,19 @@ async function main(){
       const settledRequests=requests.length;
       await page.locator('#chat-list-btn').click();
       await page.locator('#chat-sched-entry').click();
-      const remove=page.locator('#chat-sched-panel [data-del]');
+      await page.locator('#sched-page-modal [data-card]').click();
+      const detail=page.locator('.sched-detail-modal');
+      const remove=detail.locator('[data-detail-del]');
       await remove.click();
-      await page.waitForFunction(()=>document.querySelector('#chat-sched-panel [data-del]')?.disabled===false);
-      assert.equal(await remove.count(),1);
+      await page.locator('.action-dialog [data-accept]').click();
+      await page.waitForFunction(()=>document.querySelector('.sched-detail-modal [data-detail-del]')?.disabled===false);
+      assert.equal(await page.locator('#sched-page-modal [data-card]').count(),1);
       await page.evaluate(()=>window.allowCancel=true);
       await remove.click();
-      await remove.waitFor({state:'detached'});
-      await page.locator('#home-sched-card .is-empty').waitFor({state:'attached'});
+      await page.locator('.action-dialog [data-accept]').click();
+      await detail.waitFor({state:'detached'});
+      await page.locator('#sched-page-modal .sched-empty').waitFor({state:'attached'});
+      assert.equal(await page.locator('#sched-page-modal [data-card]').count(),0);
       assert.equal(requests.length,settledRequests);
       await page.evaluate(async()=>{
         const seen=[];
