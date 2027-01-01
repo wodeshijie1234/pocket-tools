@@ -388,3 +388,5 @@ html[data-mode=dark] .ws-btn.is-danger{color:#f87171}
 .brain-form > header h2{margin:0}
 .brain-form > header button{background:var(--paper);color:var(--accent);box-shadow:var(--rim);border-radius:50%;width:38px;height:38px;flex:none;font-size:20px;line-height:1}
 .brain-form > header button:active{transform:none}
+
+.pers-label strong .sys-help-dot{margin-left:5px;vertical-align:middle;position:relative;top:-1px;display:inline-flex}

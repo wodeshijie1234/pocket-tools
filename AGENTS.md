@@ -52,6 +52,7 @@
 - html_to_pptx v2：离屏 iframe 真实布局 + 逐元素 DOM 几何映射（背景/圆角/边框/字号字色/图片与 SVG 光栅/整页底图），转出的 PPT 与 HTML 预览一致，文字仍可编辑；失败回落旧版文本抽取。
 - 追问澄清 `ask_user`：关键不确定项在输入框上方弹窗——单卡片支持 1~3 个问题（n/m 翻题、候选项/自定义输入、一次提交全部答复，3 分钟超时兜底），答复作为工具结果回传模型继续；只读名单可用；呈现规范限定 ≤2 次/轮。
 - 联网查证预算：搜索类工具累计 8 次触顶 → 工具表移除搜索类 + 催办「立即开始产出」；防 PPT/文档类请求被反复搜索拖死（原 32 次搜索空手而归 → 16 次内产出文件）。
+- 个性化页：所有条目的说明文字已收进标题圆圈「?」（`AGENT_HELP` persName/persStyle/persStarters/persInstructions/persPersona/persMemory 六组文案，弹窗展示），页面默认不再平铺说明；改版时别再把小字说明加回来（用户反复强调的「老毛病」）。
 - 生图：`generate_image` 默认/优先用「模型配置」启用的生图模型（`runGenerateImage` 读站点 imageGen*；probeHttp maxBodyBytes=16MB 修复 b64 响应被 512KB 截断导致「生图响应解析失败」；可选 model 仅用户明确指定时覆盖）。
 - 交付规范块：`composeAgentBlock` 内的「交付规范｜系统内置默认」（PPT 先 HTML 再 html_to_pptx；Excel 用 save_file(xlsx) + 真公式 + `## sheet:` 分表 + theme；解压→read_office；不打印源码/CSV；招标分析模板；read_office 大文档 20000 字指引）。
 - 常驻交付工具：write_file / list_files / html_to_pptx / extract_archive / read_office / manage_skill（`tool-policy.js` 不在 DEV 名单即常驻）。

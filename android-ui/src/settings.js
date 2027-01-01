@@ -135,7 +135,13 @@ const AGENT_HELP = {
   projects: { title: '本地项目文件夹', body: '在侧边栏「对话」里新建项目并指定手机上的任意文件夹作为项目根。\n项目组下的话题，其文件读写、生图保存、检查点与轻应用打包都以该文件夹为根。\n需先在系统设置里打开「所有文件访问权限」。' },
   mcp: { title: 'MCP 服务器（远程工具）', body: '每行填一个「名称=https://example.com/mcp」，保存后对话时会自动读取对方工具列表并由助手按需调用（支持 JSON 与 SSE 响应）。\n未填写或连不上时静默跳过，不影响正常对话。需 https 或允许跨域的地址，只填写你信任的服务器。' },
   workspace: { title: '技能、规则与记忆', body: '这三项都放在工作副本根目录里，助手可读写：\n· AGENTS.md / CLAUDE.md：项目规则（自动带入对话）\n· skills/<名称>/SKILL.md：技能包（按需加载）\n· MEMORY.md：长期记忆（跨会话保留）' },
-  capabilities: { title: '能力与反馈', body: '查看已实现与规划中的 Agent 能力清单，提交功能建议或 Bug 反馈。' }
+  capabilities: { title: '能力与反馈', body: '查看已实现与规划中的 Agent 能力清单，提交功能建议或 Bug 反馈。' },
+  persName: { title: '称呼与名字', body: '「助手对你的称呼」：对话里助手怎么称呼你。\n「助手的名字」：你想怎么叫这个助手。\n改完立刻生效，之后的回复与任务都会用新的称呼。' },
+  persStyle: { title: '回复风格', body: '选择助手回复的默认语气（如务实直接、轻松活泼等）。\n只影响表达方式，不影响助手能做什么事；在对话里临时提出「说得简短点/详细点」也随时覆盖它。' },
+  persStarters: { title: '首页任务推荐', body: '开启后，对话首页欢迎区会展示 4 张任务示例卡片（查短信汇总、画动画、设定时提醒、AI 热榜），点一下即可填入输入框。\n关闭后首页只保留问候语，保持清爽。' },
+  persInstructions: { title: '给助手的指令', body: '写下你希望助手一直遵守的要求——每次对话和任务都会默认生效，相当于长期的「工作要求」。\n已预置一份适合手机智能体的默认内容，可直接修改或清空；个人偏好（语气、格式、业务约定）都可以写在这里。\n内容存在本机，不会上传到除了对话模型以外的任何地方。' },
+  persPersona: { title: '人设设定', body: '设定助手的身份、性格与表达风格，对所有回复生效。\n已预置一份适合手机智能体的默认内容，可直接修改或清空；人设与「给助手的指令」叠加生效，冲突时指令优先。' },
+  persMemory: { title: '长期记忆', body: '跨会话保存的重要信息与结论，助手在对话中会参考这些记忆。\n每条记忆一行、以「- [日期]」开头；可随时查看、编辑或删除。清空即遗忘。' }
 };
 const helpDot = (key) => `<button type="button" class="sys-help-dot is-btn" data-sys-help="${escAttr(key)}" aria-label="说明">?</button>`;
 function showVoiceHelpDialog(topic) {
@@ -287,12 +293,13 @@ function brainPage() {
 function personalizePage() {
   const per = loadPersonalize();
   const starters = prefs().starters !== false;
-  const textBlock = (key, title, desc, placeholder, value) => `
+  const helps = key => helpDot(key);
+  const textBlock = (key, title, helpKey, placeholder, value) => `
     <section class="sys-section pers-section">
       <h3 class="chengkong-section">${title}</h3>
       <div class="chengkong-group pers-card" data-pers-card="${key}">
         <div class="pers-row pers-row-head">
-          <span class="pers-label"><strong>${title}</strong><small>${desc}</small></span>
+          <span class="pers-label"><strong>${title}${helps(helpKey)}</strong></span>
           <button type="button" class="pers-edit-btn" data-pers-edit="${key}">编辑</button>
         </div>
         <textarea class="pers-textarea" id="pers-${key}" rows="5" maxlength="4000" readonly placeholder="${escAttr(placeholder)}">${escAttr(value)}</textarea>
@@ -305,32 +312,32 @@ function personalizePage() {
   return [
     `<section class="sys-section pers-section"><div class="chengkong-group pers-card">
       <div class="pers-row">
-        <span class="pers-label"><strong>助手对你的称呼</strong><small>对话里助手怎么称呼你</small></span>
-        <input type="text" class="pers-input" id="pers-user-name" maxlength="20" placeholder="例如：大支佬" value="${escAttr(per.userName)}" autocomplete="off" />
+        <span class="pers-label"><strong>助手对你的称呼${helps('persName')}</strong></span>
+        <input type="text" class="pers-input" id="pers-user-name" maxlength="20" placeholder="例如：大支佬" value="${escAttr(per.userName)}" autocomplete="off" aria-label="助手对你的称呼" />
       </div>
       <div class="pers-row">
-        <span class="pers-label"><strong>助手的名字</strong><small>你想怎么叫这个助手</small></span>
-        <input type="text" class="pers-input" id="pers-assistant-name" maxlength="20" placeholder="例如：口袋" value="${escAttr(per.assistantName)}" autocomplete="off" />
+        <span class="pers-label"><strong>助手的名字${helps('persName')}</strong></span>
+        <input type="text" class="pers-input" id="pers-assistant-name" maxlength="20" placeholder="例如：口袋" value="${escAttr(per.assistantName)}" autocomplete="off" aria-label="助手的名字" />
       </div>
     </div></section>`,
     `<section class="sys-section pers-section"><div class="chengkong-group pers-card">
       <div class="pers-row">
-        <span class="pers-label"><strong>回复风格</strong><small>选择助手回复的默认语气。</small></span>
+        <span class="pers-label"><strong>回复风格${helps('persStyle')}</strong></span>
         <select class="pers-select" id="pers-style" aria-label="回复风格">${REPLY_STYLES.map(([id, name]) =>
           `<option value="${id}" ${per.replyStyle === id ? 'selected' : ''}>${name}</option>`).join('')}</select>
       </div>
     </div></section>`,
     `<section class="sys-section pers-section"><div class="chengkong-group pers-card">
       <div class="pers-row">
-        <span class="pers-label"><strong>首页任务推荐</strong><small>在对话首页的欢迎区展示任务示例，帮助你快速开始。</small></span>
+        <span class="pers-label"><strong>首页任务推荐${helps('persStarters')}</strong></span>
         <button type="button" role="switch" aria-checked="${starters}" data-switch="starters" class="sys-toggle-hit" aria-label="首页任务推荐"><i class="sys-toggle"></i></button>
       </div>
     </div></section>`,
-    textBlock('instructions', '给助手的指令', '写下你希望助手一直遵守的要求，之后每次对话和任务都会默认生效。已预置一份适合手机智能体的默认内容，可直接修改或清空。',
+    textBlock('instructions', '给助手的指令', 'persInstructions',
       '例如：回答先给结论再给理由；不要用感叹号；代码注释用中文；涉及金额一律用人民币。', per.instructions),
-    textBlock('persona', '人设设定', '设定助手的身份、性格与表达风格，对所有回复生效。已预置一份适合手机智能体的默认内容，可直接修改或清空。',
+    textBlock('persona', '人设设定', 'persPersona',
       '例如：你叫「口袋」，是一名务实、直接的手机助手，说话简短，不确定的事会直说不知道。', per.persona),
-    textBlock('memory', '长期记忆', '跨会话保存的重要信息与结论，可随时查看和修改。',
+    textBlock('memory', '长期记忆', 'persMemory',
       '例如：\n- [2026-12-30] 用户希望文档默认朴素格式，不要花哨装饰', '')
   ].join('');
 }
