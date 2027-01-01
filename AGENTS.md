@@ -44,6 +44,7 @@
 - 对话图片保存/分享：联网配图（`.md-img-wrap` 右下角）、AI 生成图卡片底部、大图预览弹窗标题栏均加「保存 / 分享」；原生 `DocStudioPlugin.saveImageDataToGallery / shareImageData`（base64 直写相册 / 系统分享），前端 `saveOrShareChatImage` 统一（dataURL 直用、http 图下载）。
 - 信息图/方案图：内置技能 `infographic-svg`（360 宽竖屏规范：人员/组织架构、系统架构分层、业务流程图/泳道/闭环、时间线、金字塔、漏斗、四象限、对比、KPI 信息图）；SVG/HTML 预览卡片高度上限 1600px；`renderStandaloneSvgCard` + `refreshSvgPreviews`（write_file / apply_patch 产出 .svg 时自动读回并在回复里渲染「SVG 预览」卡片）。
 - 修改模式修复：`mark-editor`/底部输入区按 visualViewport 避让键盘；框选坐标屏幕↔本地换算修复横屏/缩放蚂蚁线错位（旋转重画、PPT 缩放页宽度自适应）；已发修改消息气泡直接列每处指令+整体要求（`.chat-user-imgs-inslist`），PPT 快照失败回退底图。
+- 话题状态灯规则：回复完成/中断仅当用户已不在该会话内才标 绿/红；停留在会话内（含开侧栏看进度）不亮灯（蓝点仅生成中 pending 态）；点进话题或回到会话页面清灯。
 - HTML/SVG 预览双指捏合缩放：`HTML_PINCH_ZOOM_JS`/`withHtmlPinchZoom` 注入预览 iframe（气泡卡片/全屏/产出物查看器；修改模式不注入）。
 - 回复配图排版：连续图片聚合 `.md-img-grid`（1 张通栏、2 张并排、多张每行 2 张）；提示词默认 1~2 张。
 - Excel 公式解析：`SpreadsheetWriter.parseCsv` 支持未加引号公式（按括号深度吸逗号 + 公式内引号字符串），修复 `=ROUND(...)`/`=IF(...)` 被逗号切碎导致整表错列挤在一起。

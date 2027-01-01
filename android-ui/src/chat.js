@@ -257,9 +257,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
         reply.stopped=true;
         reply.totalMs=Math.round(performance.now()-run.started);
         reply.doneAt=clockTime(Date.now());
-        // 话题状态灯：中断（点停止/被新消息打断）= 红点；删除/清空话题的丢弃不标记
+        // 话题状态灯：中断（点停止/被新消息打断）= 红点——仅当用户已不在该会话内；
+        // 还停在会话里点停止的不亮灯；删除/清空话题的丢弃不标记
         if (!discarded && t) {
-          t.dot = 'fail';
+          if (!visible(st, t)) t.dot = 'fail';
           try { save(); } catch { /* ignore */ }
           notifyThreadsChanged();
         }
@@ -532,9 +533,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       await executePhoneGoal(st, goal, replyMsg, run);
     } finally {
       if (pending.get(t.id) === run) pending.delete(t.id);
-      // 话题状态灯：直连手机助手任务结束（完毕=绿 / 中断失败=红）
+      // 话题状态灯：直连手机助手任务结束（完毕=绿 / 中断失败=红）；没离开当前会话不亮灯
       if (t.messages.includes(replyMsg)) {
-        t.dot = (replyMsg.stopped || replyMsg.error || replyMsg.ok === false) ? 'fail' : 'done';
+        if (visible(st, t)) { if (t.dot) t.dot = ''; }
+        else t.dot = (replyMsg.stopped || replyMsg.error || replyMsg.ok === false) ? 'fail' : 'done';
         try { save(); } catch { /* ignore */ }
       }
       notifyThreadsChanged();
@@ -4923,8 +4925,10 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           reply.streaming=false;
           reply.totalMs ??= Math.round(performance.now() - startedAt);
           reply.doneAt ||= clockTime(Date.now());
-          // 话题列表状态灯：回复完毕=绿(done)；中断/失败=红(fail)；点进话题后清掉
-          t.dot = (reply.stopped || reply.error || reply.ok === false) ? 'fail' : 'done';
+          // 话题列表状态灯：回复完毕=绿(done)；中断/失败=红(fail)；点进话题后清掉。
+          // 用户没离开过当前会话（回复完成时仍停留在本话题）→ 不亮灯。
+          if (visible(st, t)) { if (t.dot) t.dot = ''; }
+          else t.dot = (reply.stopped || reply.error || reply.ok === false) ? 'fail' : 'done';
           save();
           if (visible(st,t)) updateReply(getRoot(),reply);
           // 回复里写出的 SVG 文件（write_file / apply_patch）自动渲染成「SVG 预览」卡片
@@ -5028,6 +5032,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
 
   function bind(root,st) {
     const t=current(st), d=draft(t);
+    // 回到当前会话页面：清掉该话题的状态灯（若此前离开过会话才标了灯）
+    if (t && t.dot) { t.dot = ''; try { save(); } catch { /* ignore */ } }
     const $=s=>root.querySelector(s);
     const input=$('#relay-chat-input');
     const list=$('#relay-chat-scroll');
