@@ -262,15 +262,16 @@ export const CHAT_TOOL_SCHEMAS = [
     type: 'function',
     function: {
       name: 'ask_user',
-      description: '向用户追问澄清关键不确定项（影响方案走向、报价、结构，缺了没法继续的决策）。系统会在输入框上方弹出选择框，用户选择候选项或自定义输入后你再继续。一次只问一个问题，附 2~4 个候选项；小事不要追问（用【待填】占位），同一轮追问不要超过 2 次。',
+      description: '向用户追问澄清关键不确定项（影响方案走向、报价、结构，缺了没法继续的决策）。系统会在输入框上方弹出卡片：单卡片可含多个问题（n/m 翻页），用户逐题选择候选项或自定义输入后一次性提交，你再继续。每个问题附 2~4 个候选项；一次最多 3 个问题；小事不要追问（用【待填】占位），同一轮追问不要超过 2 次。',
       parameters: {
         type: 'object',
         properties: {
-          question: { type: 'string', description: '要确认的问题：一句话说清背景与影响' },
-          options: { type: 'array', items: { type: 'string' }, description: '2~4 个候选项，每项 ≤12 字，覆盖最常见的几种做法' },
+          questions: { type: 'array', description: '要确认的问题列表（1~3 个，单卡片逐题作答、一次提交）', items: { type: 'object', properties: { question: { type: 'string', description: '要确认的问题：一句话说清背景与影响' }, options: { type: 'array', items: { type: 'string' }, description: '2~4 个候选项，每项 ≤12 字' }, placeholder: { type: 'string', description: '自定义输入占位提示（可选）' } }, required: ['question'] } },
+          question: { type: 'string', description: '只问一个问题时用：要确认的问题' },
+          options: { type: 'array', items: { type: 'string' }, description: '只问一个问题时用：2~4 个候选项' },
           placeholder: { type: 'string', description: '自定义输入框的占位提示（可选）' }
         },
-        required: ['question']
+        required: []
       }
     }
   },
@@ -927,7 +928,7 @@ export const FALLBACK_TOOL_PROMPT = [
   '<<<TOOL_CALL>>>{"name":"工具名","arguments":{...}}<<<END_TOOL_CALL>>>',
   '禁止输出 <tool_calls>、<invoke>、<parameter> 等 XML/HTML 标签来调用工具；只能使用上面的 <<<TOOL_CALL>>> 格式，或系统提供的原生工具调用。',
   '禁止输出「[已调用工具]」之类的占位文字冒充工具调用；要执行操作必须真的发出工具调用，否则直接给出最终答复。',
-  '工具清单：get_current_time()、web_search(query)、search_images(query,count)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size,model)（默认用模型配置里启用的生图模型，仅用户明确指定其他模型时才填 model）、edit_image(prompt,image,size,model)（AI 改图：按文字修改已有图片，需生图模型支持图片编辑）、ask_user(question,options)（关键不确定项弹窗追问：一次一个问题+候选项，用户答复后继续）、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)、html_to_pptx(path,out)、extract_archive(path,to,password)、read_image(path)、pptx_insert_slides(path,after,out,slides)、pptx_replace_slides(path,replaces,out)、screen_session(title,ops,width,height,background,caption)、build_app(path,name,icon,install)。',
+  '工具清单：get_current_time()、web_search(query)、search_images(query,count)、fetch_webpage(url)、search_github_ai(query)、parse_watermark_free(url)、search_cinema(keyword)、generate_image(prompt,size,model)（默认用模型配置里启用的生图模型，仅用户明确指定其他模型时才填 model）、edit_image(prompt,image,size,model)（AI 改图：按文字修改已有图片，需生图模型支持图片编辑）、ask_user(questions|[question,options])（关键不确定项弹窗追问：单卡片可含 1~3 个问题，n/m 翻题，逐题作答一次提交）、check_service_monitor()、manage_countdown(action,title,date,repeat)、generate_qrcode(text,wifiSsid,wifiPass)、manage_scoreboard(action,player,delta,players)、open_app_tool(tool)、save_file(filename,content,docType,openAfter,shareAfter)、control_phone(goal,mode)、read_office(path)、schedule_task(goal,time,delayMinutes,type,repeat)、delete_scheduled_task(action,id,match)、manage_thread(action,threadId,title,projectName)、load_skill(name)、manage_skill(action,query,name)、diagnose_app(q,minutes)、save_memory(action,note,id,match,text)、todo_write(todos)、html_to_pptx(path,out)、extract_archive(path,to,password)、read_image(path)、pptx_insert_slides(path,after,out,slides)、pptx_replace_slides(path,replaces,out)、screen_session(title,ops,width,height,background,caption)、build_app(path,name,icon,install)。',
   '注意：只有确实需要工具时才输出工具块；拿到工具结果后再用自然简洁的中文总结给用户。回复正文只写给用户的结论，禁止在正文里输出「工具调用结果」标题或复述/粘贴工具返回的 JSON、字段、XML、日志。',
   '要生成文件（HTML 幻灯片、Excel 的 CSV 等）把内容放进工具参数直接落盘，不要在回复正文里贴完整源码或大段表格数据。',
   '若已开启开发工具，遵守 DEV_TOOL_GUARD_PROMPT：只改工作副本；HTML/JS 轻应用用 build_app 打包并由用户确认安装；原生工程不自行编译安装。'
@@ -1880,20 +1881,34 @@ async function runEditImage(args, abortHook, opts = {}) {
   }
 }
 
-// ===== 追问澄清 ask_user：弹出让用户选择/自定义输入，答复作为工具结果回传给模型 =====
+// ===== 追问澄清 ask_user：弹出让用户逐题选择/自定义输入（单卡片多问题，一次提交），答复回传给模型 =====
 async function runAskUser(args, abortHook) {
-  const question = String(args.question || args.q || args.text || '').trim();
-  if (!question) return { ok: false, summary: '缺少追问内容', result: { error: 'question is required' } };
-  const rawOpts = Array.isArray(args.options) ? args.options : String(args.options || '').split(/[、;；\n]+/);
-  const options = rawOpts.map(x => String(x || '').trim()).filter(Boolean).slice(0, 4);
+  const normOpts = (raw) => (Array.isArray(raw) ? raw : String(raw || '').split(/[、;；\n]+/)).map(x => String(x || '').trim()).filter(Boolean).slice(0, 4);
+  let questions = [];
+  if (Array.isArray(args.questions) && args.questions.length) {
+    for (const q of args.questions.slice(0, 3)) {
+      const qt = String(q?.question || q?.q || q?.text || '').trim();
+      if (qt) questions.push({ question: qt, options: normOpts(q?.options).slice(0, 4), placeholder: String(q?.placeholder || '') });
+    }
+  }
+  const singleQ = String(args.question || args.q || args.text || '').trim();
+  if (!questions.length && singleQ) questions.push({ question: singleQ, options: normOpts(args.options).slice(0, 4), placeholder: String(args.placeholder || '') });
+  if (!questions.length) return { ok: false, summary: '缺少追问内容', result: { error: 'question/questions is required' } };
   if (typeof abortHook?.askUser !== 'function') return { ok: false, summary: '当前环境不支持追问弹窗', result: { ok: false, error: 'ask ui unavailable' } };
   let res;
-  try { res = await abortHook.askUser({ question, options, placeholder: String(args.placeholder || '') }, abortHook.cancelSignal); }
-  catch (e) { res = { answer: '', cancelled: true }; }
+  try { res = await abortHook.askUser({ questions }, abortHook.cancelSignal); }
+  catch (e) { res = { cancelled: true }; }
   if (!res || res.cancelled) return { ok: false, summary: '追问已取消', result: { ok: false, cancelled: true } };
-  const answer = String(res.answer || '').trim();
-  if (!answer) return { ok: false, summary: '用户跳过了追问', result: { ok: true, skipped: true, note: '用户未选择；请改用【待填】占位继续推进，不要再重复追问同一个问题' } };
-  return { ok: true, summary: `用户已确认：${answer.slice(0, 40)}`, result: { ok: true, question, answer, note: '这是用户刚刚在弹窗里确认的答复，请按此执行' }, card: { kind: 'ask', question, answer } };
+  const answers = Array.isArray(res.answers) ? res.answers : [];
+  const answered = answers.filter(x => String(x.answer || '').trim()).length;
+  if (!answered) return { ok: false, summary: '用户跳过了追问', result: { ok: true, skipped: true, note: '用户未作答；请改用【待填】占位继续推进，不要再重复追问同样的问题' } };
+  const brief = answers.filter(x => String(x.answer || '').trim()).map(x => x.answer).join('；');
+  return {
+    ok: true,
+    summary: `用户已确认 ${answered}/${questions.length} 个问题：${brief.slice(0, 60)}`,
+    result: { ok: true, answers, note: '以上是用户刚刚在弹窗里逐题确认的答复（answer 为空表示该题跳过，请用【待填】占位）；请按这些答复执行' },
+    card: { kind: 'ask', items: questions.map((q, i) => ({ question: q.question, answer: answers[i]?.answer || '' })) }
+  };
 }
 
 function runCheckServiceMonitor() {

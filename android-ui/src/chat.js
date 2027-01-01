@@ -906,46 +906,84 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       } catch { /* 推荐生成失败不影响对话 */ }
     })();
   }
-  // ===== 追问澄清弹窗：输入框上方弹出候选项 + 自定义输入，答复回传给模型继续 =====
+  // ===== 追问澄清弹窗：单卡片可含多个问题（n/m 翻题），逐题选择/自定义输入后一次提交 =====
   function askUserViaPop(payload, cancelSignal) {
     return new Promise((resolve) => {
       const rootEl = getRoot();
       const composer = rootEl?.querySelector('.relay-composer');
-      if (!composer) { resolve({ answer: '', skipped: true }); return; }
+      if (!composer) { resolve({ answers: [], skipped: true }); return; }
+      const questions = (Array.isArray(payload?.questions) && payload.questions.length
+        ? payload.questions
+        : [{ question: payload?.question || '', options: payload?.options || [], placeholder: payload?.placeholder || '也可以自己输入…' }]
+      ).map(q => ({ question: String(q.question || '').trim(), options: (Array.isArray(q.options) ? q.options : []).filter(Boolean).slice(0, 4), placeholder: String(q.placeholder || '也可以自己输入…') }));
+      if (!questions.length) { resolve({ answers: [], skipped: true }); return; }
       let done = false;
+      let idx = 0;
+      const answers = questions.map(() => '');
       const pop = document.createElement('div');
       pop.className = 'ask-pop';
-      const opts = (Array.isArray(payload?.options) ? payload.options : []).filter(Boolean).slice(0, 4);
-      pop.innerHTML = `<div class="ask-pop-head"><span class="ask-pop-tag">🤖 有个问题需要你确认</span><button type="button" class="ask-pop-skip">跳过</button></div>
-        <div class="ask-pop-q">${esc(payload?.question || '请选择')}</div>
-        ${opts.length ? `<div class="ask-pop-opts">${opts.map(o => `<button type="button" class="ask-pop-opt" data-opt="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : ''}
-        <div class="ask-pop-custom"><input type="text" class="ask-pop-input" placeholder="${esc(payload?.placeholder || '也可以自己输入…')}" /><button type="button" class="ask-pop-ok">确定</button></div>`;
       const finish = (val) => { if (done) return; done = true; cleanup(); resolve(val); };
       const cleanup = () => {
         window.removeEventListener('resize', place);
         window.removeEventListener('orientationchange', place);
         pop.remove();
       };
-      const onCancel = () => finish({ answer: '', cancelled: true });
+      const onCancel = () => finish({ cancelled: true });
       const place = () => {
         const r = composer.getBoundingClientRect();
         pop.style.left = Math.max(8, Math.min(window.innerWidth - (pop.offsetWidth || 320) - 8, r.left)) + 'px';
         pop.style.bottom = (window.innerHeight - r.top + 10) + 'px';
       };
-      pop.querySelector('.ask-pop-skip').onclick = () => finish({ answer: '', skipped: true });
-      for (const b of pop.querySelectorAll('.ask-pop-opt')) b.onclick = () => finish({ answer: b.dataset.opt || '', custom: false });
-      const inp = pop.querySelector('.ask-pop-input');
-      const submit = () => { const v = inp.value.trim(); if (!v) { inp.focus(); return; } finish({ answer: v, custom: true }); };
-      pop.querySelector('.ask-pop-ok').onclick = submit;
-      inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } };
+      const flushInput = () => {
+        const inp = pop.querySelector('.ask-pop-input');
+        if (inp) answers[idx] = inp.value;
+      };
+      const submitAll = () => {
+        flushInput();
+        finish({ answers: questions.map((q, i) => ({ question: q.question, answer: (answers[i] || '').trim() })) });
+      };
+      const render = () => {
+        const q = questions[idx];
+        const multi = questions.length > 1;
+        const optsHtml = q.options.length
+          ? `<div class="ask-pop-opts">${q.options.map(o => `<button type="button" class="ask-pop-opt${answers[idx] === o ? ' is-on' : ''}" data-opt="${esc(o)}">${esc(o)}</button>`).join('')}</div>`
+          : '';
+        pop.innerHTML = `<div class="ask-pop-head">
+            <span class="ask-pop-tag">🤖 有 ${questions.length} 个问题需要你确认</span>
+            ${multi ? `<span class="ask-pop-count">${idx + 1} / ${questions.length}</span>` : ''}
+            <button type="button" class="ask-pop-skip">跳过</button>
+          </div>
+          <div class="ask-pop-q">${esc((multi ? `${idx + 1}. ` : '') + q.question)}</div>
+          ${optsHtml}
+          <div class="ask-pop-custom"><input type="text" class="ask-pop-input" placeholder="${esc(q.placeholder)}" value="${esc(answers[idx] || '')}" /><button type="button" class="ask-pop-ok">${idx < questions.length - 1 ? '下一题' : '确定'}</button></div>
+          ${multi ? `<div class="ask-pop-nav"><button type="button" class="ask-pop-prev" ${idx === 0 ? 'disabled' : ''}>‹ 上一个问题</button><button type="button" class="ask-pop-submit" ${idx === questions.length - 1 ? '' : 'disabled'}>提交全部答复</button><button type="button" class="ask-pop-next" ${idx === questions.length - 1 ? 'disabled' : ''}>下一个问题 ›</button></div>` : ''}`;
+        pop.querySelector('.ask-pop-skip').onclick = () => finish({ skipped: true });
+        for (const b of pop.querySelectorAll('.ask-pop-opt')) b.onclick = () => {
+          answers[idx] = b.dataset.opt || '';
+          if (idx < questions.length - 1) { idx++; render(); } else { submitAll(); }
+        };
+        const inp = pop.querySelector('.ask-pop-input');
+        inp.oninput = () => { answers[idx] = inp.value; };
+        inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); if (idx < questions.length - 1) { flushInput(); idx++; render(); } else submitAll(); } };
+        pop.querySelector('.ask-pop-ok').onclick = () => { if (idx < questions.length - 1) { flushInput(); idx++; render(); } else submitAll(); };
+        const prev = pop.querySelector('.ask-pop-prev');
+        if (prev) prev.onclick = () => { flushInput(); idx = Math.max(0, idx - 1); render(); };
+        const next = pop.querySelector('.ask-pop-next');
+        if (next) next.onclick = () => { flushInput(); idx = Math.min(questions.length - 1, idx + 1); render(); };
+        const sub = pop.querySelector('.ask-pop-submit');
+        if (sub) sub.onclick = submitAll;
+        const inp2 = pop.querySelector('.ask-pop-input');
+        if (answers[idx] && inp2 && !inp2.value) inp2.value = answers[idx];
+        place();
+        try { inp2?.focus(); } catch { /* ignore */ }
+      };
       if (cancelSignal) cancelSignal.then(onCancel);
       window.addEventListener('resize', place);
       window.addEventListener('orientationchange', place);
       rootEl.appendChild(pop);
-      place();
-      setTimeout(place, 80);
-      // 超时兜底：3 分钟未响应按跳过处理（模型改用【待填】继续，不会卡死）
-      setTimeout(() => finish({ answer: '', timedOut: true }), 180000);
+      render();
+      // 超时兜底：3 分钟未提交按跳过处理（模型改用【待填】继续，不会卡死）
+      setTimeout(() => finish({ timedOut: true }), 180000);
     });
   }
   // 模型把 SVG 写成项目/工作副本文件（write_file / apply_patch）而不是直接贴 ```svg 时：
@@ -1961,11 +1999,13 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           <div class="chat-tool-card-foot">点图放大查看</div>
         </div>`;
       }
-      if (card.kind === 'ask' && card.question) {
+      if (card.kind === 'ask' && (card.question || Array.isArray(card.items))) {
+        const qa = Array.isArray(card.items)
+          ? card.items.map((it, i) => `<div class="chat-ask-q">${i + 1}. ${esc(it.question)}</div><div class="chat-ask-a"><b>用户答复：</b>${esc(it.answer || '（跳过）')}</div>`).join('')
+          : `<div class="chat-ask-q">${esc(card.question)}</div><div class="chat-ask-a"><b>用户答复：</b>${esc(card.answer || '（跳过）')}</div>`;
         return `<div class="chat-tool-card is-ask">
           <div class="chat-tool-card-head">❓ 追问澄清</div>
-          <div class="chat-ask-q">${esc(card.question)}</div>
-          <div class="chat-ask-a"><b>用户答复：</b>${esc(card.answer || '（跳过）')}</div>
+          ${qa}
         </div>`;
       }
       if (card.kind === 'cinema' && Array.isArray(card.items) && card.items.length) {

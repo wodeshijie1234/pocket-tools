@@ -1203,3 +1203,12 @@ dialog.screen-fs-dialog::backdrop{background:rgba(15,23,42,.55);backdrop-filter:
 .chat-tool-card.is-ask .chat-ask-q{font-size:12.5px;line-height:1.5;color:#1f2937;margin-bottom:6px;word-break:break-word}
 .chat-tool-card.is-ask .chat-ask-a{font-size:12px;color:#475569;line-height:1.45}
 .chat-tool-card.is-ask .chat-ask-a b{color:#2b5fb8}
+
+.ask-pop-count{font-size:11.5px;font-weight:700;color:#64748b;background:#eef2f8;border-radius:999px;padding:2px 9px}
+.ask-pop-nav{display:flex;align-items:center;gap:6px;margin-top:9px}
+.ask-pop-nav button{flex:1;border:1px solid #dbe3f0;background:#f6f8fc;color:#475569;font-size:12px;font-weight:600;border-radius:9px;padding:7px 6px;cursor:pointer;font-family:inherit}
+.ask-pop-nav button:disabled{opacity:.45}
+.ask-pop-nav button:active{background:#e8eef8}
+.ask-pop-nav .ask-pop-submit{flex:1.3;border:none;background:#2b6ef0;color:#fff}
+.ask-pop-nav .ask-pop-submit:disabled{background:#a9c3f5}
+.ask-pop-opt.is-on{background:#dbe7fb;border-color:#2b6ef0}
