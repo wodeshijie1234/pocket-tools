@@ -326,9 +326,9 @@ function personalizePage() {
         <button type="button" role="switch" aria-checked="${starters}" data-switch="starters" class="sys-toggle-hit" aria-label="首页任务推荐"><i class="sys-toggle"></i></button>
       </div>
     </div></section>`,
-    textBlock('instructions', '给助手的指令', '写下你希望助手一直遵守的要求，之后每次对话和任务都会默认生效。',
+    textBlock('instructions', '给助手的指令', '写下你希望助手一直遵守的要求，之后每次对话和任务都会默认生效。已预置一份适合手机智能体的默认内容，可直接修改或清空。',
       '例如：回答先给结论再给理由；不要用感叹号；代码注释用中文；涉及金额一律用人民币。', per.instructions),
-    textBlock('persona', '人设设定', '设定助手的身份、性格与表达风格，对所有回复生效。',
+    textBlock('persona', '人设设定', '设定助手的身份、性格与表达风格，对所有回复生效。已预置一份适合手机智能体的默认内容，可直接修改或清空。',
       '例如：你叫「口袋」，是一名务实、直接的手机助手，说话简短，不确定的事会直说不知道。', per.persona),
     textBlock('memory', '长期记忆', '跨会话保存的重要信息与结论，可随时查看和修改。',
       '例如：\n- [2026-12-30] 用户希望文档默认朴素格式，不要花哨装饰', '')

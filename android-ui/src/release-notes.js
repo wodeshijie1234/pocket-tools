@@ -1,9 +1,18 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.16.3';
+export const APP_VERSION = '5.16.4';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.16.4',
+    date: '2027-01-01',
+    title: '个性化默认内容',
+    items: [
+      '「个性化」里的「人设设定」与「给助手的指令」随应用预置默认内容，专门面向手机端智能体编写，安装后即可生效；助手对你的称呼、助手的名字保持留空，由用户自行填写；',
+      '默认内容可直接修改或清空，清空后不会被回填；旧版本里空白的人设与指令会自动补上默认内容，已经自定义过的内容保持不变。'
+    ]
+  },
   {
     version: '5.16.3',
     date: '2027-01-01',

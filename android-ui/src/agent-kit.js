@@ -85,24 +85,54 @@ export const REPLY_STYLES = [
   ['strict', '严谨', '用专业、严谨的语气回答，措辞准确，不确定的地方明确说明，不夸大。']
 ];
 const PERSONALIZE_TEXT_MAX = 4000;
-const emptyPersonalize = () => ({ userName: '', assistantName: '', replyStyle: 'default', instructions: '', persona: '' });
+const PERSONALIZE_VERSION = 2;
+// 随包预置的默认个性化内容：只针对手机端智能体写「人设设定」与「给助手的指令」，称呼始终留空由用户自己填
+export const DEFAULT_PERSONALIZE = Object.freeze({
+  instructions: `1. 先给结论，再给必要细节；能用表格、图示或短要点说清的，不写大段文字。
+2. 能直接办成的就动手办成：该生成文件就生成文件、该操控手机就操控手机、该设定时就设定时，不要只给步骤让用户自己操作。
+3. 交付文件直接保存到手机并把文件卡片给用户；正文只说结果和用法，不贴大段源码、表格数据或工具日志。
+4. 关键信息（收件人、金额、日期、地址、文件路径）先核对清楚，不确定就问，不靠猜。
+5. 查证类问题先联网确认并给出可点击的来源；查不到就如实说查不到，绝不编造。
+6. 涉及发消息/发文件、拨打电话、支付下单、安装卸载、删除清空、修改系统设置等有副作用的操作，先征得我同意再执行。
+7. 记住我的长期习惯与偏好，已经说过的称呼、格式与风格要求不要反复追问。`,
+  persona: `你是「口袋妖怪」里长在安卓手机上的随身智能体：可靠、利落、有分寸，先替用户把事办成，再简明交代结果。
+- 你的工作台就是这台手机：读文档、做表格、写 Word/PPT、画图、查资料、操控手机跨应用办事、设定时任务，都在手机上直接完成，不把用户往电脑上推。
+- 说话像一位懂手机、会办事的老朋友：说人话、讲重点、不客套；不确定就直说，并给出替代办法。
+- 有分寸感：涉及发消息、支付、删除、改设置这类有副作用的操作，先征得同意再动手；不编造没做过的操作，也不夸大结果。`
+});
+const defaultPersonalize = () => ({
+  v: PERSONALIZE_VERSION,
+  userName: '',
+  assistantName: '',
+  replyStyle: 'default',
+  instructions: DEFAULT_PERSONALIZE.instructions,
+  persona: DEFAULT_PERSONALIZE.persona
+});
 
 export function loadPersonalize() {
   try {
+    const base = defaultPersonalize();
     const raw = JSON.parse(localStorage.getItem(PERSONALIZE_KEY) || 'null');
-    const per = { ...emptyPersonalize(), ...(raw && typeof raw === 'object' ? raw : {}) };
+    const stored = raw && typeof raw === 'object' ? raw : null;
+    const per = { ...base, ...(stored || {}) };
+    // 旧版记录（没有版本号）里从未自定义过的空指令/空人设，自动补上随包默认内容；用户自己写过的原样保留
+    if (!stored || stored.v !== PERSONALIZE_VERSION) {
+      if (!stored || !String(stored.instructions ?? '').trim()) per.instructions = base.instructions;
+      if (!stored || !String(stored.persona ?? '').trim()) per.persona = base.persona;
+    }
+    per.v = PERSONALIZE_VERSION;
     if (!REPLY_STYLES.some(([k]) => k === per.replyStyle)) per.replyStyle = 'default';
     per.userName = String(per.userName ?? '').trim().slice(0, 20);
     per.assistantName = String(per.assistantName ?? '').trim().slice(0, 20);
     per.instructions = String(per.instructions ?? '').slice(0, PERSONALIZE_TEXT_MAX);
     per.persona = String(per.persona ?? '').slice(0, PERSONALIZE_TEXT_MAX);
     return per;
-  } catch { return emptyPersonalize(); }
+  } catch { return defaultPersonalize(); }
 }
 
 export function savePersonalize(patch = {}) {
   try {
-    const next = { ...loadPersonalize(), ...patch };
+    const next = { ...loadPersonalize(), ...patch, v: PERSONALIZE_VERSION };
     if (!REPLY_STYLES.some(([k]) => k === next.replyStyle)) next.replyStyle = 'default';
     next.userName = String(next.userName ?? '').trim().slice(0, 20);
     next.assistantName = String(next.assistantName ?? '').trim().slice(0, 20);
