@@ -1552,6 +1552,7 @@ export function createRelayAndMonitorController({ showToast, onBentoUpdate }) {
         st.activeModel = qModel.value;
         saveRelay();
         renderRelay(container);
+        showToast(`已切换模型：${st.activeModel}`);
       };
     }
 

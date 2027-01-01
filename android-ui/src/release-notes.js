@@ -1,9 +1,19 @@
 import { Capacitor } from '@capacitor/core';
 
-export const APP_VERSION = '5.16.5';
+export const APP_VERSION = '5.16.6';
 const SEEN_VERSION_KEY = 'pocket.seen_version.v1';
 
 export const RELEASE_NOTES = [
+  {
+    version: '5.16.6',
+    date: '2027-01-01',
+    title: '分享图标与切换提示',
+    items: [
+      '右上角分享按钮换成更简洁的弯曲转发箭头图标；',
+      '切换模型时提示「已切换模型」，调整上下文窗口时提示新的窗口大小；',
+      '对话历史超出当前上下文窗口、自动压缩省略较早消息或缩略较长回复时，会提示已自动压缩及具体处理内容。'
+    ]
+  },
   {
     version: '5.16.5',
     date: '2027-01-01',

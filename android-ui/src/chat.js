@@ -144,6 +144,9 @@ if (typeof window !== 'undefined' && !window.__pocketHtmlResizeBound) {
   });
 }
 
+// 右上角分享按钮：弯曲向右的转发箭头（描边）
+const SHARE_FORWARD_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 5.2 20.5 11 13 16.8v-3.3c-4.2-.1-7 1.4-8.8 4.1.2-5.6 3.6-9.1 8.8-9.6V5.2Z"/></svg>';
+
 export function createChatHub({state, station, save, render, getRoot, showToast, esc, uid, openSubTab}) {
   const drafts = new Map();
   const pending = new Map();
@@ -3884,7 +3887,7 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           </div>
           <div class="chat-header-actions">
             <button type="button" id="chat-search-toggle" aria-label="搜索当前对话" title="搜索当前对话" aria-expanded="false">${icon(Search)}</button>
-            <button type="button" id="chat-share-btn" aria-label="分享当前对话" title="分享当前对话" aria-haspopup="menu" aria-expanded="false">${icon(Share2)}</button>
+            <button type="button" id="chat-share-btn" aria-label="分享当前对话" title="分享当前对话" aria-haspopup="menu" aria-expanded="false">${SHARE_FORWARD_ICON}</button>
             <button type="button" id="chat-more-btn" aria-label="更多操作" title="更多操作" aria-haspopup="menu" aria-expanded="false">${icon(MoreHorizontal)}</button>
             <div id="chat-header-menu" hidden>
               <button type="button" class="chat-header-menu-shade" aria-label="关闭更多操作"></button>
@@ -4248,8 +4251,14 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
           files.push(file);
         }
       }
-      const baseMessages=await run.wait(buildMessages(t,user,files,st.systemPrompt,retryId ? position-1 : position,Number(selectedContext(st))));
+      const contextMeta={};
+      const baseMessages=await run.wait(buildMessages(t,user,files,st.systemPrompt,retryId ? position-1 : position,Number(selectedContext(st)),contextMeta));
       if (!active()) return;
+      if (contextMeta.compression) {
+        const c=contextMeta.compression;
+        const detail=[c.dropped>0?`省略 ${c.dropped} 条较早消息`:'',c.excerpted?'较长回复已缩略为摘录':''].filter(Boolean).join('，');
+        showToast(`上下文超出窗口，已自动压缩${detail?'：'+detail:''}`);
+      }
       // 开发工具总闸：默认关闭。关闭时开发类工具不进 tools 数组、executeChatTool 直接拒绝；
       // 开启时把写死在代码里的系统级安全边界追加到系统消息（不放进用户可编辑的 st.systemPrompt，也不可被仓库文件覆盖）。
       const devToolsOn = st.devToolsEnabled === true;
@@ -5008,6 +5017,8 @@ export function createChatHub({state, station, save, render, getRoot, showToast,
       if (value==='131072') delete st.contextWindows[st.activeModel];
       save();
       syncParamsPill();
+      const cx=contextChoices.find(([k])=>k===value);
+      showToast(`上下文窗口已设为 ${cx ? (cx[3] || cx[1]) : value}`);
     };
     const cancelDictation = bindDictation({
       button: $('#chat-voice-input-btn'), input, showToast,

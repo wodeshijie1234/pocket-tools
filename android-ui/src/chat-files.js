@@ -159,7 +159,7 @@ function messageTokens(m) {
 }
 
 // Restrict replay to the current site and conversation. Do not send internal IDs or paths.
-async function buildMessages(thread, user, files, systemPrompt, end=thread.messages.length, contextLimitTokens=128000) {
+async function buildMessages(thread, user, files, systemPrompt, end=thread.messages.length, contextLimitTokens=128000, meta=null) {
   const messages=[];
   if (systemPrompt?.trim()) messages.push({role:'system',content:systemPrompt.trim()});
   let remaining=fileLimit-files.reduce((n,f)=>n+f.size,0);
@@ -200,6 +200,11 @@ async function buildMessages(thread, user, files, systemPrompt, end=thread.messa
       sliceStart = --i;
     }
     history = excerpt || thread.messages.slice(sliceStart, end);
+    if (meta) {
+      const total = Math.max(0, end - startBase);
+      const dropped = Math.max(0, total - history.length);
+      if (dropped > 0 || excerpt) meta.compression = { total, kept: history.length, dropped, excerpted: Boolean(excerpt) };
+    }
   }
   // A follow-up like “继续” needs the unanswered question. Only an explicit retry
   // resends a failed turn's attachments, which may have caused the rejection.
